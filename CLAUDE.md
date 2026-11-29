@@ -1971,6 +1971,57 @@ $player->start();
   flight frame by whole turns only if the flight turned further than half a turn net). `start()` while
   running throws. Use EaseInOut or Smoothstep so the flight starts at rest after the blend-in.
 
+### Orbit camera — free view around a target (`PHPolygon\Camera`)
+
+The same shape as the flights: pure, headless-testable classes, the game owns the camera and pushes
+`SetCamera` (`tests/Camera/{OrbitCamera,CameraPointerControl,SmoothGroundView}Test.php`). Not a component or
+system; `IsometricCamera` / `IsometricCameraSystem` stay the ECS route for a fixed orthographic view.
+
+```php
+$camera  = new OrbitCamera(new OrbitCameraConfig(fov: 40.0, minDistance: 5.0, maxDistance: 120.0), distance: 40.0);
+$pointer = new CameraPointerControl(new CameraPointerConfig());
+
+// per update:
+$camera->setSubject(new OrbitSubject($center, $halfX, $halfZ, rise: 6.0, margin: 2.0, homeYaw: 20.0)); // optional
+$camera->fit();                      // only when the subject is a NEW one
+$camera->setViewArea($freeRect);     // screen space left free by panels; null = whole viewport
+$camera->setBounds($subject->groundBounds(30.0));
+$camera->setGroundHeight($floorY);
+$camera->update($dt, $width, $height);
+
+// per rendered frame, render phase: SetCamera first, then the pointer
+$view = $camera->viewMatrix();
+$projection = $camera->projectionMatrix($width, $height);
+$commands->add(new SetCamera($view, $projection, $camera->consumeCut()));
+$click = $pointer->update($camera, $input, new ScreenPointUnprojector($view, $projection, $width, $height),
+    overUi: $overPanel, pixelScale: $uiScale, canGrab: $notClaimedByAnEditor, view: $screenId);
+```
+
+- Angles in degrees. Yaw as `CameraPose` (0 looks along -Z, counter-clockwise seen from above, kept in
+  [0, 360)); pitch is the elevation of the eye, positive looking down = `-CameraPose::$pitch`. `pose()`
+  gives the `CameraPose`, e.g. as the origin of a `CameraFlightPlayer`.
+- `zoomBy(steps, ?anchor)`, `pan(dx, dz)`, `orbit(yaw, pitch)` (at once), `rotate(steps)` / `tilt(steps)`
+  (smooth), `toggleTopView()`, `centerOn()`, `fit()` / `isFitted()`, `snapTo()` (start where another camera
+  stands, then fly), `forgetHistory()` (next update jumps), `eye()`, `target()`, `groundRight()` /
+  `groundForward()` (for keyboard panning). Every limit, step and rate is in `OrbitCameraConfig`.
+- Framing holds while nobody zoomed, panned or centred; turning and tilting keep it. A framed distance may
+  exceed `maxDistance`. Bounds apply in `update()`, so a pan can leave them until then.
+- Pitch limits must lie strictly inside (-90, 90): `lookAt` with up (0, 1, 0) has no basis straight down.
+- The anchor of a zoom stays on its pixel only when it lies on the plane at the target's height and yaw,
+  pitch and height are at rest. An anchor farther than `anchorReach` x distance from the centre is ignored.
+- `consumeCut()` reports jumps only. A `CameraCutDetector` on the eye would report a cut on every fast drag
+  of a distant orbit camera (the eye travels past its 5 unit threshold) and reset temporal history. A switch
+  from another camera is the caller's to flag.
+- Viewport size, view area, pointer position and unprojector must share one coordinate space (window units).
+- **Open limit:** the view area shifts the projection (`projection[2][0]` / `[2][1]`, off-centre frustum).
+  The vio SSAO, SDF-AO, SSR and bounce / contact passes rebuild view positions from `u_proj00` / `u_proj11`
+  alone, i.e. as if it were centred (read from the shaders, not measured).
+- `GroundCamera` (zoom, pan, ground height) and `OrbitingCamera` (+ orbit) are what `CameraPointerControl`
+  drives; a game's own orthographic map camera implements the first and can build on `SmoothGroundView`.
+- `CameraPointerControl::update()` once per rendered frame (press edges, wheel). Buttons, modifier keys,
+  threshold, sensitivity and wheel cap are `CameraPointerConfig`; defaults: left pans and clicks, right
+  orbits, middle pans at once and orbits with Shift. A drag ends when the camera or the `view` key changes.
+
 ---
 
 ### Physics queries — rays and line of sight
