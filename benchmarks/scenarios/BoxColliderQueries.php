@@ -21,6 +21,11 @@ use PHPolygon\Math\Vec3;
 use PHPolygon\Physics\Raycaster3D;
 use PHPolygon\System\Physics3DSystem;
 
+// benchmarks/run.php loads every file in this directory; this script runs only when called directly.
+if (realpath($_SERVER['SCRIPT_FILENAME'] ?? '') !== __FILE__) {
+    return;
+}
+
 require __DIR__ . '/../../vendor/autoload.php';
 
 ini_set('memory_limit', '-1');

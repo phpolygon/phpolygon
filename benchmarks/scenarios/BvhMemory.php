@@ -18,6 +18,11 @@ use PHPolygon\Math\Vec3;
 use PHPolygon\Physics\BVH;
 use PHPolygon\Physics\Triangle;
 
+// benchmarks/run.php loads every file in this directory; this script runs only when called directly.
+if (realpath($_SERVER['SCRIPT_FILENAME'] ?? '') !== __FILE__) {
+    return;
+}
+
 require __DIR__ . '/../../vendor/autoload.php';
 
 ini_set('memory_limit', '-1');
