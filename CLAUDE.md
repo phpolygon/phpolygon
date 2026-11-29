@@ -1535,6 +1535,7 @@ once a scene holds more than a handful of entities.
 | `WaterDisturbanceSystem` | Wake trails and swimmer rings of every `WaterDisturber` as water-shader uniforms (see "Water building blocks"); register after the systems that move them, BEFORE `Renderer3DSystem` |
 | `SurfaceTextSystem` | Keeps every `SurfaceText` on its current text and language, the only writer of those materials; register BEFORE `Renderer3DSystem` |
 | `SignalMotionSystem` | Drives `SignalTrack` / `SignalSpin` / `SignalSwitch` from `Signals` channels (see "Signal motion"); BEFORE `Transform3DSystem`, with a command list also after `Camera3DSystem` and before `Renderer3DSystem` |
+| `StagedSceneSystem` | Switches `StagedPart`s and drives `StagedMover`s from the game's progress keys, with demonstrations (see "Staged scenes"); after whatever records the progress, BEFORE `Transform3DSystem` and `Physics3DSystem` |
 | `LightConeSystem` | `DrawLightCone` for every lit `LightCone` + `SpotLight` in view, nearest 16 (see "Light cones"); after `Camera3DSystem`, BEFORE `Renderer3DSystem` |
 | `PosePlayerSystem` | Plays `PosePlayer` clips onto bound figure parts (see "Pose clips"); after navigation and the game's figure logic, BEFORE `Transform3DSystem`; command list as with `SignalMotionSystem` |
 
@@ -1863,6 +1864,83 @@ $signals->pulse('spawn', 4.0);                                       // one more
 - Measured 2026-11-03 (PHP 8.5.5 CLI, this repo's dev machine, `benchmarks/micro/System/SignalMotionBench.php`):
   10 belts with 50 items on them, 80 following rollers, 10 blinking switches: 0.44 ms per update without
   OPcache; a plain loop over the same scene 0.49 ms without and 0.19 ms with tracing JIT (median of 5 × 3000).
+
+### Staged scenes — the world changes with the progress (`StagedPart` + `StagedSceneSystem`)
+
+Parts of a scene switch state when a progress condition is met, and a short demonstration plays when
+it was just met (`tests/System/StagedSceneSystemTest.php`, `StagedSceneDataTest.php`, no GPU).
+Progress is a set of opaque string keys the game answers for; all content is data on components.
+
+```php
+$staged = new StagedSceneSystem(
+    progress: fn (string $key): bool => $save->isDone($key),
+    events: $engine->events,
+    hold: fn (): bool => $editor->isOpen(),          // demonstrations wait
+    paused: fn (): bool => $menu->isOpen(),          // demonstrations stand still
+    drivers: ['crane' => new CraneDriver($save)],    // only for what data cannot say
+);
+$world->addSystem($staged);
+$engine->events->listen(TaskDone::class, fn (TaskDone $e) => $staged->completed($e->key)); // AFTER the save knows it
+$engine->events->listen(GameLoaded::class, fn () => $staged->restore());
+
+$builder->entity('Hall_Deck')->with(new Transform3D($at))->with(new MeshRenderer('deck', 'wood', visible: false))
+    ->with(new BoxCollider3D($size, isTrigger: true))->with(new StagedPart('hall.bridge', group: 'hall_bridge'));
+$builder->entity('Hall_Barrier')/* ... */->with(new StagedPart('hall.bridge', shownWhenOn: false, group: 'hall_bridge'));
+$builder->entity('Hall_Lamp')/* ... */->with(new StagedPart('hall.bridge', late: true));
+$builder->entity('Hall_Crate2')/* ... */->with(new StagedPart('hall.bridge', onAt: 1.0));   // one after another
+$builder->entity('Hall_Cart')->with(new Transform3D($rest))->with(new StagedMover('hall.bridge', end: $end,
+    delay: 0.3, duration: 4.0, waypoints: [StagedMover::waypoint(2.0, $mid)], repeats: true));
+$builder->entity('Hall_Stage')->with(new StagedDemonstration('hall.bridge', anchor: $centre, duration: 5.0));
+```
+
+- **States of a key:** rest (not reached, or waiting for its demonstration), demonstrating (`completed()`),
+  settled. Progress found any other way (scene load, `restore()`, a jump, an area that appears) settles
+  at once and silently; a repeated completion changes nothing; progress going back is reverted. One
+  demonstration at a time for the whole world, in order of completion; they wait while `hold`, stand
+  still while `paused`. A player further than `farDistance` (40 m, XZ) from the anchor gets the end state
+  at once, also mid-demonstration; reduced motion (default: `EffectRegistry::reducedMotion()`) shows end
+  states and no repeats. Every `repeatInterval` (20 s) one settled key with `repeats` movers within
+  `repeatDistance` (25 m) replays quietly, keys taking turns.
+- **`StagedPart`:** ON = `key` reached (if set) and at least `minCount` of `countKeys`; shown (visible and
+  solid) while ON equals `shownWhenOn`. Counts see a key from the start of its demonstration; `late`
+  parts only once it ended. `onAt` / `offAt` (exclusive) = ON window on the demonstration of `key`; a
+  part with an `offAt` is OFF when settled (`settledShown` overrides). `group` = switch together or not
+  at all (names are global: prefix them). `switchCollider: false` keeps a real trigger volume.
+- **Standing guard:** a switched collider never flips while the player stands on it (`groundEntityId`) or
+  its box (own axes, `standingMargin` / `standingReach`) holds the player; a `MeshCollider3D` is only
+  guarded through the ground entity. Skipped for a part's first apply, after `restore()` / `SceneLoaded`
+  and for progress found without a completion or taken back: only the parts that use that key, or every
+  held flip with `$releaseAllOnSilentChange = true` (default off, so a change in one area flips nothing
+  under a player in another).
+- **`StagedMover`:** local rest → way points `[seconds, x, y, z]` → end, linear, after `delay` for
+  `duration`; rotation turns evenly rest → end. Null rest = authored pose. Repeat: back along the path in
+  `repeatSeconds` (0 = `duration`), `repeatPause`, forward.
+- **Duration:** a driver's answer, else `StagedDemonstration::$duration`, else the last `onAt` / `offAt` /
+  arrival of the key + `tailSeconds` (0.5). **Anchor:** declared, else the mean position of the key's
+  entities — declare it for meshes baked in world space around an identity transform.
+- **`StagedDriver`** (named by `driver` on parts and movers; `tag` is free data for it): `duration()`,
+  `repeatDuration()`, `shown()`, `pose()`, `bind()`; null = as declared. Asked every update.
+- **Events:** `StagedDemonstrationStarted(key, duration)`, then exactly one of
+  `StagedDemonstrationFinished(key, cut)` or `StagedProgressReverted(key)`; `Reverted` also for a settled
+  key that is lost. Silent settles emit nothing. Dispatched at the end of the update.
+- **Sole writer** of `MeshRenderer::$visible` and `isTrigger` (unless `switchCollider` is off) of every
+  part's entity (not its children) and of every mover's local position and rotation. No `SignalSwitch` on a staged part. Nothing is
+  written while nothing can change, so another writer's value stays: call `invalidate()` after editing a
+  staged component at run time.
+- **Player:** `player: fn (World $w): ?int`; default = the first awake entity with
+  `CharacterController3D` + `Transform3D`. Name it when other characters exist.
+- **Not `Signals`/`SignalSwitch`:** those drive per-machine channels (visibility of a subtree, belts,
+  spins) with no progress states, colliders, groups, guard or timeline. `PosePlayer` is figure animation,
+  `Mover` constant velocity, `ActivityRegion` dormancy, trigger events overlap notifications.
+- **Cost:** the world is searched only when staged entities change (observers; `dormancyVersion()` with a
+  compare of the staged pools). Every update asks `progress` once per key. All parts are evaluated only
+  after a state change; a running demonstration evaluates its timed, driven and held-back parts.
+  Measured 2026-11-29 (PHP 8.5.12 CLI, i9-9900K with other test runs on the machine, no GPU, median of
+  5 × 2000 updates, 3 runs, `benchmarks/micro/System/StagedSceneBench.php` driven by a plain loop:
+  3,000 parts with box colliders, 40 keys, 40 movers), without OPcache / with tracing JIT: settled
+  0.024 / 0.007 ms, one demonstration running 0.08-0.11 / 0.030 ms. One index rebuild with the full
+  pass after it: 6.7-7.4 / 3.2-6.1 ms. The attach observers make attaching 20,000 unstaged entities
+  with three observed components each slower by 9-32 / 8-18 ms (on 144-174 / 102-117 ms).
 
 ### Navigation agents — NavMesh paths and authored waypoints (`NavMeshAgent` + `NavigationSystem`)
 
