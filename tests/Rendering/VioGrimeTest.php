@@ -29,6 +29,7 @@ use PHPolygon\Rendering\VioRenderer3D;
 /** Grime: only materials that opt in age, and they darken in creases and run in streaks below the ledge. */
 #[RequiresPhpExtension('vio')]
 #[Group('native-gpu')]
+#[Group('gpu')]
 final class VioGrimeTest extends TestCase
 {
     private const SIZE = 128;

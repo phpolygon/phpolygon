@@ -35,6 +35,7 @@ use PHPolygon\Rendering\VioRenderer3D;
  */
 #[RequiresPhpExtension('vio')]
 #[Group('native-gpu')]
+#[Group('gpu')]
 final class VioInstanceBufferSinkTest extends TestCase
 {
     private const W = 96;

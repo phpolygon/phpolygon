@@ -29,6 +29,7 @@ use PHPolygon\Rendering\VioRenderer3D;
 /** Hair: the two-lobe shine answers point lights too, and a hashed cut-out dithers its edge. */
 #[RequiresPhpExtension('vio')]
 #[Group('native-gpu')]
+#[Group('gpu')]
 final class VioHairShadingTest extends TestCase
 {
     private const SIZE = 96;

@@ -29,6 +29,7 @@ use PHPolygon\Rendering\VioRenderer3D;
 /** SetSkyAmbient: a grey sphere in ambient light only is blue on top and warm below; without it, uniform. */
 #[RequiresPhpExtension('vio')]
 #[Group('native-gpu')]
+#[Group('gpu')]
 final class VioSkyAmbientTest extends TestCase
 {
     private const SIZE = 96;

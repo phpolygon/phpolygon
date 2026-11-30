@@ -29,6 +29,7 @@ use PHPolygon\Rendering\VioRenderer3D;
 /** SetLightFalloff: with the inverse square law a wall twice as far from the light gets a quarter of the light. */
 #[RequiresPhpExtension('vio')]
 #[Group('native-gpu')]
+#[Group('gpu')]
 final class VioLightFalloffTest extends TestCase
 {
     private const SIZE = 64;

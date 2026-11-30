@@ -29,6 +29,7 @@ use PHPolygon\Rendering\VioRenderer3D;
 /** Rain on walls (opt-in): a wall darkens and runs with vertical streaks; without the option it stays dry. */
 #[RequiresPhpExtension('vio')]
 #[Group('native-gpu')]
+#[Group('gpu')]
 final class VioWallWetnessTest extends TestCase
 {
     private const SIZE = 128;

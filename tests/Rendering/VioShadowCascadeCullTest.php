@@ -20,6 +20,7 @@ use PHPolygon\Rendering\Quality\ShadowCascades;
  */
 #[RequiresPhpExtension('vio')]
 #[Group('native-gpu')]
+#[Group('gpu')]
 final class VioShadowCascadeCullTest extends TestCase
 {
     use ShadowRenderHarness;

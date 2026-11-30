@@ -29,6 +29,7 @@ use PHPolygon\Rendering\VioRenderer3D;
 /** Glass: the sky in the pane (opt-in) and a furnished room behind every window cell (opt-in). */
 #[RequiresPhpExtension('vio')]
 #[Group('native-gpu')]
+#[Group('gpu')]
 final class VioGlassRoomTest extends TestCase
 {
     private const SIZE = 128;

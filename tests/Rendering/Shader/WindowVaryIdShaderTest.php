@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace PHPolygon\Tests\Rendering\Shader;
 
 use PHPolygon\Testing\Shader\HeadlessShaderHarness;
+use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
 
@@ -14,6 +15,7 @@ use PHPUnit\Framework\TestCase;
  * a material without the id keeps its world-position seed.
  */
 #[RequiresPhpExtension('vio')]
+#[Group('gpu')]
 final class WindowVaryIdShaderTest extends TestCase
 {
     private ?HeadlessShaderHarness $h = null;

@@ -12,6 +12,7 @@ use PHPolygon\Rendering\ShaderModelCheck;
 /** The opt-in shader-model check: D3D12 with DXC passes, D3D12 with FXC throws, other backends pass. */
 #[RequiresPhpExtension('vio')]
 #[Group('native-gpu')]
+#[Group('gpu')]
 final class ShaderModelCheckTest extends TestCase
 {
     public function testTheCheckFollowsTheContextsShaderModel(): void

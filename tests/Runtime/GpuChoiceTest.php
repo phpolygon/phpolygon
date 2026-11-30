@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace PHPolygon\Tests\Runtime;
 
+use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
 use PHPolygon\Rendering\GpuAdapters;
@@ -44,6 +45,7 @@ final class GpuChoiceTest extends TestCase
     }
 
     #[RequiresPhpExtension('vio')]
+    #[Group('gpu')]
     public function testTheMenuListsHardwareGpusOnly(): void
     {
         $list = GpuAdapters::available();

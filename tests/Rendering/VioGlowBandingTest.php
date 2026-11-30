@@ -35,6 +35,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
  */
 #[RequiresPhpExtension('vio')]
 #[Group('native-gpu')]
+#[Group('gpu')]
 final class VioGlowBandingTest extends TestCase
 {
     private const SIZE = 512;

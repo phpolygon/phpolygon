@@ -33,6 +33,7 @@ use PHPolygon\Rendering\VioRenderer3D;
  */
 #[RequiresPhpExtension('vio')]
 #[Group('native-gpu')]
+#[Group('gpu')]
 final class VioRawMeshTest extends TestCase
 {
     private const W = 80;
