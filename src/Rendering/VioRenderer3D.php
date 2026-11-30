@@ -8029,7 +8029,8 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         foreach ([
             'VIO_FEATURE_MULTIVIEW', 'VIO_FEATURE_RENDER_TARGET_LAYERED', 'VIO_FEATURE_LAYERED_RENDER', 'VIO_FEATURE_RENDER_TARGET_DEPTH_SAMPLE',
         ] as $feature) {
-            if (!defined($feature) || !vio_supports_feature($this->ctx, (int) constant($feature))) {
+            $id = defined($feature) ? constant($feature) : null;
+            if (!is_int($id) || !vio_supports_feature($this->ctx, $id)) {
                 return false;
             }
         }

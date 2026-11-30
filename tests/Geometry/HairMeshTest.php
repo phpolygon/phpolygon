@@ -34,6 +34,18 @@ final class HairMeshTest extends TestCase
     {
         $scalp = SphereMesh::generate(0.3, 16, 24);
         $h = HairMesh::generate($scalp, 300, 0.25, 0.006, 0.3, 6, 0.7, 5);
-        self::assertSame('de01cf7404bf3c56040627a7010ce77a', md5(serialize([$h->vertices, $h->normals, $h->uvs, $h->indices])));
+        self::assertSame('d576060a96948bd5602213310b6f34b5', md5(serialize([self::rounded($h->vertices), self::rounded($h->normals), self::rounded($h->uvs), $h->indices])));
+    }
+
+    /**
+     * Four decimals: the last bits of sin() and cos() differ between C libraries, the random sequence does not.
+     *
+     * @param array<float> $values
+     * @return list<float>
+     */
+    private static function rounded(array $values): array
+    {
+        // + 0.0 turns a negative zero into zero.
+        return array_values(array_map(static fn (float $v): float => round($v, 4) + 0.0, $values));
     }
 }
