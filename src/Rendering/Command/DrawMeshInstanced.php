@@ -128,6 +128,45 @@ readonly class DrawMeshInstanced
          */
         public array $albedoTextures = [],
         public ?BatchBounds $bounds = null,
+        /**
+         * Persistent-buffer mode: a GPU-resident instance buffer (a vio
+         * `VioInstanceBuffer`, typed object to keep the command backend-agnostic)
+         * that already holds this batch at instances `[$firstInstance,
+         * $firstInstance + $instanceCount)`. The vio backend draws from it with no
+         * per-frame upload; {@see $packedMatrices} still carries the same bytes
+         * (a shared string, no copy) for every consumer that needs them - culling,
+         * the other backends, paths that cannot read a buffer.
+         */
+        public ?object $instanceBuffer = null,
+        public int $firstInstance = 0,
+        /**
+         * True: the batch exists for the shadow passes only - a massing proxy that
+         * stands in for geometry the camera sees in another form (a block for a
+         * building that is drawn as a facade, a cheap hull for a crowd). Every other
+         * pass skips it: camera, G-buffer, prepass, mirrors, minimap, ray-traced
+         * scene. Unlike {@see DrawMesh::$shadowOnly}, which a mirror still draws (the
+         * hidden body), this is shadow-only without exception. $castShadows must stay true.
+         */
+        public bool $shadowOnly = false,
+        /**
+         * Cast a shadow only while the batch is within this many metres of the shadow
+         * camera - the nearest point of its bounding sphere counts; 0 (default) = no
+         * limit. The whole batch goes or stays, so split a batch by distance when
+         * the limit should cut inside it.
+         */
+        public float $shadowMaxDistance = 0.0,
+        /**
+         * Caster class (a game-chosen id, 0 = none); see {@see DrawMesh::$shadowClass}.
+         */
+        public int $shadowClass = 0,
+        /**
+         * The batch does not change (same $staticKey, count and matrices - the same array or
+         * the same Mat4 objects): with ShadowCascades::$staticCache it is rendered into the cached
+         * static shadow map of each cascade instead of every frame. A batch that does change is
+         * noticed when its matrices are no longer identical to those of the last frame, or
+         * after VioRenderer3D::invalidateStaticShadows(). Ignored without the cache.
+         */
+        public bool $shadowStatic = false,
     ) {}
 
     /**
@@ -148,6 +187,10 @@ readonly class DrawMeshInstanced
         ?string $staticKey = null,
         bool $castShadows = true,
         ?BatchBounds $bounds = null,
+        bool $shadowOnly = false,
+        float $shadowMaxDistance = 0.0,
+        int $shadowClass = 0,
+        bool $shadowStatic = false,
     ): self {
         return new self(
             meshId: $meshId,
@@ -159,6 +202,10 @@ readonly class DrawMeshInstanced
             staticKey: $staticKey,
             castShadows: $castShadows,
             bounds: $bounds,
+            shadowOnly: $shadowOnly,
+            shadowMaxDistance: $shadowMaxDistance,
+            shadowClass: $shadowClass,
+            shadowStatic: $shadowStatic,
         );
     }
 
@@ -232,6 +279,42 @@ readonly class DrawMeshInstanced
             indirectMaxDraws: max(1, $indirectMaxDraws),
             bounds: $bounds,
         );
+    }
+
+    /**
+     * Build a persistent-buffer command: $buffer (a vio VioInstanceBuffer) holds
+     * the batch at `[$firstInstance, $firstInstance + $instanceCount)`, and
+     * $packedMatrices is the same `$instanceCount * 64` bytes for every path that
+     * cannot read the buffer (see the constructor). Never static.
+     */
+    public static function fromInstanceBuffer(
+        string $meshId,
+        string $materialId,
+        object $buffer,
+        int $instanceCount,
+        int $firstInstance,
+        string $packedMatrices,
+        ?BatchBounds $bounds = null,
+        ?string $staticKey = null,
+    ): self {
+        return new self(
+            meshId: $meshId,
+            materialId: $materialId,
+            matrices: [],
+            isStatic: false,
+            instanceCount: $instanceCount,
+            flatMatrices: [],
+            packedMatrices: $packedMatrices,
+            staticKey: $staticKey,
+            bounds: $bounds,
+            instanceBuffer: $buffer,
+            firstInstance: $firstInstance,
+        );
+    }
+
+    public function hasInstanceBuffer(): bool
+    {
+        return $this->instanceBuffer !== null;
     }
 
     public function hasFlatMatrices(): bool

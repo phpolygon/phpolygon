@@ -27,11 +27,31 @@ final class ShaderVariantRegistryTest extends TestCase
      * program is a decision: update this hash in the commit that makes it and say why.
      * Changed for emission behind the albedo texture's alpha (u_emission_mask, glowing
      * text on surfaces): off by default, the frames of other materials stay the same.
+     * Changed again for the window grid (u_window_grid, u_emissive_look.z): the lit-window
+     * look reads its cell size/origin from uniforms whose defaults are the old constants
+     * (2.2 x 2.8 m); the default window image is byte-identical (D3D12/WARP and D3D11/RTX 2080).
+     * Changed again for the kit patterns (ShaderPath::KitPatterns, normal codes 13-17, surface 8-10). This
+     * hash is the program with nothing omitted; a game without kit materials compiles it without them
+     * (automatic omission): measured on the RTX 2080 (2026-11-12) 12 pattern tiles, 7 surface tiles, metal
+     * spheres and plain tiles came out byte-identical to the previous shader on D3D12 and D3D11 (without the
+     * gating D3D12 differed by 1 LSB on up to 33 pixels per image).
+     * Changed again for the opt-in hemisphere specular (PHPOLYGON_HEMI_SPECULAR: compiled only with its define;
+     * the no-define text differs by the `envShadow` temporary only).
+     * Changed again for the frost fallback inside the refraction path (an automatic path: absent from programs
+     * without refraction / frost materials).
+     * Changed again in v0.105.0 for the look features of the release (sky ambient incl. SH, inverse-square light falloff,
+     * pattern filtering, hashed alpha cut-out, glass reflection, interior-mapped window rooms, rain on walls, grime,
+     * sampler-less scene copy). Each is gated by a uniform whose default is off, so the default image is unchanged
+     * for materials that do not use them. Two changes are intended to alter the default image of existing materials:
+     * the two specular lobes of skin (subsurface materials) and the hair lobes for point and spot lights (hair
+     * materials, u_figure_look.y > 0).
      * Changed for the point shadow depth array (PHPOLYGON_POINT_SHADOW_ARRAY): the lines
      * are nested in the PHPOLYGON_POINT_SHADOW guard, the single cube branch is unchanged,
      * so the program built with one shadowed point light (the default) stays the same.
+     * The value below is the program with both sets of changes above (the two lines merged); rain on walls and
+     * grime are left out of the Lite program only, the default program keeps them.
      */
-    private const VIO_FRAG_RELEASE = 'a5850678c9aa1eabd69bfe189302919429e3149bbeeb7c904e9901459ebb3fed';
+    private const VIO_FRAG_RELEASE = '71dc2aee4453948c6f5f3927b41143d5452b441a8a9cb817440a45e275f2c108';
 
     protected function setUp(): void
     {

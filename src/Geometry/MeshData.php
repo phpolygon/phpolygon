@@ -39,6 +39,36 @@ readonly class MeshData
     }
 
     /**
+     * Axis-aligned bounding box of the positions. An empty mesh yields a zero
+     * box at the origin.
+     *
+     * @return array{min: \PHPolygon\Math\Vec3, max: \PHPolygon\Math\Vec3}
+     */
+    public function bounds(): array
+    {
+        $v = $this->vertices;
+        $n = count($v);
+        if ($n < 3) {
+            return ['min' => \PHPolygon\Math\Vec3::zero(), 'max' => \PHPolygon\Math\Vec3::zero()];
+        }
+        $minX = $maxX = (float) $v[0];
+        $minY = $maxY = (float) $v[1];
+        $minZ = $maxZ = (float) $v[2];
+        for ($i = 3; $i + 2 < $n; $i += 3) {
+            $x = (float) $v[$i];
+            $y = (float) $v[$i + 1];
+            $z = (float) $v[$i + 2];
+            if ($x < $minX) { $minX = $x; } elseif ($x > $maxX) { $maxX = $x; }
+            if ($y < $minY) { $minY = $y; } elseif ($y > $maxY) { $maxY = $y; }
+            if ($z < $minZ) { $minZ = $z; } elseif ($z > $maxZ) { $maxZ = $z; }
+        }
+        return [
+            'min' => new \PHPolygon\Math\Vec3($minX, $minY, $minZ),
+            'max' => new \PHPolygon\Math\Vec3($maxX, $maxY, $maxZ),
+        ];
+    }
+
+    /**
      * Whether every triangle faces the same way (by winding): a flat, one-sided
      * pane, quad or particle. Such a mesh cannot overlap itself on screen, so
      * a renderer that draws a closed transparent mesh far faces first can draw
@@ -146,6 +176,123 @@ readonly class MeshData
     }
 
     /**
+     * Place many parts and merge them into one mesh in a single pass: the batch form
+     * of `transformed()` + `merge()` for assemblies of hundreds of small parts
+     * (rivets, slats, bolts). Positions go through the matrix, normals through the
+     * cofactor matrix of its upper 3x3 (no 4x4 inverse per part), the winding flips
+     * for mirroring matrices. Output equals `merge(...transformed())`; tangents are
+     * recomputed once over the result when every part carries tangents (and
+     * `$computeTangents` is true), else null. Tangent computation is the dominant cost
+     * of the call; pass false when the result needs none.
+     *
+     * @param list<array{0: self, 1: \PHPolygon\Math\Mat4}> $parts
+     */
+    public static function mergeTransformed(array $parts, bool $computeTangents = true): self
+    {
+        $vertices = [];
+        $normals = [];
+        $uvs = [];
+        $indices = [];
+        $allHaveTangents = true;
+        $offset = 0;
+        foreach ($parts as [$mesh, $model]) {
+            $m = $model->toArray();
+            $c00 = $m[5] * $m[10] - $m[9] * $m[6];
+            $c01 = $m[9] * $m[2] - $m[1] * $m[10];
+            $c02 = $m[1] * $m[6] - $m[5] * $m[2];
+            $c10 = $m[8] * $m[6] - $m[4] * $m[10];
+            $c11 = $m[0] * $m[10] - $m[8] * $m[2];
+            $c12 = $m[4] * $m[2] - $m[0] * $m[6];
+            $c20 = $m[4] * $m[9] - $m[8] * $m[5];
+            $c21 = $m[8] * $m[1] - $m[0] * $m[9];
+            $c22 = $m[0] * $m[5] - $m[4] * $m[1];
+            $det = $m[0] * $c00 + $m[4] * $c01 + $m[8] * $c02;
+            $sign = $det < 0.0 ? -1.0 : 1.0;
+
+            $src = $mesh->vertices;
+            for ($i = 0, $n = count($src); $i + 2 < $n; $i += 3) {
+                $x = (float) $src[$i];
+                $y = (float) $src[$i + 1];
+                $z = (float) $src[$i + 2];
+                $vertices[] = $m[0] * $x + $m[4] * $y + $m[8] * $z + $m[12];
+                $vertices[] = $m[1] * $x + $m[5] * $y + $m[9] * $z + $m[13];
+                $vertices[] = $m[2] * $x + $m[6] * $y + $m[10] * $z + $m[14];
+            }
+            $src = $mesh->normals;
+            for ($i = 0, $n = count($src); $i + 2 < $n; $i += 3) {
+                $x = (float) $src[$i];
+                $y = (float) $src[$i + 1];
+                $z = (float) $src[$i + 2];
+                $nx = ($c00 * $x + $c01 * $y + $c02 * $z) * $sign;
+                $ny = ($c10 * $x + $c11 * $y + $c12 * $z) * $sign;
+                $nz = ($c20 * $x + $c21 * $y + $c22 * $z) * $sign;
+                $len = sqrt($nx * $nx + $ny * $ny + $nz * $nz);
+                $len = $len > 1e-12 ? $len : 1.0;
+                $normals[] = $nx / $len;
+                $normals[] = $ny / $len;
+                $normals[] = $nz / $len;
+            }
+            foreach ($mesh->uvs as $v) {
+                $uvs[] = $v;
+            }
+            $src = $mesh->indices;
+            if ($det < 0.0) {
+                for ($i = 0, $n = count($src); $i + 2 < $n; $i += 3) {
+                    $indices[] = $src[$i] + $offset;
+                    $indices[] = $src[$i + 2] + $offset;
+                    $indices[] = $src[$i + 1] + $offset;
+                }
+            } else {
+                foreach ($src as $i) {
+                    $indices[] = $i + $offset;
+                }
+            }
+            if ($mesh->tangents === null) {
+                $allHaveTangents = false;
+            }
+            $offset += $mesh->vertexCount();
+        }
+
+        $merged = new self($vertices, $normals, $uvs, $indices);
+        return $computeTangents && $allHaveTangents && $parts !== [] ? $merged->withComputedTangents() : $merged;
+    }
+
+    /**
+     * Index (0 = X, 1 = Y, 2 = Z) of an axis name 'x'|'y'|'z' (case-insensitive).
+     */
+    public static function axisIndex(string $axis): int
+    {
+        return match (strtolower($axis)) {
+            'x' => 0,
+            'y' => 1,
+            'z' => 2,
+            default => throw new \InvalidArgumentException("Axis must be 'x', 'y' or 'z', got '$axis'"),
+        };
+    }
+
+    /**
+     * Rotate the mesh by the proper (cyclic-permutation) rotation that carries axis
+     * `$from` onto axis `$to` (0 = X, 1 = Y, 2 = Z): world component (i + k) mod 3 is
+     * the local component i, k = to - from. The winding is kept (no mirroring), tangents
+     * are permuted along with the positions. Y -> X maps (x, y, z) to (y, z, x),
+     * Y -> Z to (z, x, y), Z -> X to (z, x, y), Z -> Y to (y, z, x).
+     */
+    public function axisRotated(int $from, int $to): self
+    {
+        $k = (($to - $from) % 3 + 3) % 3;
+        if ($k === 0) {
+            return $this;
+        }
+        return new self(
+            self::permuteComponents($this->vertices, 3, $k),
+            self::permuteComponents($this->normals, 3, $k),
+            $this->uvs,
+            $this->indices,
+            $this->tangents === null ? null : self::permuteComponents($this->tangents, 4, $k),
+        );
+    }
+
+    /**
      * The mesh with two vertices no triangle uses at $min and $max appended, so that
      * everything that measures a mesh over its vertex array (bounding spheres,
      * screen-size LOD) sees at least that box. Two uses: a composed mesh of thin
@@ -190,6 +337,28 @@ readonly class MeshData
             $this->indices,
             $this->tangents === null ? null : array_slice($this->tangents, 0, 4 * $used),
         );
+    }
+
+    /**
+     * Cyclically permute the first three components of every $stride-wide element by $k.
+     *
+     * @param array<float> $a
+     * @return array<float>
+     */
+    private static function permuteComponents(array $a, int $stride, int $k): array
+    {
+        /** @var array<int, float> $out */
+        $out = [];
+        for ($i = 0, $n = count($a); $i + 2 < $n; $i += $stride) {
+            $out[$i + ($k) % 3] = $a[$i];
+            $out[$i + (1 + $k) % 3] = $a[$i + 1];
+            $out[$i + (2 + $k) % 3] = $a[$i + 2];
+            if ($stride === 4) {
+                $out[$i + 3] = $a[$i + 3];
+            }
+        }
+        ksort($out);
+        return array_values($out);
     }
 
     /**

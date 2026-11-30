@@ -438,6 +438,12 @@ class World
         }
     }
 
+    /** Whether any entity is dormant right now (lets a hot loop skip the per-entity check). */
+    public function hasDormantEntities(): bool
+    {
+        return $this->dormant !== [];
+    }
+
     public function isDormant(int $entityId): bool
     {
         return isset($this->dormant[$entityId]);
@@ -589,6 +595,23 @@ class World
             Log::system('added', [$system::class, 'phase' => $phase->name]);
         }
         $system->register($this);
+        foreach ($this->systemAddedListeners as $listener) {
+            $listener($system);
+        }
+    }
+
+    /** @var list<\Closure(SystemInterface): void> */
+    private array $systemAddedListeners = [];
+
+    /**
+     * Be told of every system added from now on, after its register(). Systems already in the
+     * world are not reported; {@see clear()} keeps the listeners.
+     *
+     * @param \Closure(SystemInterface): void $listener
+     */
+    public function onSystemAdded(\Closure $listener): void
+    {
+        $this->systemAddedListeners[] = $listener;
     }
 
     public function removeSystem(SystemInterface $system): void

@@ -9,6 +9,7 @@ class VioShader {}
 class VioPipeline {}
 class VioMesh {}
 class VioBuffer {}
+class VioInstanceBuffer {}
 class VioTexture {}
 class VioFont {}
 class VioFontFace {}
@@ -127,6 +128,7 @@ const VIO_FEATURE_UPSCALER_NATIVE = 70;
 const VIO_FEATURE_HLSL_STAGE_OVERRIDE = 44;
 const VIO_MAX_COLOR_ATTACHMENTS = 8;
 const VIO_RT_DEPTH = -1; // vio_render_target_texture($rt, VIO_RT_DEPTH): depth of a colour target
+const VIO_RT_ALL_LAYERS = -2; // vio_bind_render_target($ctx, $rt, VIO_RT_ALL_LAYERS): every layer of a layered target
 const VIO_UPSCALER_FSR3 = 1;
 const VIO_UPSCALER_DLSS = 2; // served by the vio_dlss plugin
 const VIO_UPSCALER_XESS = 3; // reserved
@@ -856,3 +858,19 @@ const VIO_FEATURE_SHADING_RATE_IMAGE = 53;
 const VIO_FEATURE_DEPTH_MIPMAPS = 63;
 const VIO_DEPTH_REDUCE_MAX = 0;
 const VIO_FEATURE_WORK_GRAPHS = 58;
+
+/** Persistent instance buffer (php-vio with vio_instance_buffer): packed mat4 instances that live on the GPU. */
+function vio_instance_buffer(VioContext $context, string $data, int $capacity = 0): VioInstanceBuffer|false {}
+function vio_instance_buffer_update(VioInstanceBuffer $buffer, string $data, int $offset = 0): bool {}
+/** @return array{bytes: int, instances: int, native: bool} */
+function vio_instance_buffer_info(VioInstanceBuffer $buffer): array {}
+function vio_draw_instanced_buffer(VioContext $context, VioMesh $mesh, VioInstanceBuffer $buffer, int $instanceCount, int $firstInstance = 0): void {}
+const VIO_INDEX_UINT16 = 2;
+const VIO_INDEX_UINT32 = 4;
+
+/**
+ * Many draws in one crossing from packed records.
+ *
+ * @param list<array<string, mixed>> $draws
+ */
+function vio_submit_batch(VioContext $context, array $draws): void {}

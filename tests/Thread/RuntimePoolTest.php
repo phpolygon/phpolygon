@@ -15,6 +15,37 @@ class RuntimePoolTest extends TestCase
         RuntimePool::closeShared();
     }
 
+    /**
+     * ext-parallel hands a worker's compile-time literal strings back by pointer into the worker's own table; closing the pool frees it
+     * (see {@see \PHPolygon\Thread\WorkerValue}). The results of map() must outlive the pool that made them.
+     */
+    public function testResultStringsOutliveThePoolThatMadeThem(): void
+    {
+        if (!ParallelCapability::isAvailable()) {
+            $this->markTestSkipped('ext-parallel (ZTS) not available');
+        }
+        $pool = new RuntimePool(2);
+
+        $results = $pool->map([5, 6, 7, 8], static fn (int $n): array => \PHPolygon\Tests\Thread\Jobs\StreamingTestJobs::literals($n, \PHPolygon\Thread\WorkerCache::instance()));
+        $pool->close();
+        $junk = [];
+        for ($i = 0; $i < 150_000; $i++) {
+            $junk[] = str_repeat('z', 64) . $i;
+        }
+
+        $this->assertCount(4, $results);
+        foreach ($results as $k => $list) {
+            $this->assertIsArray($list);
+            $this->assertCount(5 + $k, $list);
+            foreach ($list as $entry) {
+                $this->assertSame(['mat', 'tag', 'nested', 'n'], array_keys($entry));
+                $this->assertSame('mat_glass_blue_literal', $entry['mat']);
+                $this->assertSame(['inner_key' => 'inner_literal_value'], $entry['nested']);
+            }
+        }
+        $this->assertCount(150_000, $junk);
+    }
+
     public function testEmptyInputReturnsEmptyAndSpawnsNothing(): void
     {
         $pool = new RuntimePool(4);

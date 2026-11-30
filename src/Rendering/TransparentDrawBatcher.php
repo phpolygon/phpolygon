@@ -23,7 +23,9 @@ use PHPolygon\Rendering\Command\DrawMeshInstanced;
  * What joins (all of it, else the draw stays as it is):
  * - a {@see DrawMesh} with a transparent material, no previous matrix (a mover
  *   keeps its own draw for its motion vector), no per-draw params, not
- *   excluded from the G-buffer, not shadow-only;
+ *   excluded from the G-buffer, not shadow-only, on the default render layer
+ *   (planar mirrors choose by layer) and without a shadow distance, shadow
+ *   class or static-shadow flag;
  * - a flat one-sided mesh ({@see \PHPolygon\Geometry\MeshData::facesOneWay()}):
  *   panes, quads. A closed mesh is drawn far faces first, then near faces, per
  *   draw – as one instanced draw all far faces of all instances would come before
@@ -137,6 +139,11 @@ final class TransparentDrawBatcher
             && $cmd->params === null
             && !$cmd->excludeFromGbuffer
             && !$cmd->shadowOnly
+            // An instanced batch carries no layers and no per-draw shadow limits.
+            && $cmd->layers === RenderLayers::WORLD
+            && $cmd->shadowMaxDistance <= 0.0
+            && $cmd->shadowClass === 0
+            && !$cmd->shadowStatic
             && self::isFlat($cmd->meshId);
     }
 

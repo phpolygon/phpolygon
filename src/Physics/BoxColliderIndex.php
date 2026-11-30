@@ -36,6 +36,11 @@ use PHPolygon\System\Physics3DSystem;
  * With `$broadphase = false` every query returns everything: the exact old behaviour, for tests and for
  * ruling the grid out.
  *
+ * Besides the ECS colliders the index carries one layer of static boxes without an entity
+ * ({@see setStaticBoxes()}: the region of a {@see CellColliderGrid} around the characters). {@see boxesIn()}
+ * hands them out after the ECS boxes; they are no triggers, no line-of-sight candidates and not part of
+ * {@see stats()}.
+ *
  * @phpstan-type BoxEntry array{
  *     seq: int, kind: int, entityId: int, collider: BoxCollider3D,
  *     min: Vec3, max: Vec3, box: ?OrientedBox, cells: ?list<int>,
@@ -48,6 +53,7 @@ use PHPolygon\System\Physics3DSystem;
  *     seq: int, kind: int, entityId: int, collider: BoxCollider3D,
  *     min: Vec3, max: Vec3, box: OrientedBox, cells: ?list<int>,
  * }
+ * @phpstan-type StaticEntry array{seq: int, entityId: int, min: Vec3, max: Vec3}
  */
 final class BoxColliderIndex
 {
@@ -56,6 +62,9 @@ final class BoxColliderIndex
 
     /** A box covering more cells than this is not put into the grid but into the list every query includes. */
     public const int MAX_CELLS = 64;
+
+    /** Sequence numbers of the static layer start here: after every box of the ECS, in the order given. */
+    public const int STATIC_SEQ_BASE = PHP_INT_MAX >> 1;
 
     private const int KIND_AABB = 0;
     private const int KIND_ROTATED = 1;
@@ -94,6 +103,12 @@ final class BoxColliderIndex
     private int $rebuilds = 0;
     private int $refreshes = 0;
 
+    /** @var list<array{entityId: int, min: Vec3, max: Vec3}> the list the static layer was made from */
+    private array $staticSource = [];
+
+    /** @var list<StaticEntry> */
+    private array $static = [];
+
     public function __construct(private readonly bool $broadphase = true)
     {
         $this->dirty = new TransformDirtyQueue();
@@ -126,14 +141,45 @@ final class BoxColliderIndex
     }
 
     /**
-     * Solid axis-aligned boxes whose footprint touches the XZ rectangle, in pool order.
+     * Replace the static layer: solid axis-aligned boxes that belong to no component. They live until the next
+     * call (an empty list clears the layer); {@see sync()} does not touch them. Handing in the same list again
+     * costs nothing.
      *
-     * @return list<AabbEntry>
+     * @param list<array{entityId: int, min: Vec3, max: Vec3}> $boxes in the order they are to be resolved
      */
-    public function boxesIn(float $minX, float $minZ, float $maxX, float $maxZ): array
+    public function setStaticBoxes(array $boxes): void
+    {
+        if ($boxes === $this->staticSource) {
+            return;
+        }
+        $this->staticSource = $boxes;
+        $this->static = [];
+        foreach ($boxes as $i => $box) {
+            $this->static[] = ['seq' => self::STATIC_SEQ_BASE + $i, 'entityId' => $box['entityId'], 'min' => $box['min'], 'max' => $box['max']];
+        }
+    }
+
+    /**
+     * Solid axis-aligned boxes whose footprint touches the XZ rectangle, in pool order, followed by those of
+     * the static layer ({@see setStaticBoxes()}) in their order.
+     *
+     * @param bool $withStatic false leaves the static layer out: the colliders of the ECS only
+     * @return list<AabbEntry|StaticEntry>
+     */
+    public function boxesIn(float $minX, float $minZ, float $maxX, float $maxZ, bool $withStatic = true): array
     {
         /** @var list<AabbEntry> $found */
         $found = $this->query(self::KIND_AABB, $minX, $minZ, $maxX, $maxZ);
+        if (!$withStatic || $this->static === []) {
+            return $found;
+        }
+        foreach ($this->static as $entry) {
+            if (!$this->broadphase || ($entry['min']->x <= $maxX && $entry['max']->x >= $minX
+                && $entry['min']->z <= $maxZ && $entry['max']->z >= $minZ)
+            ) {
+                $found[] = $entry;
+            }
+        }
 
         return $found;
     }

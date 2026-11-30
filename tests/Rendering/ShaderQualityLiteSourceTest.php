@@ -41,6 +41,16 @@ final class ShaderQualityLiteSourceTest extends TestCase
         self::assertStringNotContainsString('pointShadowFor', $lite, 'no point-light shadows in Lite');
     }
 
+    public function testTheLiteLightingFollowsTheLightFalloffAndTheSkyAmbient(): void
+    {
+        $frag = self::frag();
+        $start = (int) strpos($frag, "#ifdef PHPOLYGON_LITE\n    // ---- Lite lighting");
+        $lite = substr($frag, $start, (int) strpos($frag, '#else', $start) - $start);
+
+        self::assertSame(2, substr_count($lite, 'lightFalloff(dist, r)'), 'point and spot lights');
+        self::assertStringContainsString('u_sky_amb_mode > 0.5 ? flatOrSkyAmbient(N)', $lite);
+    }
+
     public function testTheLiteOmissionsAreRealPathGuards(): void
     {
         $frag = self::frag();

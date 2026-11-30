@@ -22,6 +22,7 @@ use PHPolygon\Rendering\Camera2D;
 use PHPolygon\Rendering\Color;
 use PHPolygon\Rendering\GraphicsSettings;
 use PHPolygon\Rendering\GraphicsSettingsManager;
+use PHPolygon\Rendering\MaterialWarmStep;
 use PHPolygon\Rendering\NullRenderer2D;
 use PHPolygon\Rendering\TextAlign;
 use PHPolygon\Rendering\NullRenderer3D;
@@ -99,6 +100,13 @@ class Engine
     private float $editorSyncAccum = 0.0;
     private int $editorSyncWorldVersion = 0;
     private int $editorSyncMtime = 0;
+    private EditorSyncMode $editorSyncMode = EditorSyncMode::Reconcile;
+
+    /** Simulation is halted; rendering and editor sync continue. */
+    private bool $paused = false;
+
+    /** Update ticks still owed to a step() request while paused. */
+    private int $pendingSteps = 0;
 
     public readonly Window $window;
     public readonly InputInterface $input;
@@ -177,6 +185,10 @@ class Engine
 
     /** @var callable|null */
     private $onRender = null;
+
+    /** @var callable|null */
+    private $onPausedFrame = null;
+    private int $pausedFrameLastNs = 0;
 
     /** @var callable|null */
     private $onInit = null;
@@ -542,18 +554,21 @@ class Engine
     }
 
     /**
-     * Enable game-authoritative live sync with the editor via a snapshot file.
+     * Enable live sync with the editor via a snapshot file.
      *
-     * On enable, the current world is exported (the editor sees it). Each frame
-     * (throttled) the engine reconciles: if the world has structurally advanced
-     * since the last export, the game re-exports and overwrites an out-of-date
-     * editor; only when the world is unchanged is an editor save imported. This
-     * keeps code/game authoritative (AI-authoring), with editor tweaks applied
-     * only while the editor is current (e.g. while the game is paused/idle).
+     * On enable, the current world is exported (the editor sees it). What each
+     * throttled tick does afterwards depends on the mode — see
+     * {@see EditorSyncMode}: `Reconcile` keeps code authoritative and accepts
+     * editor saves only while the world stands still, `Stream` publishes the
+     * world continuously so an editor can WATCH it move.
      */
-    public function enableEditorSync(string $path, float $intervalSeconds = 0.5): void
-    {
+    public function enableEditorSync(
+        string $path,
+        float $intervalSeconds = 0.5,
+        EditorSyncMode $mode = EditorSyncMode::Reconcile,
+    ): void {
         $this->editorSyncPath = $path;
+        $this->editorSyncMode = $mode;
         $this->editorSyncInterval = max(0.05, $intervalSeconds);
         $this->exportWorldSnapshot($path);
         $this->editorSyncWorldVersion = $this->world->version();
@@ -564,6 +579,12 @@ class Engine
     public function disableEditorSync(): void
     {
         $this->editorSyncPath = null;
+    }
+
+    /** The mode live sync is running in, if it is running at all. */
+    public function editorSyncMode(): ?EditorSyncMode
+    {
+        return $this->editorSyncPath === null ? null : $this->editorSyncMode;
     }
 
     private function tickEditorSync(float $dt): void
@@ -577,6 +598,20 @@ class Engine
         }
         $this->editorSyncAccum = 0.0;
         $path = $this->editorSyncPath;
+
+        $this->readEditorControl($path);
+
+        if ($this->editorSyncMode === EditorSyncMode::Stream) {
+            // A moving world changes component VALUES without changing its
+            // structure, so a version check would publish nothing and the
+            // editor would show a world frozen at the first frame. Importing is
+            // off here: the game is being watched, not edited.
+            $this->exportWorldSnapshot($path);
+            $this->editorSyncWorldVersion = $this->world->version();
+            $this->editorSyncMtime = $this->snapshotMtime($path);
+
+            return;
+        }
 
         if ($this->world->version() !== $this->editorSyncWorldVersion) {
             // Game moved on since the last export → authoritative; overwrite the
@@ -597,6 +632,96 @@ class Engine
         }
     }
 
+    /**
+     * Pick up pause/step requests an editor left beside the snapshot.
+     *
+     * The control file sits next to the snapshot rather than inside it: the
+     * snapshot is rewritten by the game every tick, so a request written into
+     * it would be overwritten before it was ever read. A game that no editor is
+     * driving never sees one.
+     */
+    private function readEditorControl(string $path): void
+    {
+        $controlPath = $path . '.control';
+        clearstatcache(true, $controlPath);
+        if (!is_file($controlPath)) {
+            return;
+        }
+
+        $raw = file_get_contents($controlPath);
+        $data = $raw === false ? null : json_decode($raw, true);
+        if (!is_array($data)) {
+            // Half-written: the editor rewrites it in place. Try again next tick.
+            return;
+        }
+
+        if (isset($data['paused'])) {
+            $this->paused = (bool) $data['paused'];
+        }
+        if (isset($data['step']) && is_int($data['step']) && $data['step'] > 0) {
+            $this->pendingSteps += $data['step'];
+            // Consume the request, or every tick would step again.
+            @file_put_contents(
+                $controlPath,
+                (string) json_encode(['paused' => $this->paused, 'step' => 0]),
+            );
+        }
+    }
+
+    /**
+     * Halt the simulation while rendering and editor sync keep running.
+     *
+     * Pausing is not stopping: the frame loop continues so the window stays
+     * responsive and an editor can still read the world and un-pause it.
+     */
+    public function pause(): void
+    {
+        $this->paused = true;
+    }
+
+    public function resume(): void
+    {
+        $this->paused = false;
+        $this->pendingSteps = 0;
+    }
+
+    public function isPaused(): bool
+    {
+        return $this->paused;
+    }
+
+    /**
+     * Advance the simulation by $frames update ticks while paused.
+     *
+     * The point of stepping is watching one frame's worth of change at a time,
+     * which is why it only means anything while paused; on a running game the
+     * next frame arrives on its own.
+     */
+    public function step(int $frames = 1): void
+    {
+        if ($frames > 0) {
+            $this->pendingSteps += $frames;
+        }
+    }
+
+    /**
+     * Whether this frame should advance the simulation, consuming a pending
+     * step if one is owed.
+     */
+    private function shouldSimulate(): bool
+    {
+        if (!$this->paused) {
+            return true;
+        }
+        if ($this->pendingSteps > 0) {
+            $this->pendingSteps--;
+
+            return true;
+        }
+
+        return false;
+    }
+
     private function snapshotMtime(string $path): int
     {
         clearstatcache(true, $path);
@@ -614,6 +739,85 @@ class Engine
     {
         $this->onRender = $callback;
         return $this;
+    }
+
+    /**
+     * Register the game's materials BEFORE the engine warms the 3D shaders. Runs once, after the window and the 3D
+     * renderer exist and before the first `warmShaders()` (behind the splash, or at the start of `run()` without one),
+     * and therefore before {@see onInit()}. Materials registered here are in the automatic omission set from the first
+     * compile, so each mesh program is built once; registered later (in onInit) the engine compiles the mesh programs
+     * with every path first and throws them away on the rebuild (the "double warm": about 3 s on D3D12/DXC, about 35 s of
+     * 562 s cold on D3D11/FXC, measured 2026-11-14, see "Material programs, stepped").
+     *
+     * Only register: MaterialRegistry::register(), ShaderProfiles, ProcModeShaderRegistry snippets. No frames are
+     * open and the splash shows "Compiling shaders" afterwards. Games without it behave as before.
+     *
+     * @param callable(Engine): void $callback
+     */
+    public function onRegisterMaterials(callable $callback): self
+    {
+        $this->onRegisterMaterials = $callback;
+        return $this;
+    }
+
+    /** @var (callable(Engine): void)|null */
+    private $onRegisterMaterials = null;
+    private bool $materialHookRan = false;
+
+    private function runMaterialHook(): void
+    {
+        $hook = $this->onRegisterMaterials;
+        if ($this->materialHookRan || $hook === null) {
+            return;
+        }
+        $this->materialHookRan = true;
+        self::log('Running onRegisterMaterials callback...');
+        $hook($this);
+        self::log('onRegisterMaterials callback done');
+    }
+
+    /**
+     * Register a callback that runs once per RENDERED frame while the simulation is paused ({@see pause()}), and only
+     * then. {@see onUpdate()} is not called while paused, so a game's pause key (to resume, to open a menu) cannot be
+     * read there; this hook is the place. It runs at the start of the frame, before the frame opens and before the input
+     * edges are cleared, so `isKeyPressed()` and friends still see this frame's presses; it also runs while the window
+     * is minimised. Call {@see resume()} from it to leave the pause.
+     *
+     * Once per rendered frame on purpose, not per update tick: with the fixed timestep a frame can carry zero or several
+     * ticks, which would lose or double a key edge. A pending {@see step()} still advances the simulation as before.
+     *
+     * @param callable(Engine, float): void $callback receives the engine and the real seconds since the previous call
+     *                                                 (0.0 for the first frame of a pause)
+     */
+    public function onPausedFrame(callable $callback): self
+    {
+        $this->onPausedFrame = $callback;
+        return $this;
+    }
+
+    private function dispatchPausedFrame(): void
+    {
+        $now = (int) hrtime(true);
+        if (!$this->paused || $this->onPausedFrame === null) {
+            $this->pausedFrameLastNs = 0;
+            return;
+        }
+        $dt = $this->pausedFrameLastNs > 0 ? ($now - $this->pausedFrameLastNs) / 1e9 : 0.0;
+        $this->pausedFrameLastNs = $now;
+        ($this->onPausedFrame)($this, $dt);
+    }
+
+    /**
+     * Register a late render-command hook: runs inside Renderer3DSystem::render() after the engine has appended its
+     * own commands, so what it adds wins for sky, fog, image look, ambient, wetness and the other last-wins commands.
+     * Ordered by $order, then by registration. See {@see RenderCommandList::addLateHook()} for the contract and limits.
+     * Returns the id for {@see RenderCommandList::removeLateHook()}, or -1 on an engine without 3D (nothing to hook).
+     *
+     * @param callable(RenderCommandList, \PHPolygon\ECS\World): void $hook
+     */
+    public function onLateRenderCommands(callable $hook, int $order = 0): int
+    {
+        return $this->commandList3D?->addLateHook($hook, $order) ?? -1;
     }
 
     /**
@@ -984,19 +1188,23 @@ class Engine
             self::log('Showing splash screen...');
             $this->showSplashScreen($initFn);
             self::log('Splash screen done');
-        } elseif ($initFn !== null) {
-            self::log('Running onInit callback...');
-            $result = $initFn($this);
-            if ($result instanceof \Generator) {
-                // Headless / skipSplash path: drain the generator without a
-                // splash. Each chunk still runs to completion; we just don't
-                // render between yields. Without this, generator-style onInits
-                // would be silently constructed-and-discarded.
-                while ($result->valid()) {
-                    $result->next();
+        } else {
+            // No splash: the material hook still comes first, before anything warms the shaders.
+            $this->runMaterialHook();
+            if ($initFn !== null) {
+                self::log('Running onInit callback...');
+                $result = $initFn($this);
+                if ($result instanceof \Generator) {
+                    // Headless / skipSplash path: drain the generator without a
+                    // splash. Each chunk still runs to completion; we just don't
+                    // render between yields. Without this, generator-style onInits
+                    // would be silently constructed-and-discarded.
+                    while ($result->valid()) {
+                        $result->next();
+                    }
                 }
+                self::log('onInit callback done');
             }
-            self::log('onInit callback done');
         }
 
         // The splash path ran the warm-up inside showSplashScreen(); this is then a no-op.
@@ -1005,6 +1213,12 @@ class Engine
         // Now that game systems are registered, push the persisted Fieldtracing tier and
         // light budget into any Renderer3DSystem (runtime changes are handled by the listener).
         $this->syncSettingsToSystems($this->graphics->settings());
+        // A render system the game adds later (in a boot sequence, with a scene) takes them too.
+        $this->world->onSystemAdded(function (\PHPolygon\ECS\SystemInterface $system): void {
+            if ($system instanceof \PHPolygon\System\Renderer3DSystem) {
+                $system->applyGraphicsSettings($this->graphics->settings());
+            }
+        });
 
         // Hardware-aware targetFps ceiling: on known throttle-prone Macs
         // (e.g. 2018/2019 15" MBP i9) lower the calibration target so the
@@ -1028,15 +1242,12 @@ class Engine
 
         // First-launch graphics calibration: runs after onInit so games have
         // already registered their meshes, materials, and shaders. We only
-        // run when no graphics.json exists - on subsequent launches the
-        // saved settings are simply applied.
-        if (!$this->headless
-            && $this->config->firstLaunchCalibration
-            && !file_exists($this->config->graphicsSettingsPath)
-        ) {
-            self::log('First-launch calibration starting...');
-            $this->runFirstLaunchCalibration();
-            self::log('First-launch calibration done');
+        // run when no graphics.json exists (or the last run was discarded for
+        // system load) - on subsequent launches the saved settings are simply
+        // applied. With EngineConfig::$deferCalibration the game starts it
+        // itself through runPendingCalibration().
+        if (!$this->config->deferCalibration) {
+            $this->runPendingCalibration();
         }
 
         if (!$this->scheduler->isBooted()) {
@@ -1064,11 +1275,15 @@ class Engine
                 },
                 update: function (float $dt) {
                     PerfProfiler::begin('engine.update');
-                    $this->animationTime += $dt;
-                    $this->world->updateMainThread($dt);
+                    // Editor sync runs whether or not the simulation does, so a
+                    // paused game can still be inspected and un-paused.
+                    if ($this->shouldSimulate()) {
+                        $this->animationTime += $dt;
+                        $this->world->updateMainThread($dt);
 
-                    if ($this->onUpdate !== null) {
-                        ($this->onUpdate)($this, $dt);
+                        if ($this->onUpdate !== null) {
+                            ($this->onUpdate)($this, $dt);
+                        }
                     }
                     $this->audio->update($dt);
                     $this->tickEditorSync($dt);
@@ -1079,6 +1294,7 @@ class Engine
                     PerfProfiler::begin('engine.render');
                     $this->renderInterpolation = $interpolation;
                     $this->beginFrameStats();
+                    $this->dispatchPausedFrame();
 
                     // Window has no drawable area (minimised / 0x0). Skip all
                     // render work — including the onRender user callback — but
@@ -1165,11 +1381,13 @@ class Engine
                 update: function (float $dt) {
                     $this->frameSpikes?->beginUpdate();
                     PerfProfiler::begin('engine.update');
-                    $this->animationTime += $dt;
-                    $this->world->update($dt);
+                    if ($this->shouldSimulate()) {
+                        $this->animationTime += $dt;
+                        $this->world->update($dt);
 
-                    if ($this->onUpdate !== null) {
-                        ($this->onUpdate)($this, $dt);
+                        if ($this->onUpdate !== null) {
+                            ($this->onUpdate)($this, $dt);
+                        }
                     }
                     $this->audio->update($dt);
                     $this->tickEditorSync($dt);
@@ -1181,6 +1399,7 @@ class Engine
                     PerfProfiler::begin('engine.render');
                     $this->renderInterpolation = $interpolation;
                     $this->beginFrameStats();
+                    $this->dispatchPausedFrame();
 
                     // Window has no drawable area (minimised / 0x0). Skip all
                     // render work — including the onRender user callback — but
@@ -1532,6 +1751,45 @@ class Engine
     }
 
     /**
+     * Build the programs of the registered materials one step at a time, so a game's own boot
+     * can show progress and keep the window answering. Call it after the materials are
+     * registered and drive the generator once per frame:
+     * `foreach ($engine->warmMaterialPrograms() as $step) { paint($step->label(), $step->fraction()); }`.
+     * Window events are pumped after each step. Afterwards the first real frame has no
+     * program to compile for these materials. Yields nothing on a headless engine or without
+     * the Vio 3D renderer; see {@see VioRenderer3D::warmMaterialPrograms()}.
+     *
+     * @return \Generator<int, MaterialWarmStep, mixed, int>
+     */
+    public function warmMaterialPrograms(): \Generator
+    {
+        $renderer = $this->renderer3D;
+        if ($this->headless || !$renderer instanceof VioRenderer3D) {
+            return 0;
+        }
+        $steps = $renderer->warmMaterialPrograms();
+        foreach ($steps as $step) {
+            $this->window->pollEvents();
+            yield $step;
+        }
+        return $steps->getReturn();
+    }
+
+    /**
+     * Frame option "no program refresh": while true, the 3D renderer's frames do not finish the pending material
+     * program rebuild in beginFrame(), so a game can render boot-screen frames between the steps of
+     * {@see warmMaterialPrograms()} without the first of them blocking for the whole rebuild. Set it back to false
+     * (or finish the warm) before frames draw 3D meshes. No-op without the Vio 3D renderer. See
+     * {@see VioRenderer3D::deferProgramRefresh()}.
+     */
+    public function deferProgramRefresh(bool $defer): void
+    {
+        if ($this->renderer3D instanceof VioRenderer3D) {
+            $this->renderer3D->deferProgramRefresh($defer);
+        }
+    }
+
+    /**
      * Run a render-style callback into a private off-screen target that is
      * never presented to the screen. Intended for splash-phase warm-up work
      * (font atlas pre-rasterisation, sprite texture uploads) where the game
@@ -1678,7 +1936,7 @@ class Engine
      * backends are the authority and read GraphicsSettings::$fieldtracing directly too) and the
      * per-kind local-light budget (GraphicsSettings::$pointLightBudget and its siblings, which only
      * the system can apply). A no-op for 2D-only games (no Renderer3DSystem present). A system
-     * added after startup takes the settings with the next change.
+     * added after startup takes the settings when it is added, see run().
      */
     private function syncSettingsToSystems(\PHPolygon\Rendering\GraphicsSettings $settings): void
     {
@@ -1817,6 +2075,19 @@ class Engine
     }
 
     /**
+     * The stretch of the splash bar the material warm-up fills, from where the bar stands. With
+     * warm-up tasks still to run it ends at 0.90, so their progress has the rest up to 0.98.
+     *
+     * @return array{float, float} from, to
+     */
+    private static function materialWarmRange(float $progress, bool $tasksRemain): array
+    {
+        $from = min(0.97, max(0.5, $progress));
+
+        return [$from, max($from, $tasksRemain ? 0.90 : 0.98)];
+    }
+
+    /**
      * Run the registered warm-up tasks, once, after onInit. With nothing registered
      * (or all of it done already, e.g. by the game's own screen) this does not
      * touch the splash, the log or the clock.
@@ -1946,6 +2217,7 @@ class Engine
         // studio + engine splash are already on screen while the driver
         // compiles. renderSplashFrame() paints the current (compiling) label so
         // the last presented frame is the branded splash, not a blank buffer.
+        $this->runMaterialHook();
         if (!$this->headless && $this->renderer3D instanceof VioRenderer3D) {
             // Hold the narrowed type in a local: renderSplashFrame() below is a
             // method call, after which PHPStan can no longer assume the
@@ -1996,6 +2268,27 @@ class Engine
                 }
             }
             self::log('onInit done');
+
+            // Materials the game registered in onInit: build their programs here, one per
+            // splash frame, instead of in one blocking frame after the splash.
+            if (!$this->window->shouldClose() && !$this->headless && $this->renderer3D instanceof VioRenderer3D) {
+                $this->splashLabel = 'Compiling materials';
+                $this->renderSplashFrame();
+                $lastFrame = microtime(true);
+                [$from, $to] = self::materialWarmRange($this->splashProgress, !$this->warmup->finished());
+                foreach ($this->warmMaterialPrograms() as $step) {
+                    $this->splashProgress = $step->fraction($from, $to);
+                    $this->splashLabel = $step->label();
+                    $now = microtime(true);
+                    if ($this->window->shouldClose()) {
+                        break;
+                    }
+                    if ($step->done >= $step->total || $now - $lastFrame >= self::SPLASH_SHADER_FRAME_INTERVAL) {
+                        $lastFrame = $now;
+                        $this->renderSplashFrame();
+                    }
+                }
+            }
 
             $this->runWarmup(true);
 
@@ -2276,6 +2569,37 @@ class Engine
     }
 
     /**
+     * Whether the first-launch graphics calibration is due: enabled in the config, a windowed engine, the quality mode
+     * is not Off, and there is no graphics.json yet or the last calibration was discarded for system load
+     * ({@see GraphicsSettingsManager::needsCalibration()}).
+     */
+    public function isCalibrationPending(): bool
+    {
+        return !$this->headless
+            && $this->config->firstLaunchCalibration
+            && $this->graphics->needsCalibration();
+    }
+
+    /**
+     * Run the first-launch calibration now if it is due ({@see isCalibrationPending()}); returns whether it ran. The
+     * engine calls this itself after onInit; with EngineConfig::$deferCalibration a game calls it when it chooses, e.g.
+     * from onUpdate once its menu is up (no frame is open there; the calibration draws its own frames and a benchmark
+     * scene, and puts the game's scene back afterwards). The result and the load check follow the config
+     * ($calibrationFloor, $calibrationMaxLoad). graphics.json is written at the end, also when the run is discarded.
+     */
+    public function runPendingCalibration(): bool
+    {
+        if (!$this->isCalibrationPending()) {
+            return false;
+        }
+        self::log('First-launch calibration starting...');
+        $this->runFirstLaunchCalibration();
+        self::log('First-launch calibration done');
+
+        return true;
+    }
+
+    /**
      * Run first-launch graphics calibration. Renders an overlay with progress
      * text driven by GraphicsCalibrationProgress events while the auto-tuner
      * sweeps tiers, then persists the chosen settings.
@@ -2305,10 +2629,22 @@ class Engine
         // a stable overlay rather than a flash of the empty back buffer.
         $this->renderCalibrationOverlay(0.0, $progressLabel, 'Preparing...');
 
+        $before = $this->graphics->settings();
         try {
-            $this->graphics->recalibrate();
+            $result = $this->graphics->recalibrate();
+            if ($result->discardedForLoad) {
+                self::log(sprintf(
+                    'Graphics calibration discarded: machine busy (load before %s, after %s, limit %.2f); settings unchanged, retried at a later start',
+                    $result->loadBefore === null ? 'n/a' : sprintf('%.2f', $result->loadBefore),
+                    $result->loadAfter === null ? 'n/a' : sprintf('%.2f', $result->loadAfter),
+                    $this->config->calibrationMaxLoad,
+                ));
+            }
         } catch (\Throwable $e) {
             self::logError('Graphics calibration failed: ' . $e->getMessage());
+            // Back to what was there, and written: a failed run must not repeat at every start.
+            $this->graphics->previewSettings($before);
+            $this->graphics->save();
         }
 
         $this->renderCalibrationOverlay(1.0, 'Done', '');

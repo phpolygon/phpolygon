@@ -251,5 +251,27 @@ class EngineConfig
          * @var (\Closure(string): string)|null
          */
         public readonly ?\Closure $warmupLabelResolver = null,
+        /**
+         * Lowest profile the graphics calibration (first launch and the recalibrate button) may choose: a render
+         * scale minimum and whether unlit shading is allowed ({@see \PHPolygon\Rendering\Quality\CalibrationFloor}).
+         * null = the whole tier stack, as before. Only the automatic choice is limited; the player's own picks are not.
+         */
+        public readonly ?\PHPolygon\Rendering\Quality\CalibrationFloor $calibrationFloor = null,
+        /**
+         * Load (0..1, highest of CPU and GPU) above which a calibration measurement is discarded: frame times taken
+         * while another program keeps the machine busy would pick a profile far below its capability. The discarded
+         * run leaves the settings as they were, is recorded in graphics.json and tried again at the next start (at
+         * most GraphicsSettingsManager::MAX_DISCARDED_CALIBRATIONS times). 0 = no load check. The default is a chosen
+         * value, not a measured one. Never applied to a headless engine (its frame times are synthetic).
+         */
+        public readonly float $calibrationMaxLoad = 0.6,
+        /** Reads the machine load for $calibrationMaxLoad; null = {@see \PHPolygon\Rendering\Quality\HostLoadProbe}. */
+        public readonly ?\PHPolygon\Rendering\Quality\SystemLoadProbe $calibrationLoadProbe = null,
+        /**
+         * True = the first-launch calibration does not run during start-up (after onInit) but waits for the game to
+         * call {@see \PHPolygon\Engine::runPendingCalibration()} at a moment of its choosing (a menu, after the world
+         * has loaded). Needs $firstLaunchCalibration. {@see \PHPolygon\Engine::isCalibrationPending()} tells whether it is due.
+         */
+        public readonly bool $deferCalibration = false,
     ) {}
 }

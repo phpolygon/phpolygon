@@ -185,6 +185,8 @@ final class VioEnvironmentCubemap
                 $sky->moonColor->r, $sky->moonColor->g, $sky->moonColor->b,
                 $sky->cloudCover, $sky->cloudAltitude, $sky->cloudDensity, $sky->cloudWindSpeed, $sky->fogDensity,
                 $sky->highFog, $sky->aurora, $sky->physicalSky,
+                $sky->cityGlowColor->r * $sky->cityGlowIntensity, $sky->cityGlowColor->g * $sky->cityGlowIntensity,
+                $sky->cityGlowColor->b * $sky->cityGlowIntensity, $sky->cityGlowHeight,
             ]),
         ));
     }

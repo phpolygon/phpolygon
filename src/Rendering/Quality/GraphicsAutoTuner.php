@@ -38,20 +38,43 @@ final class GraphicsAutoTuner
     public const HEADROOM = 0.85;
     public const MAX_TIERS = 24;
 
+    /**
+     * @param CalibrationFloor|null $floor lowest profile the search may pick (null = the whole stack)
+     * @param SystemLoadProbe|null $loadProbe reads the machine load before and after the measurement
+     * @param float $maxLoad load (0..1) above which the measurement is discarded; 0 = no load check
+     */
     public function __construct(
         private readonly Engine $engine,
         private readonly GraphicsSettingsManager $manager,
+        private readonly ?CalibrationFloor $floor = null,
+        private readonly ?SystemLoadProbe $loadProbe = null,
+        private readonly float $maxLoad = 0.0,
     ) {
     }
 
     /**
      * Run the calibration. Returns the resulting BenchmarkResult and emits
      * GraphicsCalibrationStarted / Progress / Completed events along the way.
+     *
+     * The tiers are applied to the renderer without being written to disk ({@see GraphicsSettingsManager::previewSettings()});
+     * the caller persists the outcome once. With a load probe and a $maxLoad, a machine that is busy before or after the
+     * measurement yields a result with {@see BenchmarkResult::$discardedForLoad} and the unchanged starting profile.
+     * Without a probe (the manager passes none to a headless engine, whose frame times are synthetic) nothing is load-checked.
      */
     public function calibrate(float $targetFps, ?Scene $custom = null): BenchmarkResult
     {
         $events = $this->engine->events;
         $events->dispatch(new GraphicsCalibrationStarted($targetFps));
+
+        $probe = $this->maxLoad > 0.0 ? $this->loadProbe : null;
+        $loadBefore = $probe?->busy();
+        if ($loadBefore !== null && $loadBefore > $this->maxLoad) {
+            // Busy already: do not even spend the frames.
+            $start = $this->manager->settings();
+            $result = new BenchmarkResult($this->manager->hardwareFingerprint(), $targetFps, 0.0, $start, [], true, $loadBefore, null);
+            $events->dispatch(new GraphicsCalibrationCompleted($result));
+            return $result;
+        }
 
         $scene = $custom ?? $this->resolveDefaultBenchmarkScene();
         $sceneClass = get_class($scene);
@@ -77,7 +100,8 @@ final class GraphicsAutoTuner
         }
 
         $thresholdMs = (1000.0 / max(1.0, $targetFps)) * self::HEADROOM;
-        $current = $this->manager->settings();
+        $start = $this->manager->settings();
+        $current = $start;
 
         /** @var list<array{label:string, p95Ms:float, settings:GraphicsSettings}> $history */
         $history = [];
@@ -88,7 +112,7 @@ final class GraphicsAutoTuner
                 stage: $this->describeTier($current),
             ));
 
-            $this->manager->update(static fn(GraphicsSettings $s): GraphicsSettings => $current);
+            $this->manager->previewSettings($current);
             $p95 = $this->measureP95Ms();
 
             $history[] = [
@@ -101,7 +125,7 @@ final class GraphicsAutoTuner
                 break;
             }
 
-            $next = AdaptiveTierStack::downgrade($current);
+            $next = AdaptiveTierStack::downgrade($current, $this->floor);
             if ($next === null) {
                 break;
             }
@@ -110,12 +134,21 @@ final class GraphicsAutoTuner
 
         // The loop always pushes at least once before any break / return.
         $finalP95 = $history[array_key_last($history)]['p95Ms'];
+        if ($probe !== null && $probe->settleSeconds() > 0.0) {
+            // Let the utilisation counters forget the benchmark's own frames before they are read.
+            usleep((int) round($probe->settleSeconds() * 1_000_000.0));
+        }
+        $loadAfter = $probe?->busy();
+        $discarded = ($loadBefore !== null && $loadBefore > $this->maxLoad) || ($loadAfter !== null && $loadAfter > $this->maxLoad);
         $result = new BenchmarkResult(
             hardwareFingerprint: $this->manager->hardwareFingerprint(),
             targetFps: $targetFps,
             achievedP95Ms: $finalP95,
-            finalSettings: $current,
+            finalSettings: $discarded ? $start : $current,
             tierHistory: $history,
+            discardedForLoad: $discarded,
+            loadBefore: $loadBefore,
+            loadAfter: $loadAfter,
         );
 
         // Restore the scene the game had loaded before calibration. loadScene()

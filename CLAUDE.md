@@ -657,7 +657,7 @@ without a definition the program is the v0.92.0 shader (the test pins its hash w
 A lit tier between `Full` and `Unlit`. It is the base program compiled as the variant `ProcModeShaderRegistry::LITE_VARIANT`
 (`PHPOLYGON_LITE`), not a shader override: instancing, the proc-mode ladder, the surface hook, MRT/motion twins and cut-outs keep working,
 and a game selects it with `with(shaderQuality: ShaderQuality::Lite)` (no `Shader::use`; a game's own override still wins). It keeps albedo,
-emission, distance fog, a hemispherical ambient term, the sun as Lambert plus a Blinn-Phong highlight with one shadow tap (hard cascade
+emission, distance fog, a hemispherical ambient term (or the sky ambient of `SetSkyAmbient`; point and spot lights follow `SetLightFalloff`), the sun as Lambert plus a Blinn-Phong highlight with one shadow tap (hard cascade
 switch), up to 8 point / 4 spot / 2 sun lights without shadows or specular, and the three accumulators of the shared tail. It drops IBL,
 clearcoat, area lights, curvature AO, micro shadows, probes, ray queries, cloud shadows, height fog/rain/sand, decals, rain, the world
 drift of albedo and `ShaderPath::liteOmissions()` (normal and surface patterns, wetness, weathering, subsurface, material and figure
@@ -697,10 +697,14 @@ bindless on), `new VioRenderer3D` + first frame, single runs 2026-11-27: UHD 630
 and 1.5 -> 2.6 s. The cache persists, so it is a first-start cost; a **point light budget of 1..8** (`GraphicsSettings::$pointLightBudget`) takes that cost away: the mesh programs are then built WITHOUT the grid (`gridSkipMode()`, no twins, nothing with the grid compiled behind the splash), and a frame that still carries more than eight point lights (lights a game puts into the command list itself) compiles `tier:grid` / `tier:grid_cut` / `<name>+grid` at the start of the first such frame. Same cold cache and game program set, budget 8, 2026-11-27, single runs: UHD 630 120.4 s (without twins 121.5 s, with twins 188.5 s), warm 4.0 s; RTX 2080 100.5 s (99.6 s / 181.6 s), warm 1.5 s. A changed budget rebuilds the mesh programs at the next frame; no budget, a budget above 8, `PHPOLYGON_LIGHT_GRID_GATE=0` and registered shader profiles keep the twin scheme above.
 RTX 2080 is not fill bound in the synthetic scene: opaque 0.49 ms with and without the gate at 6, 12 and 24 lights (3 runs).
 
+Skinned draws follow the frame's grid choice like other draws (a game variant takes its `+nogrid` / `+grid` twin,
+the base material the frame's base program), and a rebuild of the mesh programs builds the skinned programs again
+(`VioSkinnedVariantTest`).
+
 **Local light budget** (`GraphicsSettings::$pointLightBudget`, `$spotLightBudget`, `$rectLightBudget`, `Rendering\Lighting\LocalLightBudget`, `Renderer3DSystemLightBudgetTest`).
 Per kind, `Renderer3DSystem` keeps at most that many of the lights that reach the view: the nearest by the distance to the light's sphere, a light that was in last frame keeps its
 slot against a challenger less than 6 m nearer. 0 (default, and what an old save loads) = no budget of its own: point lights up to the renderer's limit (512 with the grid), spot 8, rect 4.
-The Engine pushes the settings into every `Renderer3DSystem` at start and on a change (`applyGraphicsSettings()`; a system added later takes them with the next change). A game's lowest
+The Engine pushes the settings into every `Renderer3DSystem` at start and on a change (`applyGraphicsSettings()`; a system added after start takes them when it is added, through `World::onSystemAdded()`, `Renderer3DSystemLateAddTest`). Lights a game adds to the command list itself, late hooks included (`EmissiveLights`), are not counted against the budget. A game's lowest
 tier sets 8 / 4 / 4: that also keeps every frame under the light grid gate above. No options-panel entry; see `docs/graphics-settings.md`.
 **Snippet uniforms and samplers** (`SnippetUniformRegistryTest`, `VioSnippetUniformTest`). `ProcModeShaderRegistry::declareUniform('u_fx_level', 'float')`
 and `declareSampler('u_fx_map', $programs)` add file-scope declarations at `// PHPOLYGON:SNIPPET_UNIFORMS` (both `mesh3d.frag` copies)
@@ -867,6 +871,25 @@ water; a game's proc-mode snippet calls these functions and decides colours and 
   `PHPOLYGON_INSTANCE_PARAMS`). Such a matrix only works in an instanced draw: a single draw would multiply by it unchanged.
   Grass has its hash in `m[0].w`, its x reads 0. `MeshRenderer::$shaderParams` (not serialized) is the entity's way in, batched
   or not. Vio family only. Without it the shader and the vertex stages are the old ones and a draw pays one bool test.
+- **A 4th float per instance** (`InstanceParamsExtraTest`, `VioInstanceExtraRenderTest`): `InstanceParams::withExtra($matrix, $value)` /
+  `writeExtra($flat, $i, $value)` put `-$value` into `m[15]` (a plain matrix has w = 1, so `< 0.5` is the marker; layouts without it are
+  untouched; a bindless albedo slot, `m[15] > 1.5`, and the extra exclude one another). The fragment stage reads it as `v_instance_extra`
+  (flat float, 0 without), e.g. a tint or palette index (integers below 2^24 stay exact); mesh, G-buffer, shadow, depth-view and
+  minimap vertex stages put w back to 1, so the instance stays where its matrix puts it in every pass (pixel-identical to a plain
+  matrix, tested for colour, G-buffer and shadow) **Paths that do not know the 4th float** (do not give them such matrices):
+  tessellation (`TessellationShaderSource` reads the instance attributes unchanged), the skinned / palette draws (`VioSkinnedDraws`
+  read their own matrix records; their programs derived from mesh3d / shadow compile the block but never get `u_instance_motion`, so
+  no extrapolation), the storage-buffer and mesh-shader instance readers (they feed the mesh3d vertex body, so w is restored there, but
+  they are untested with it), the OpenGL / Vulkan renderers, and the minimap / depth-view programs (w restored, no extrapolation).
+- **Velocity extrapolation** (`InstanceParams::packVelocity($vx, $vz, $range = 8.0)`, `VioRenderer3D::setInstanceMotion($secondsSinceTick,
+  $range)`): a simulation that ticks slower than the display (a crowd at 20 Hz) packs a planar velocity into the 4th float (12 bits per
+  axis over +-range m/s, an exact float32 integer in 1 .. 2^24; 4 mm/s steps at 8 m/s) and tells the renderer once per frame how long ago
+  the tick was; the mesh, G-buffer and shadow vertex stages add `velocity * seconds` to x and z (`u_instance_motion`, set only with
+  `enableInstanceParams()`), so all three passes agree - pixel-identical to moving the matrix on the CPU (`InstanceParams::extrapolated()`
+  is that mirror). It SHARES the 4th float with a tint: while the frame extrapolates, every instanced draw's 4th float is read as a
+  velocity (index 0 and "no 4th float" stay still), so keep tinted batches out of a frame that extrapolates or give them 0. Planar only
+  (y is not moved) and no previous-frame correction for the motion vectors: a full 3D velocity or a TAA-exact one needs a wider
+  per-instance record (php-vio request: instance stride 80 B with a second vec4 attribute).
 
 **Surface cut** (`ProcModeShaderRegistry::setSurfaceCut()` / `SURFACE_CUT_VARIANT`). `discard` anywhere in a program costs early depth testing for every draw it renders, also where it is never taken: measured on a game city view (RTX 2080, D3D12, 1080p) about 1.3 ms of opaque time. So a hook puts its discards inside `#ifdef PHPOLYGON_SURFACE_CUT`; the base program is compiled without them, and a second program `default@surface_cut` (base + that define, compiled on first use) draws the opaque base draws only in frames where the game set `setSurfaceCut(true)` – e.g. while a dissolve runs. `VioSurfaceHookRenderTest::testDiscardOnlyWhileACutRuns` holds it.
 
@@ -1022,7 +1045,8 @@ cascade.
 `MeshRenderer::$batchable` merges, after culling, what is left of one mesh + material + shadow flag
 into one `DrawMeshInstanced` (`Renderer3DSystemBatchingTest`); a batch of one stays a `DrawMesh`. For
 repeating static meshes: an entity that moved keeps its own draw (its motion vector), transparent
-materials stay single (sorting) and so does `excludeFromGbuffer`.
+materials stay single (sorting; merging their runs after the sort is `Renderer3DSystem::$batchTransparentRuns`),
+and so does `excludeFromGbuffer`.
 
 Instanced batches are culled automatically, not only per-entity: `InstancedBatchCuller` (owned by
 `VioRenderer3D`) derives a world-space bounding sphere for every batch whose matrices live on the CPU
@@ -2269,6 +2293,13 @@ footprint touching an XZ rectangle), and so does every `StepAssist` probe.
   queries the area `radius + QUERY_REACH` (2 m) around the character and repeats the query from the new spot,
   continuing after the box just handled, when a push carried it further than `QUERY_REACH` (a thick box is
   pushed out of the whole way): the result is that of testing every box.
+- **Boxes without a component** (`setStaticBoxes(list<{entityId, min, max}>)`, an empty list clears it): one
+  static layer next to the ECS entries, used by `Physics3DSystem` for the region of its `CellColliderGrid` (see
+  `setColliderSource()`). `boxesIn()` returns them after the ECS boxes, in the order given (sequence numbers from
+  `STATIC_SEQ_BASE`), found by a linear XZ test, so the layer is meant for a region, not a world;
+  `boxesIn(..., withStatic: false)` leaves them out (the void guard and the push-out read the grid itself, the
+  layer still holds the last tick's region then). They are no triggers, no `segmentBlocked()` candidates, not
+  turned boxes and not in `stats()`.
 - **Oversized boxes** (more than `MAX_CELLS` = 64 grid cells: a floor slab) are not put into the grid but
   returned by every query.
 - **`new Physics3DSystem(broadphase: false)`** makes every character test every box, in the same order: the
@@ -2362,6 +2393,87 @@ seam shares its normal. Use it for anatomy (a calf fuller behind, a thigh with a
 bulge), shoes, bottles, handles; turn it with a transform to loft along X/Z.
 `MeshData::mirrored(axis)` reflects a mesh and reverses the winding — a left part from
 a right one without the mesh turning inside out.
+
+**Procedural geometry kit (pure, thread-safe, no static state, no GPU).** For hard-surface
+prefabs (facades, balustrades, ribs, trims); all return `MeshData` with tangents, all UVs
+are world metres. Run them inside a worker freely (they skip `PerfProfiler::section`,
+unlike older generators, to stay free of shared state).
+- `MeshData::bounds()` -> `['min' => Vec3, 'max' => Vec3]`.
+- `PolygonExtrude::generate(list<Vec2> $outline, float $depth, list<list<Vec2>> $holes = [], capFront, capBack, uvScale)`:
+  prism along +Z (z 0..depth), any input winding, hole walls = inner faces; caps by
+  ear clipping with hole bridging. Input must be simple; holes inside, not touching.
+- `WallWithOpenings::parts()/generate(w, h, thickness, list<WallOpening>, uvScale)`: slab
+  x 0..w, y 0..h, z 0..thickness (front = +Z), openings cut through (real reveals,
+  optional arch via `archRise`), optional sill/lintel ledges as separate parts
+  (`['wall','sills','lintels']`). Openings must not overlap/touch each other nor touch the
+  top edge. Opening kinds: rectangle (+ arch), **floor-level notch** (`y = 0`: doors,
+  shopfronts; spliced into the outline, may also touch the left/right edge, no sill) and
+  **ring** (`WallOpening::ring(list<Vec2>)`, `WallOpening::circle(cx, cy, r, sides)`; a
+  polygon/porthole hole, strictly inside; sill/lintel use its bounding box). The slab stays a
+  closed manifold with metric UVs for all kinds. `WallOpening::isFloorLevel()`.
+  `PolygonExtrude::generate(..., uvScale, string $axis = 'z')` extrudes along 'x'|'y'|'z'
+  (built along Z, then `MeshData::axisRotated(2, to)`: outline (x, y) becomes (y, z) for
+  'x', (z, x) for 'y'; proper rotation, winding/normals stay outward).
+- `RoundMesh::cylinder(radius, length, axis = 'y', sides, caps, uvScale)`, `::sphere(radius,
+  stacks, slices, axis, uvScale)`, `::lathe(list<Vec2> profile, segments, axis, uvScale)`,
+  `::torus(major, minor, tubularSegments, radialSegments, axis, uvScale)`: pure (no
+  PerfProfiler, worker-safe), centred, outward winding (positive signed volume), metric UVs
+  (u = metres around at the vertex radius, v = metres along the surface), tangents. The old
+  Cylinder/Sphere/Lathe/TorusMesh are unchanged (and their winding is not uniform: cylinder
+  and sphere come out negative by signed volume, box and torus positive; RoundMesh is
+  positive everywhere).
+- `MeshData::mergeTransformed(list<[MeshData, Mat4]>, bool $computeTangents = true)`: batch
+  place + merge (cofactor normal matrix instead of a 4x4 inverse per part, no intermediate
+  meshes); equals `merge(...transformed())`; tangents recomputed once if every part has
+  them. Measured (300 small parts, median of 15, PHP 8.5.5 Windows, 2026-11-12): old
+  transformed+merge 8.8 ms vs new 6.1 ms without tangents; with tangents 20.7 ms (old +
+  `withComputedTangents`) vs 18.3 ms - tangent computation dominates, skip it when unneeded.
+  `MeshData::axisRotated(from, to)` / `axisIndex('x'|'y'|'z')`: cyclic axis rotation.
+- `Profile::rect/chamferedRect/roundedRect/circle/archedRect` + `Profile::chamfer()/round()`
+  (corner softening of any ring): cross-sections for `PolygonExtrude` and `SweepMesh`.
+- `BevelBoxMesh::generate(w, h, d, bevel, segments, uvScale, bool $topOnly = false)`:
+  rounded-edge box (smooth normals over the bevel); `$topOnly` rounds just the four edges of
+  the +Y face (flat bottom, sharp vertical edges, mitred rim groins; for tiles/setts/bars).
+  `MetricMesh::box/boxBetween/plane`: boxes/planes whose UV unit is one metre on every face
+  (BoxMesh maps every face to 0..1). `MetricMesh::boxBetween(a, b, uvScale, int $skipFaces)`
+  skips faces by mask (`FACE_POS_X|NEG_X|POS_Y|NEG_Y|POS_Z|NEG_Z`; the mesh is open there).
+- `ArrayRun::line/alongPath/placements/build`: instance a mesh by count, spacing,
+  spacing+`fit` (hit both ends) or `centered`; local +X is yawed onto the path tangent;
+  optional per-instance `callable(int, placement): ?Mat4` for alternation/variation.
+- `MeshCleanup::weld()` (position tolerance, keeps hard edges/UV seams unless told
+  otherwise), `removeDegenerate()`, `compact()`, `topology()` (open / non-manifold /
+  flipped edges - use it as a validity check in tests).
+- `Math\Rng` (xoshiro128**, 32-bit only; `derive($key)` child streams from (seed, key),
+  independent of draws) and `Math\Noise` (`value2/3`, `gradient2/3`, `fbm2/3`, lattice hash).
+  Both document their exact algorithms in the class docblock and are frozen: sequences are
+  byte-stable across platforms with 64-bit ints and across versions, never use
+  `mt_rand`/`rand`/libm. Geometry generators use `sin/cos` (identical per platform/PHP
+  build, not guaranteed across libms).
+- `Physics\RampPose::fromEdges(lowEdge, highEdge, width, thickness)` -> `{position, rotation,
+  size}`: entity pose + `BoxCollider3D::$size` for a walkable ramp/kerb. The engine has no
+  wedge shape and needs none: a rotated `BoxCollider3D` becomes a solid `OrientedBox`
+  (capsule push-out; a tilted box is walked per the controller's slope limit, see
+  `Physics3DWalkabilityTest::testATiltedBoardIsWalkedWithoutJumpingToItsHighestCorner`; `RampPoseTest` itself
+  only checks the pose maths); `fromEdges` puts the box's top surface
+  through the two edge midpoints (unrolled). Arc kerbs: approximate with several slabs.
+- Lit-window grid (`Material::$windowLights > 0`): `windowCell: [w, h]` (default `[2.2, 2.8]`, the
+  old fixed grid, rendered image byte-identical on D3D12/WARP), `windowOffset: [x, y]` (border of
+  the cells at offset + n * cell) and `windowUv: true` (grid follows the mesh UV, metric UVs make a
+  cell metres: sticks to each placed wall instead of the world position; needs u along the wall's
+  right direction, true for MetricMesh/WallWithOpenings fronts; on the back cap of a `PolygonExtrude`
+  the cells line up but the interior parallax mirrors); `Material::withWindowGrid(w, h, ox,
+  oy, uv)`. Shader uniforms `u_window_grid` (vec4) and `u_emissive_look.z`
+  (`VioWindowGridRenderTest`).
+- Transparent panes: batched after the sort by `Renderer3DSystem::$batchTransparentRuns` (see Transparency); there
+  is no per-component pre-sort batching.
+- Not done: per-vertex colour/attribute in `MeshData` (design note: the mesh upload is a
+  fixed 8-float interleave of position/normal/uv, stride 32 bytes: `OpenGLRenderer3D.php:949`,
+  `VulkanRenderer3D.php:1124`, vio layouts in `VioRenderer3D.php` (`interleaveMeshData`, layout
+  location 0/1/2); there is no colour slot, so a baked-dirt channel needs a vertex layout and
+  shader change on every backend, i.e. a separate backend feature gated per capability);
+  single-facet hard chamfer on a full box (chamfer a `Profile` and extrude instead); bevel
+  on `PolygonExtrude` cap edges (needs a robust polygon inset incl. holes; model a bevelled
+  slab with `BevelBoxMesh(topOnly)` or sweep a chamfered `Profile`).
 
 **Ship hulls — `HullLoftMesh` + `HullStation`.** `EllipseLoftMesh` stacks horizontal rings
 along Y, so it cannot make a hull whose top edge (sheer) rises toward one end, whose keel
@@ -2651,6 +2763,53 @@ Benefits of this approach over file-based assets:
 - Claude Code can generate and iterate geometry directly
 - `DrawMeshInstanced` makes large worlds cheap to render
 
+### Planar mirrors and the hidden body (`PlanarMirrors`, `PlanarMirror`, `MeshRenderer::$hiddenFromMainCamera`)
+
+Opt-in, game-agnostic, vio family only. Without `PlanarMirrors::register()` and without a `SetPlanarMirror` nothing exists (no pass,
+target, sampler or shader text) and frames are the old ones byte for byte (D3D12 and D3D11 hardware, RTX 2080, 2 settings x 3 frames,
+hashes taken before the change and after: equal). `PlanarReflection` (water, one horizontal plane) is untouched; the two may coexist.
+
+- **Mirror** for ANY plane (wall, door, lift, ceiling): the scene mirrored at a rectangle into an FP16 linear target, sampled by the
+  mirror's material. **One mirror image per frame**: `PlanarMirrorSystem` (register after `Camera3DSystem`, before `Renderer3DSystem`)
+  chooses among the `PlanarMirror` components (rectangle `width` x `height` on the entity's Transform3D, reflecting toward local +Z, world
+  scale multiplies it) by `MirrorSelector`: eye in front of the plane, within `maxDistance`, bounding sphere in the camera frustum, then
+  the largest `(radius / distance)^2`. The others show their material's fallback. A game without the component may add
+  `new SetPlanarMirror($center, $normal, $right, $halfWidth, $halfHeight, $resolutionScale, $maxDistance, $updateEvery, $layerMask, $blur, $id, $clipBias)` itself.
+- **Budget controls** (all in the command / component): `resolutionScale` (0.1..1 of the scene size, default 0.5), `maxDistance` (0 = none),
+  `updateEvery` n (redraw every n-th frame while the same mirror id stays chosen; the lookup is PROJECTIVE - the mirror pass's
+  view-projection is uploaded as `u_mirror_viewproj` - so a kept image stays geometrically right under camera motion, only its content
+  lags), `layerMask` (`RenderLayers`: WORLD 1, BODY 2, MIRROR_SURFACE 4; default `MIRROR_DEFAULT` = all but mirror panels; drop BODY to leave
+  the player out), `blur` (px of the mirror texture, 9 taps, roughness), `clipBias` (clip plane 1 cm in front of the mirror). Skipped without
+  a draw when seen from behind, beyond the distance, with a shader override. Per frame the pass draws only `DrawMesh` whose sphere touches the
+  mirrored frustum and whose `layers & mask` is non-zero, instanced batches via `reachesPlanes()`. Opaque only, forward shading, no AO, no
+  sky (alpha 0 -> the panel's fallback), point lights are those of the main view.
+- **What lies behind the camera**: `VisibilityService` culls it before any command exists. With a `SetPlanarMirror` in the list
+  `Renderer3DSystem` asks `VisibilityService::entitiesInVolume($planes)` for the entities the mirrored frustum sees and neither the camera
+  nor the sun draws and emits them as `DrawMesh(shadowOnly: true, castShadows: false)` (camera passes skip them). `Renderer3DSystemShadowOnlyTest`-style test: `PlanarMirrorSystemTest`.
+- **Material**: the engine ships the library, the game owns proc-mode numbers. `PlanarMirrors::register($programs)` declares the sampler
+  `u_mirror_texture` (first free snippet slot, 12 with no other snippet sampler: never above 15, so D3D11 and D3D12-FXC with 16 units work; on SM6
+  with more units it simply takes the next slot), `u_mirror_viewproj`, `u_mirror_info` and the GLSL `mirrorSample(worldPos, N, blurScale, fallback)`.
+  `PlanarMirrors::registerMode($mode)` adds a ready proc mode (image x albedo, albedo x 0.2 as fallback, unlit, through `outputColor()`);
+  `ProcModeRegistry::map($materialId, $mode)`. The panel's MeshRenderer belongs on `RenderLayers::MIRROR_SURFACE` so it never draws itself.
+  Sampler budget: one snippet sampler of the program (see `declareSampler()`; a program with `ProbeGi` has room for one, a variant without it for four).
+- **Hidden body / full-body shadow**: `MeshRenderer::$hiddenFromMainCamera` makes `Renderer3DSystem` emit the entity as `DrawMesh(shadowOnly: true,
+  castShadows: $castShadows, layers: $renderLayers)`: the camera passes (opaque, G-buffer, transparent) skip it, the sun/spot/point shadow pass casts
+  it, mirrors and the water reflection show it. Never batched. Arms and hands that stay visible are separate, ordinary meshes of the game. The
+  ray-traced scene and the minimap read the full list and include it too; the native-GL renderer has no `shadowOnly` and would draw it. `MeshRenderer::$renderLayers`
+  / `DrawMesh::$layers` (default WORLD) only matter to mirrors; a mesh with a non-default layer is not batched.
+- Tests: `MirrorPlaneTest`, `MirrorSelectorTest`, `PlanarMirrorSystemTest` (CPU), `VioPlanarMirrorTest` (GPU, forward and MRT path: upright image,
+  object behind the camera, hidden body in the mirror and not in the view, layer mask, distance / behind skip, `updateEvery` alignment under motion, blur).
+- **Cost**, measured 2026-11-12, RTX 2080, php-vio 2.44.1, 1280x720, the `mirror` GPU mark and the GPU frame (sum of marks), median of 3 runs x 130
+  frames (D3D11: 2 runs x 90), `renderToImage`, shadows Medium, a 15-draw room: so the numbers are the FIXED cost of a pass plus fill rate, not a busy scene
+  (the pass redraws every draw that touches the mirrored frustum: expect it to grow with the draw count, up to the main pass's own cost at scale 1.0).
+  D3D12 / D3D11 in ms: frame without mirror 0.471 / 0.473; mirror pass at scale 0.5 0.069 / 0.077, at 0.75 0.105 / 0.119, at 1.0 0.160 / 0.174; blur 4 px adds
+  0.000 / 0.001 to the pass; `updateEvery` 2 halves it on average (median frame 0.063 / 0.073 = a drawing frame; the other frame costs nothing), 4 leaves
+  three of four frames free. Hidden body: no extra pass; a shadow caster costs what any caster costs in the shadow pass. Orientation, winding (opaque pipelines are
+  unculled) and the behind-the-camera case are pinned on D3D12 and D3D11 hardware and on WARP (forward and MRT path). The mirror target is always FP16 (8 bytes per
+  pixel: 0.5 scale at 1080p = 4.1 MB, 1.0 = 16.6 MB).
+- Open: one mirror per frame (two mirrors in view: the second shows its fallback); no sky or fog in the image; no transparent surfaces in the image; local lights outside
+  the camera's frustum are not in the mirror's light list; untested with ray-traced shadows / reflections; native-GL ignores `SetPlanarMirror`.
+
 ### Mesh assets (`*.mesh.json` / `*.mesh.bin`)
 
 Meshes authored in the editor or imported live as `<id>.mesh.json` (the versioned,
@@ -2866,6 +3025,10 @@ uploads, no extra passes. All are documented in
 |---|---|
 | `NormalPattern` | `Material::$normalPattern`, 9 procedural patterns (bricks, bumps, orange peel, hammered, hexagons, wood grain, scratches, cracked, fbm noise). Tangent space derived per-fragment via dFdx/dFdy. |
 | `SurfacePattern` | `Material::$surfacePattern`, 4 wear patterns that modulate albedo/roughness/metallic (worn paint, rust, brushed metal, polished rings). |
+| Kit patterns (2026-11-12) | Patterns for hard-surface kits, new ids only (codes appended, existing ones untouched; Vio shader copy only, like cobblestone / roof tiles / marble / sandstone, and not in `NormalPattern::all()` / `SurfacePattern::all()`, which stay pinned lists). Lengths are metres of mesh UV at `normalScale` / `surfaceScale` 1 (metric UVs, see `MetricMesh`); a scale of 2 halves every distance. **Normal** (each with a height field for cavity/parallax): `NormalPattern::FORMWORK` (13: 0.2 m board joints, 2.4 m panel joint, 0.6 m tie-hole grid), `AGGREGATE` (14: soft pits/bumps, two octaves), `BRUSHED` (15: anisotropic strands along U, 300/m, fading below a pixel), `HAMMERED_SOFT` (16: 0.33 m shallow dimples, no rim), `WOOD_PLANKS` (17: 0.12 x 1.2 m planks, per-plank grain spacing/phase, knots, gaps). **Surface**: `SurfacePattern::MOTTLE` (8: albedo +-8 % only), `WORN_PAINT_SOFT` (9: smoothstep chips, roughness/metal deltas <= 0.1), `WOOD_PLANKS` (10: per-plank tone +-11 %, same layout as the normal pattern at the same scale). `ProceduralPatternDispatchTest` checks every code has an arm in each dispatcher. |
+| Kit patterns in the shader (`ShaderPath::KitPatterns`) | The kit patterns sit behind `PHPOLYGON_OMIT_KIT_PATTERNS`, an automatic path: a program is compiled with them only once a registered material uses normal code >= 13, surface code >= 8 or a splat layer with such a pattern (a later material rebuilds the programs once). Without kit materials the program is the old one: measured on an RTX 2080 (2026-11-12), D3D12 and D3D11, 12 normal-pattern tiles + 7 surface tiles + metal spheres + plain tiles are byte-identical to the previous shader (ungated, D3D12 differed by 1 LSB on up to 33 pixels per image: NVIDIA recompiles the whole program when arms are added). `ShaderPath::Refraction` is now also needed by `frost > 0`. |
+| `VioRenderer3D::setHemisphereSpecular(float)` | Opt-in, default 0 (output byte-identical, nothing compiled). Where no cubemap is bound (no SetSky, no baked `reflection_probe`) a `useEnvironmentMap` material reflects the ambient light (`SetAmbientLight` colour x intensity; sky 1.2x / ground 0.6x by the reflection's up component, averaged as roughness rises) times the strength, scaled by the ambient shadow and AO and NOT by the key light's shadow. Without it Vio reflects a fixed bright sky tint times the sun shadow, so a rough metal in the sun's shadow renders black (`VioHemisphereSpecularRenderTest`: mean red < 3 off, > 20 on; D3D12 and D3D11, RTX 2080). Switching it rebuilds the mesh programs at the next frame start. A game reaches it through the renderer instance it creates (it is not a render command). |
+| Frost without a scene copy | With 16 texture units or fewer (D3D11, D3D12 with FXC) `Material::$refraction` cannot copy the scene (unit 16). A pane with `frost > 0` then clouds what lies behind it: its cover rises by `0.55 * frost` of the remaining transparency (no blur, no shift); `frost = 0` is unchanged. With more units (WARP, D3D12 `shader_model => 6`) the scene-copy blur runs as before. The real blur on D3D11/FXC needs php-vio to bind sampler-less textures beyond 16 units (engine-requests, batch 2). `VioFrostFallbackTest` (skips above 16 units). |
 | Surface relief | `Material::$cavity` (darkens pattern recesses) + `$parallaxDepth` (parallax occlusion, world units) over a height field per `NormalPattern` (`nh_*` in both mesh3d.frag copies - add a height function with every new pattern). Gated per player by `GraphicsSettings::$surfaceRelief` (Off/Cavity/Parallax). |
 | `Upscaler` | `GraphicsSettings::$upscaler`: `Fsr1` = AMD FSR 1 (EASU + RCAS, `fsr_easu/fsr_rcas.frag.glsl`, MIT notice kept) in the vio present when renderScale < 1; `$upscaleSharpness`. Temporal: `Taau` (engine resolve), `Fsr3` / `Dlss` (php-vio native module) with `$upscaleQuality` presets - see "Temporal AA / TAAU" and "Native upscalers" above. |
 | `GraphicsCapabilities` | `$engine->graphics->capabilities()` from the renderer: VRS, HDR10, low latency, MSAA, TAA, SSR, SDF fieldtracing, relief, upscalers. Settings UIs disable what is unsupported (GraphicsOptionsPanel does). Call it from a settings screen only: it starts the DLSS query, and `pendingUpscalers` lists what is not known yet (see "The DLSS query is lazy"). |
@@ -2912,6 +3075,10 @@ light only. A light the budget leaves out is lit without a shadow.
 - **Casters**: only the casters whose bounding sphere touches the light's sphere are drawn into a cube
   (`ShadowCasterGrid` over the frame's individual casters, `InstancedBatchCuller` for batches). The
   same light-emitting-surface exclusion as the single cube applies.
+- **Persistent buffers and skinned casters**: a batch in a persistent instance buffer is drawn from its buffer
+  (from its first instance) and signed by the bytes its command carries (`packedMatrices`; without them the cube
+  redraws every frame). A `DrawSkinnedMesh` with `castShadows` whose instance spheres reach the light is drawn into
+  the cube and signed by mesh version, cut-out look, models and poses (`PointShadowCasterTokenTest`).
 - **Cache**: a cube is redrawn only when its light (position, radius, face size) or the set or matrices of
   the casters inside its sphere changed; the signature is a hash of those. Rooms are static, so a warm
   frame costs the query, the hash and one sampler fetch set, no depth pass; one moved piece of furniture
@@ -4077,6 +4244,304 @@ down at all on an uncaught exception from the main loop is unchecked.
 
 ---
 
+## World streaming — packed hand-off, async jobs, per-cell buffers, collider grid, cell streamer (branch `feat/world-streaming`, 2026-11-14)
+
+Building blocks for a gridded world that is generated and baked in worker threads and streamed in cells around a moving
+focus. All of it is generic: cells are names, sizes and budgets are parameters, and nothing here knows what a cell contains.
+Numbers below were measured 2026-11-14 on the development machine (Windows, PHP 8.5.5 ZTS, ext-parallel 1.2.13) with
+`php -d memory_limit=2G benchmarks/streaming-glue.php [mesh|jobs|latency|instances|colliders|streamer]`; other machines differ.
+
+| Class | One line |
+|---|---|
+| `Geometry\PackedMeshData` | `MeshData` as byte strings; `pack()` / `unpack()` cross a thread as ONE string |
+| `Thread\AsyncJobPool` (+ `AsyncJobResult`, `AsyncJobStatus`, `WorkerCache`) | non-blocking `submit(key, lod, epoch, handler, payload, priority)` / `collect()`, cancellation by epoch, per-worker `memory_limit`, hang and crash recovery |
+| `Rendering\CellInstanceBuffers` (+ `InstanceBufferSink`) | packed instance matrices per (cell, mesh, material), edit in place, bounds for culling, per-frame upload budget |
+| `Physics\CellColliderGrid` | static collider boxes and triangles per cell, only active cells are queried; collider source of `Physics3DSystem` |
+| `Streaming\CellStreamer` (+ `CellStreamerConfig`, `StreamFrame`, `StreamStats`) | which cells to load / evict, prefetch along the movement, time and byte budgets, epochs, run-time control |
+| `Streaming\UnitStreamer`, `FrameBudget`, `InstallSteps` | block-level second job kind on the same pool, shared per-frame budget, installs in steps |
+
+### PackedMeshData
+
+Positions, normals, uvs, optional tangents and RGBA colors as float32 strings, indices as u16 (up to 65536 vertices, the width
+`vio_mesh` stores) or u32, bounds as f64, one 64-byte header (`PPK1`). `fromMeshData()` / `fromArrays()` / `toMeshData()` /
+`pack()` / `unpack()`; `byteSize()` is known without unpacking (what an upload budget charges). Exact means: float32-valued input
+survives `MeshData -> Packed -> MeshData` bit for bit, any double is rounded to float32 once and is stable afterwards, and
+`Packed -> string -> Packed` is byte identical. It is not `MeshCacheIO` (a disk format: version hash, compression, no colors, no
+bounds, decodes straight to arrays); this one stays packed on purpose.
+
+Measured (289 to 40,401 vertices, 0.01 to 1.69 MB packed): `pack()` 0.08 ms and `unpack()` 0.06 ms for 1.69 MB (about 0.03 ms
+per MB); `toMeshData()` 2.9 to 5.3 ms per MB; `fromMeshData()` 13.1 ms for 40,401 vertices (7.8 ms per MB, worker side);
+`gpuVertexBytes()` (interleaved position/normal/uv for `vio_mesh`) 14.1 ms for 40,401 vertices (worker side).
+
+**Packed meshes in the registry** (`MeshRegistry::registerPacked($id, PackedMeshData, ?$gpuVertexBytes)`, `packed()`, `unregister()`,
+`removalGeneration()`; `MeshRegistryPackedTest`, `VioRawMeshTest`). With php-vio's raw `vio_mesh` strings (probed once per renderer
+with a one-triangle mesh; older extensions keep the array path) `VioRenderer3D::uploadMesh()` uploads straight from the packed
+strings: no `toMeshData()`, no PHP float arrays, no PHP-side interleave when the worker handed in `gpuVertexBytes()` (dropped after the
+upload). `MeshRegistry::get()` on a packed id still works: it unpacks once, keeps the arrays and forgets the packed form
+(`materialisedCount()` counts it). The per-frame consumers never trigger that: `BatchBounds::meshRadius()`, `MeshBounds::localSphere()`
+(`PackedMeshData::originRadius()` / `localSphere()`, chunked, cached by registry version) and the renderer's `meshAabb()` (the header's
+box) read the packed form. Only the transparent-pass one-sided test and the meshlet path still call `get()`. php-vio measured the raw
+form (200k triangles, RTX 2080, 2026-11-14, owner machine loaded): `vio_mesh` 2.4-2.8 ms against about 40 ms through arrays, and 189
+bytes of PHP memory per triangle that are not held. **`MeshRegistry::unregister($id)`** drops an id in every form, bumps its version
+and the removal generation; the renderer notices once per `render()` and releases its `VioMesh` (php-vio >= this branch really returns
+the VRAM when the object dies, a frame or two later), the box, the meshlet buffers and the bound caches. The 6,000-triangle slice
+limit of a streamed cell is the game's baker setting (`StreamConfig::$maxMeshTris`), not an engine constant: raw upload removes the
+reason for it, raise it there.
+
+### AsyncJobPool
+
+`submit()` queues a job and returns false for a duplicate (same key, lod, epoch) or an epoch below the floor; `collect()` hands
+queued jobs to idle workers, notices hung ones and returns finished results without ever waiting; `drain()` busy-waits (tests,
+save points); `cancelOlderThan($epoch)` raises the epoch floor and drops pending jobs, cancels running ones that have not
+started and discards the rest when they finish; `cancel($key, ?$lod)`; `stats()`.
+
+- **Handlers** are registered by name as callable STRINGS (`'Class::method'` or a function name) and called
+  `handler(mixed $payload, WorkerCache $cache): mixed` in the worker, which autoloads the class through
+  `ParallelCapability::autoloadBootstrap()` (same bootstrap as `RuntimePool`). A closure cannot cross; a class name can.
+  Payload and result are what `parallel` copies: scalars, strings, arrays of those. A payload that cannot cross (an object) comes
+  back as an Error result, not an exception.
+- **`WorkerCache`** is a class static, one instance per thread: a handler's memo (tables, prototypes). Closure `static`
+  variables do NOT persist between `Runtime::run()` calls (measured), which is why it is a class. A handler must stay a pure
+  function of its payload; the cache may only change how fast it gets there. A recycled worker starts empty.
+- **`memory_limit`**: every worker applies the pool's limit with `ini_set()` at the start of every job (default `512M`).
+  Workers start with the php.ini default (128 MB stock), which a baked tile outgrows. `ini_get()` read back inside a worker is
+  pinned by `AsyncJobPoolTest::testWorkerAppliesTheMemoryLimitToEveryJob`.
+- **Scheduling**: the pending queue lives on the main thread, ordered by (priority, submit order), lower number first. A worker
+  holds at most `inFlightPerWorker` jobs (default 2), so a nearer job submitted late overtakes far ones, and dropping a queued
+  job is an array unset.
+- **Failure**: a handler that throws gives `Status::Error` and the worker lives. A fatal inside a worker (memory limit) makes the
+  `Future` throw `Killed`; the pool reports Error, recycles that worker (kill, respawn on demand) and requeues its other jobs once.
+  A job running longer than `hungAfterSeconds` (default 30) is reported `TimedOut`, its worker killed (`Runtime::kill()`
+  interrupted a spinning PHP loop in 16 ms) and replaced. A hang costs the main thread that kill, once; it is the only path
+  that does. A fatal in a worker prints its PHP fatal message to stderr (the test suite shows one on purpose).
+- **No `parallel`, 0 workers, or every spawn failing**: jobs run inline inside `collect()` in priority order, at most
+  `inlineJobsPerCollect` per call: identical results, deterministic, how the headless streamer tests run.
+
+Deliberate deviation from "on top of the existing transport": `ThreadScheduler` / `ChannelTransport` carry ONE outstanding job
+per subsystem and the scheduler waits through `Events::poll()` (documented 15 ms floor when blocking; the non-blocking path is the
+flagged macOS risk). The pool uses `Runtime::run()` + `Future::done()` (a boolean read), so several jobs fly at once, priorities
+and cancellation work, and a hung worker can be killed. Latency is not the reason: submit to collected for a trivial job, hot
+polling, 200 runs, median / p90: pool 0.126 / 0.142 ms (depth 1) and 0.127 / 0.161 ms (depth 2); `ChannelTransport`
+`submit()` / `collect()` (40 runs) 0.091 / 0.228 ms. `collect()` with a busy worker and nothing finished: 0.001 ms. Throughput of
+cheap jobs is not a win: 64 jobs of about 1.2 ms producing 200 KB each took 76.8 ms inline, 85.2 ms on 1 worker, 56.3 ms on 2
+and 63.9 ms on 4 (result copy-back runs on the calling thread). The benefit is overlap with the main thread, so jobs should cost
+clearly more than their transfer. `usleep()` rounds up to the ~15 ms timer tick here, which is why `drain()` does not sleep.
+
+### CellInstanceBuffers
+
+One buffer per (cell, mesh, material): `count * 64` bytes of column-major f32 matrices, the `DrawMeshInstanced::packed()` format.
+`set()` replaces a buffer from a worker-made string (with worker-measured `BatchBounds::extentsOfPacked()` so the main thread never
+walks the matrices), `append()` / `replaceAt()` / `removeAt()` edit by index (`removeAt()` swaps the last instance into the hole and
+returns the index that moved), `removeCell()` drops a cell and releases its sink buffers, `commands($cellsNearestFirst, $budget)`
+returns `DrawMeshInstanced` commands carrying `BatchBounds`, `fits()` / the `maxInstances` constructor cap guard residency.
+
+- **Bounds**: every command carries a sphere from the buffer's translation box and largest stretch plus the mesh radius
+  (`BatchBounds::sphereOfExtents()`, never looser than the renderer's own `sphereOfFlat()`, no second pass over the matrices). An
+  unregistered mesh gives no bounds. Without them a non-static batch above `InstancedBatchCuller::DYNAMIC_DERIVE_MAX` (32) is never
+  culled. `BatchBounds::extentsOfPacked()` is the new chunked measurement (0.7 microseconds per instance: 7.5 ms for 10,000,
+  73 ms for 100,000), so it belongs in the worker. Removals leave the box larger (still correct); a buffer up to 1024 instances is
+  re-measured on the main thread once a quarter of it changed, bigger ones keep the loose box until rebuilt.
+- **Upload budget**: `commands()` serves the cells in the given order and "admits" each buffer's pending byte range while the byte
+  budget lasts; the first change of a frame is always admitted; a deferred buffer keeps drawing its last admitted state, a never
+  admitted one is not drawn yet. **What the budget throttles depends on the path, and without a sink it throttles nothing on the
+  GPU**: `VioRenderer3D::resolveInstanceDataOnce()` forces `isStatic` off for packed batches and php-vio's `vio_draw_instanced`
+  copies the whole string into one shared dynamic buffer on every draw (D3D11: `Map` `WRITE_DISCARD` + `memcpy` per draw), so a
+  packed command costs its full byte size every frame it is drawn, changed or not. With 1,000,000 resident instances that is 61 MB
+  of strings (measured) and up to that many bytes of GPU traffic per frame if every cell is visible; the visible-cell count bounds
+  it, the budget does not. The persistent path is `InstanceBufferSink` (write a byte range into a GPU buffer, release it, build the
+  draw command): `ArrayInstanceBufferSink` in the tests proves the accounting (an append costs 64 bytes, not the buffer).
+  **`VioInstanceBufferSink`** (`VioRenderer3D::createInstanceBufferSink()`, null without `vio_instance_buffer`; pass it as
+  `new CellInstanceBuffers(sink: ...)`) is the php-vio one: `vio_instance_buffer` + `vio_instance_buffer_update`, whose D3D11/D3D12
+  update is ordered before the frame being recorded, so frames in flight keep their data (php-vio validated 0 wrong frames while
+  the GPU lagged by about a second). It is a `GroupedInstanceBufferSink`: ONE GPU buffer per cell (>= 256 KB by default,
+  `$minChunkBytes`), the batches of the cell laid out back to back and drawn with `first_instance` / `instance_count` (a D3D12 buffer
+  has a 64 KB placement granularity; thousands of 1-2 KB buffers waste VRAM). A batch that outgrows its slot is written whole by
+  `CellInstanceBuffers` (capacity doubles) and the sink moves it to a new slot (the old one is a hole until the cell goes); the plain
+  sink contract (grow in place, partial writes) is unchanged for other sinks. `removeCell()` releases the group, the
+  `VioInstanceBuffer` objects die and php-vio frees the GPU memory (`VioInstanceBufferSinkTest::testARemovedCellFreesItsGpuBuffer`
+  pins that no cache keeps them). The command is `DrawMeshInstanced::fromInstanceBuffer()` (`instanceBuffer`, `firstInstance`) and it
+  still carries the batch's packed bytes (the admitted snapshot, a shared string, not a copy) so culling, `TransparentDrawSorter`,
+  the meshlet and per-instance-albedo paths and the other backends keep working; only the vio draw sites (opaque, fur shells,
+  G-buffer, minimap, shadow cascades) read the buffer, through `VioRenderer3D::drawInstanced()`. A resident cell then costs no
+  per-frame instance copy (php-vio measured, RTX 2080, 2026-11-14, owner machine loaded, relative A/B: 4000 instanced shadow draws
+  3.60 -> 2.11 ms, 2300 opaque draws 4.13 -> 2.27 ms record time). Culling trade-off: the buffer is drawn whole in every pass; the cell
+  bound culls it as one unit, finer culling means smaller batches (sub-ranges of the cell buffer).
+  **Per-draw PHP work** (`benchmarks/submit-path.php`, `PHPOLYGON_PROFILE=1` sections `render3d.submit.opaque` / `render3d.shadow.draw`,
+  800 instanced draws of 4 instances, D3D12 on WARP, 2026-11-14, owner machine at 50-80 % CPU, so min of 9 frames per run, runs
+  alternating): an instrumented opaque draw cost about 1.7 us in `resolveInstanceData()` (a `WeakMap` memo per command), 1.3 us in
+  `bindMaterialTextures()`, 1.0 us in `uploadMesh()`'s version check, 0.4 us in the shading-rate check and 2.4 us in the vio call
+  (the hrtime probes add about 0.25 us each). Cut: a persistent-buffer command skips the memo, the shading-rate check returns before
+  two enum calls when neither the frame nor the material asks for a rate, and the second and later draw of a run of one material skips
+  the texture binds (the run ends wherever `lastMaterialId` is reset; per-instance textures and bindless always bind). Opaque submit per
+  draw (median over 4 runs of each run's best frame): v0.105 5.1 us, this branch with packed strings 4.2 us, persistent buffers 3.5 us -
+  about -17 % and -32 %, inside a noise of +-25 % between single runs (a second series with shadows on, at 49-82 % CPU load,
+  was too noisy to read). **Batched submit is NOT the default**: `setBatchedSubmit(true)` sends
+  the shadow cascades through one `vio_submit_batch` with records built once per frame and reused by every cascade that draws the whole list (after the merge with the cascade culling a cascade with a culled subset goes out as direct calls); shadow draw
+  min of 11 frames, 1500 draws, 4 alternating runs: direct 2.35 ms (median of runs), batched 2.02 ms, ranges overlapping, and php-vio
+  measured records rebuilt for a single use as slower (+18..35 %). Opaque records would need the whole material uniform set as record
+  deltas; not built.
+- **Commands are not static** (`isStatic: false`, explicit bounds): the renderer never caches packed batches, and a static flag would
+  make `InstancedBatchCuller` (keyed sphere cache, holds the packed string) and the ray-traced scene key (`rtStaticContent`)
+  keep an entry per cell that nothing releases when the cell streams out. The `staticKey` (`cell|mesh|material`) stays as identity.
+- **Edit cost**: strings are values. An edit after admission copies the buffer once (the admitted snapshot shares the string):
+  100,000 instances (6.1 MB) `append` + `commands()` 1.56 ms, `replaceAt` 1.55 ms, `removeAt` 3.0 ms; 10,000 instances 0.026 / 0.026 /
+  0.042 ms. 1000 appends with no `commands()` between cost 3 ms for the lot (the string grows in place). Rebuild through `set()` when
+  many instances change. `commands()` with nothing changed: 0.049 ms for 25 visible cells, 0.163 ms for 100 (1,000,000 instances).
+
+### CellColliderGrid
+
+Static collider boxes keyed by cell. `CellColliderGrid::packBoxes()` (worker side) makes `n * 24` bytes of f32 boxes plus `n * 4`
+bytes of u32 ids; `add($cell, $packed)` stores it (cheap), `setActive($cells)` says which cells take part and returns what changed,
+`query(min, max)` returns ids of overlapping boxes of ACTIVE cells (touching faces do not overlap), `prepare($cell)` builds the index
+ahead, `remove($cell)` drops a cell. It needs no cell size: each cell measures its own AABB, and inside a cell a lazily built XZ
+bucket grid narrows the candidates (boxes over 16 buckets go on a per-cell list). Measured: index build 0.34 ms for 500 boxes,
+1.4 ms for 2000, 3.2 ms for 5000 (about 0.65 microseconds per box: `prepare()` a big cell inside the streaming budget); a 1 x 2 x 1 m
+query over 9 active cells of 2000 boxes 0.004 ms against 1.26 ms for a linear scan of the same 18,000 boxes in a PHP list;
+`setActive()` 0.001 ms. `RigidBody3DSystem::resolveStaticCollisions()` does NOT use it (it still scans every static `BoxCollider3D`
+of the world per body); the character controller does, see "Streamed worlds in the character controller" below. `SpatialIndex`
+(visibility spheres by handle) and `SpatialHash3D` (per-frame pairs) do not fit this job, see the class doc.
+
+**Triangles (2026-11-14)**: a cell can also hold collider triangles, packed `n * 36` bytes (nine f32 per triangle, no ids,
+`packTriangles()` / `addTriangles($cell, $packed)`), sharing the cell's name and active flag with its boxes (`remove()` drops both).
+`queryTriangles(aabb)` (coarse: bounding boxes), `queryTriangleObjects()` (`Triangle` objects for a `BVH`), `triangleHeight(x, z, maxY)`
+(highest surface at or below, triangles read as height fields), `raycast()` (nearest of boxes and two-sided triangles),
+`sweepCapsule(from, to, radius, height)` (the candidate boxes and triangles of the swept volume, 1 cm skin below the feet),
+`queryBoxes()` (the boxes themselves, not only ids), `revision()` (changes with every add, remove and activation change).
+
+### CellStreamer
+
+`new CellStreamer($config, $pool, $handlerName, $payload, $apply, $evict)`, then `update($x, $z)` every frame returns a
+`StreamFrame` (requested, applied, evicted, droppedStale, failed, appliedBytes, elapsedNs, outstanding). The game supplies three
+closures: `payload(cx, cz, lod, epoch)` builds the job input, `apply(cx, cz, lod, value, epoch)` installs a result on the main
+thread (register meshes, `CellInstanceBuffers::set()`, `CellColliderGrid::add()`), `evict(cx, cz)` releases a cell. Optional
+`sizeOf` (bytes a result costs the upload budget, default `CellStreamer::defaultSize()`: the summed string lengths of the value
+at ANY nesting depth, so a bake package of arrays of arrays of strings is charged), `clock` (tests inject a fake one) and a shared
+`FrameBudget`. **Pool sharing (2026-11-14)**: the lane of a job is its handler NAME. A streamer collects, cancels and floors only
+its own handler's jobs (`AsyncJobPool::collect($max, $handler)`, `cancel($key, $lod, $handler)`, `cancelOlderThan($epoch, $handler)`),
+so a second streamer, a `UnitStreamer` or a game's own jobs can share the pool under other handler names; calls without a handler
+keep the old pool-wide meaning. A streamer starts above the lane's floor (`epochFloor($handler)`), so a second streamer made on a
+pool whose floor was raised by the first one does not have every submit refused.
+
+- **Wanted set**: every cell within `loadRadius` rings (Chebyshev) of the focus cell plus `prefetchRadius` rings around the cell
+  `prefetchDistance` cells ahead along the smoothed movement direction; LOD per ring (`lodByRing`, 0 = finest); priority = distance
+  in cells (look-ahead cells plus `prefetchPenalty`), fixed when the set is recomputed (nearest first at cell granularity). Cells
+  outside `gridWidth` x `gridHeight` are never wanted. Recomputed only when the focus cell or the look-ahead cell changes.
+- **Per frame**: collect results, drop the unwanted, evict resident cells beyond `unloadRadius` (default `loadRadius + 1`, hysteresis),
+  install nearest-first until `uploadBudgetBytes` or `frameBudgetMs` is used up (the first install of a frame always goes through, so
+  nothing starves; one install is not interruptible and can overshoot), then submit missing cells nearest-first up to
+  `maxRequestsPerFrame` and `maxInFlight`.
+- **Guarantees** (pinned by `CellStreamerTest`, deterministic: inline pool with a fixed jobs-per-frame, fake clock): a (cell, lod,
+  epoch) is not requested again while it is resident or in flight; on a walk that does not return to a cell it is requested once per LOD
+  level, and levels only go from coarse to fine; a cell is requested again only after an eviction, after `invalidate()`, after a
+  result that was dropped before it was installed, or after a failure (`maxRetries`, then given up until the next `invalidate()`);
+  installed bytes per frame stay within the budget (except the first install); nothing of an older epoch is installed after
+  `invalidate()`; a focus jittering over a cell border evicts and re-requests nothing.
+- **Epochs** change when cell CONTENT changed (a quality setting, an edited world), not when the focus moves: a teleport needs no
+  `invalidate()`, cells that are no longer wanted simply never install. `invalidate()` cancels the pool's older jobs, drops finished
+  but uninstalled results and re-requests every wanted cell at the new epoch; resident cells keep drawing their old content until
+  the replacement installs (`invalidate(true)` evicts them at once). Resident cells are only ever upgraded to a finer LOD, never
+  downgraded; they leave through eviction.
+- **Run-time control (2026-11-14, `CellStreamerRuntimeTest`)**: `reconfigure($config->with(loadRadius: 1, ...))` swaps the tuning
+  without reloading (returns the names of the settings that changed; cell size, origin and grid extent cannot change): the wanted set
+  is recomputed, cells beyond the new unload ring leave as the focus moves, jobs that fell out are cancelled, a finer LOD upgrades in
+  place, a coarser one leaves resident cells alone. `degrade($rings)` / `restoreRadius()` are the one-ring convenience (the hysteresis
+  gap is kept). `forget($cx, $cz)` evicts a cell the game removed behind the streamer's back and lets it be requested again;
+  `invalidateCell($cx, $cz, $drop)` replaces one cell at the CURRENT epoch (the old content draws until the new one installs);
+  `resetTracking()` after a teleport so the jump is not read as a movement direction (no look-ahead cell across the map).
+- **Installs in steps**: `apply` may return a `\Generator`; every `yield` is a point the frame budget may stop at (a yielded int is
+  charged as bytes). The cell is resident only when the generator ends; a half-installed cell that is evicted, forgotten, cleared,
+  invalidated or leaves the kept rings is aborted: the generator is destroyed (its `finally` runs) and `evict` is called for it, so
+  `evict` must cope with a half-installed cell. The first step of a frame always runs; later ones while the budget has time.
+- **Budget and stats**: `FrameBudget(ms, bytes)` is the per-frame install budget; give one to several streamers (`CellStreamer`,
+  `UnitStreamer`), call `begin()` once per frame, and each sees what the others used (`allows($bytes)`: always for the first install
+  of the frame, else within bytes and time; `usedBytes()`, `remainingBytes()`, `remainingNs()`). A streamer without one owns a private
+  budget made from the config. `stats()` returns a `StreamStats` (wanted, resident, residentBytes, inFlight, ready, installing, totals,
+  last frame ns and bytes, `line()` for a HUD); `residentBytes` is an ESTIMATE: what `sizeOf` charged at install, not process memory.
+- **`UnitStreamer`** is the second job kind next to the cell jobs: the game says which finer units it wants now
+  (`setWanted(key => priority | [priority, variant], $kept)`), `update()` submits, collects ITS lane only (`resultsPerFrame`), installs,
+  releases units outside wanted and kept, replaces a resident unit when another variant (a kit LOD) is wanted, denies failed units for
+  `denyFrames`, vetoes a result through `accept($key)` (its cell is gone), and supports `forget`, `invalidate`, stepped installs and a
+  shared `FrameBudget`. It holds no game names; a game's block streamer is a thin wrapper that computes the wanted set.
+- Measured glue (trivial handler and install, inline pool, 100 u cells, 1500 frames at 10 u per frame): `update()` median
+  0.023 ms and worst 0.75 ms with `loadRadius` 2, median 0.051 ms and worst 0.41 ms with `loadRadius` 4; settled and standing still
+  0.007 ms and 0.017 ms. That is the streamer's own bookkeeping; the real cost of a frame is whatever `apply` does. Re-measured
+  2026-11-14 late (owner's machine busy, so noisy; release v0.105.0 measured back to back: 0.024 to 0.029 / 0.059 to 0.064 walking,
+  0.007 to 0.015 / 0.018 standing) with this branch: 0.028 to 0.043 / 0.066 to 0.069 ms walking at radius 2 / 4, 0.015 to 0.017 /
+  0.035 ms settled and standing still. Walking is within the noise; the settled radius-4 figure is about twice as high as v0.105.0's and
+  was not chased.
+
+### What a game must adapt
+
+- Heavy work (bake, packing, `PackedMeshData::fromMeshData()`, `gpuVertexBytes()`, `BatchBounds::extentsOfPacked()`,
+  `CellColliderGrid::packBoxes()`) belongs in the handler. Return one packed string, or an array of strings, per job.
+- Count installs against time: mesh install is 3 to 5 ms per MB (see above), collider index build 0.65 microseconds per box,
+  `set()` without worker extents 0.7 microseconds per instance.
+- Put `Streaming` / `Thread` classes it needs in handlers as static methods of autoloadable classes; set `memory_limit` on the pool.
+- Hand the grid to the character controller (`Physics3DSystem::setColliderSource()`) instead of a private walker; the rigid-body
+  system still ignores it.
+
+### Streamed worlds in the character controller (2026-11-14)
+
+`Physics3DSystem::setColliderSource($grid, $margin = 6.0, $verticalMargin = 12.0)` lets `CharacterController3D` characters collide
+with the boxes and triangles of a `CellColliderGrid` next to the ECS colliders, with everything the controller does for entities
+(step-up on boxes and triangle edges, ramps, stairs, snap-down, swept landing). Each tick the grid is queried for one region around the
+physics-driven characters (boxes as AABBs, triangles as one `BVH`), reused until a character leaves it or `revision()` changes; several
+characters share the union of their boxes, so it is for the player(s) of one area. Triangles must be wound with the normal toward the
+free side (like a mesh collider). Grid colliders are ground under negative entity ids (`GRID_BOX_ENTITY_BASE - boxId`,
+`GRID_TRIANGLES_ENTITY`), so `GroundProbe` answers null for them. Without a source nothing changes.
+
+- **Void guard** `setVoidGuard(true)`: a character with nothing below it (no box, triangle, mesh or heightmap within 600 m under the
+  feet: its cell has not streamed in) is held instead of falling out of the world; `CharacterController3D::$voidTicks` counts, it
+  resumes when a support appears, a jump is never held. The ground plane (`groundPlaneY`) does NOT count as support for the check
+  (the guard wins over a plane that lies above the void). Off by default.
+- **Push-out after a teleport**: `$controller->teleportTo($transform, $pos, $ticks = 240)` places the character (velocity, step debt,
+  grounded and settled position reset) and arms `requestPushOut($ticks)`. For that many ticks, BEFORE the regular resolution, a
+  character whose body overlaps a solid box (a box it could step onto does not count) is moved to the nearest free standing spot (rings
+  of 0.5 m, 16 directions, up to 24 m, support = the highest surface at or below the feet plus the step height). The overlap is judged
+  at `settledPosition` (where the physics last left the character; the transform right after a teleport), NOT at the transform:
+  game code has already added the frame's wanted move to it, and a walk into a wall would otherwise read as "trapped" and pop the
+  character 0.5 m or more sideways (28 pops in 2 s before this was fixed, `testWalkingIntoAWallDuringThePushOutWindow...`). It runs every
+  tick because the regular box resolution would shove a character a building appears around DOWN into the floor (measured while
+  writing the tests). New fields on the component: `pushOutTicks`, `pushedOut`, `voidTicks` (all `#[Hidden]`). Boxes only: a character
+  inside a mesh wall is not detected.
+- **Differences from a private walker that moves at full speed**: the controller's collision against triangles takes part of a
+  horizontal move on a slope. Measured 2026-11-14 (`dbg`: 5 m/s wanted for 2 s on a grid triangle ramp): 100 % of the wanted distance
+  on flat ground, 99 % at 10 degrees, 94 % at 20, 81 % at 30, 56 % at 40. A held (void) character skips the resolution entirely, so the
+  game's horizontal move of that frame still goes through walls while it is held; zero the move while `voidTicks > 0` if that matters.
+- **Cost** (`benchmarks/physics-grid-source.php`, 2026-11-14, 3 runs, owner's machine in use so noisy): nine active cells of 256 m, each
+  5,400 terrain triangles and 138 boxes (the largest package measured in a real city), a player walking 5 m/s at 60 Hz. `update()`:
+  ECS only 19 to 28 us median; grid source with the region cached 274 to 311 us median (p99 5.5 to 6.6 ms, max 8 to 9 ms: the index of
+  a cell built lazily on the first query that reaches it, about 3.5 ms for a 5,400-triangle cell); the same with every cell
+  `prepare()`d up front 207 to 230 us median, p99 1.9 to 2.2 ms; with a grid revision bump EVERY tick (region and BVH rebuilt each tick)
+  818 to 845 us median, i.e. a rebuild costs about 0.55 ms. `prepare()` each cell in the streaming budget after `add()` / `addTriangles()`.
+- `Physics\GroundQuery` is the stateless question set behind both (`highest()`, `overlapsSolid()`, `pushOut()`), usable on its own.
+- Pinned by `Physics3DColliderSourceTest` (box ledges, box and triangle stairs, ramps, a 13.9 m climb across three cells, steep ramp as
+  a wall, snap-down, no tunnelling at 33 to 125 ms frames, void guard, push-out) and `GroundQueryTest`.
+
+### ext-parallel returns worker strings by pointer (2026-11-14)
+
+ext-parallel 1.2.13 (PHP 8.5.5 ZTS, Windows) hands a worker's request-interned strings (compile-time literals of every file the
+worker loaded: array keys such as `'mat'`, ids, class constants) to the receiving thread BY POINTER into the worker's own interned
+table, which is freed with the worker. After `Runtime::close()`, a kill or a recycle the receiver holds dangling strings: they read as
+whatever reuses the page (measured: a `'mat_glass_blue_literal'` read back as `zzzz...33599`), and a static cache keyed by one crashed
+the process at exit with 0xC0000005 inside `zend_array_destroy` (the headless smoke run with `Camera3DSystem` + `Renderer3DSystem` +
+workers, where `ProcModeRegistry::$cache` kept a material id; every run crashed before, 3 of 3 exited 0 after, and a unit test fails
+before the fix). `AsyncJobPool` now rebuilds every handler result in the worker with `Thread\WorkerValue::own()` (every string and string key
+copied unless it is 64 KB or longer; a list of numbers is returned as it is) before it crosses. The channel path has the same hazard
+(a toy that sends literals through a `Channel` and reads them after `Runtime::close()` read garbage and then crashed at exit), so
+every `$out->send(...)` of `Thread\Subsystem\*` and `Simulation\FarSimulationSubsystem` goes through `WorkerValue::own()` too, and
+`RuntimePool::map()` copies each `Future::value()` on the calling thread (the worker is still alive there). Any new code that
+returns data from a `parallel` worker must do the same. Cost, measured in the workers of a headless run of a real city (tier
+`high`, 77 cell packages, 2026-11-14): `own()` median 0.28 ms, worst 6.7 ms, against a bake of 379 ms median (worst 4.75 s); the
+largest packages held 138 boxes, 5,392 terrain triangles, 115 meshes, 101 instance batches.
+
+### Requests for php-vio (both delivered)
+
+1. Raw `vio_mesh()` strings (`'vertices'` float32 interleaved, `'indices'` u16/u32, `'index_type'`): delivered, used by
+   `VioRenderer3D::uploadMesh()` for `MeshRegistry::registerPacked()` meshes (see above).
+2. A persistent instance buffer with safe range updates (`vio_instance_buffer`, `_update`, `_info`, `vio_draw_instanced_buffer`):
+   delivered, `VioInstanceBufferSink` (see `CellInstanceBuffers`).
+
 ## Start language — Steam, then the system
 
 A game's first start should speak the player's language without asking. The
@@ -4574,6 +5039,136 @@ labels: there is no translation for them.
   presented. No frames once the window is closing.
 - Tests: `ShaderWarmProgressTest`, `ShaderWarmPlanTest` (no GPU), `VioShaderWarmProgressTest` (`native-gpu`).
 
+#### Material programs, stepped (`warmMaterialPrograms()`)
+
+Materials registered **after** `warmShaders()` (a game's `onInit`) change the automatic omission set, and the next
+`beginFrame()` then drops the mesh programs and builds them again: base, MRT, motion, every non-lazy and used variant
+(`+cutout`, profiles), tessellation twins. One blocking frame, with no events pumped ("not responding" on Windows).
+
+- `VioRenderer3D::warmMaterialPrograms(): \Generator<int, MaterialWarmStep, mixed, int>` does exactly that work, one
+  program per step (`MaterialWarmStep`: `done`, `total`, `program`, `ms`, `label()`, `fraction($from, $to)`), same order,
+  total fixed before the first compile (rebuild: default, default_mrt, default_mrt_mv, each variant's programs,
+  tess twins of tessellated materials, with `depthPrepass` the `#pz` twins of the base programs). Afterwards the first
+  frame finds nothing to build. Nothing to do = no steps. Runs `warmShaders()` first when that has not happened
+  (synchronous, not stepped). Returns the step count.
+- **Abandoning the generator midway is safe:** a stepped rebuild sets `pendingRebuild`; the next `beginFrame()` /
+  `render()` finishes it synchronously (with the slow-build warning), the next `warmMaterialPrograms()` plans it again.
+  Nothing runs in a `finally`.
+- `Engine::warmMaterialPrograms()` wraps it and pumps window events after each step; a game drives it from its own
+  boot, once per frame: `foreach ($engine->warmMaterialPrograms() as $step) { paint($step->label(), $step->fraction()); }`.
+  The engine splash does it after `onInit` (label "Compiling materials", bar from the current position to 0.98, to 0.90 while warm-up tasks are still to run). A game
+  that skips the splash calls it itself, after `warmShaders()` (otherwise `warmShaders()` runs unstepped inside the first step).
+- **Limit:** events are pumped between programs, never inside one `vio_shader()` call. The stepped API gives
+  progress, pumping between programs and no second compile, not an interruptible compile.
+- `beginFrame()` behaves as before for a game that never calls it, but when the refresh it does takes over 0.5 s
+  (`SLOW_PROGRAM_BUILD_MS`) it writes a warning with the time to STDERR and the engine log.
+- `shaderCompileTimings()`: every `compileShader()` / tessellation compile as `[program id, ms]` in compile order
+  (cap 2000), for finding the programs that dominate a boot.
+- **Order matters for cost:** materials registered *before* `warmShaders()` are in the omission set from the first
+  compile, so each mesh program is built once. Registered after it, the mesh `default`/`default_mrt` with every path is
+  compiled first and thrown away by the rebuild: about 35 s of 562 s cold on D3D11/FXC, about 3 s on D3D12/DXC.
+- **Measured 2026-11-14** (a consuming game's materials: 3 variants base, `+cutout`, one game-registered variant; i9-9900K, not idle: ~46 %
+  CPU load from other work before the runs; cold = empty `shaderCachePath`):
+  - D3D12, SM6/DXC: cold, 6 variant programs 3.7-5.1 s each (about 26 s), `warmShaders()` 4.3 s; one blocking first
+    frame (without the API) 26.5 s, warm cache 3.3-3.6 s. Stepped: same total, in 0.4 s steps when warm.
+  - D3D11/FXC: cold, each of the 6 mesh programs 81-94 s (562 s for the whole boot: 47 s `warmShaders` + 6 steps),
+    mostly one core (0.95 cores by process CPU over 20 s). Warm cache 0.3-0.4 s per program.
+  - Parallel child processes filling one shared cache dir (shard `i` of `N` of the program list, then the main
+    process reads the cache; experiment only, not shipped): D3D12 N=3 total 26 s vs 31.7 s, N=6 about 24 s (-24 %
+    best case, below the 25 % bar, so no warmer was built); D3D11 N=3 315 s vs 562 s (-44 %, with three cold
+    `warmShaders()` racing on the same cache keys). Peak working set about 370 MB per D3D12 worker.
+- Tests: `MaterialWarmStepTest` (no GPU), `VioMaterialWarmTest` (`native-gpu`; adapter in CI/this host: WARP).
+
+### Game hooks round (branch `feat/game-hooks`, 2026-11-14)
+
+Hooks a game needs to run its own weather, sky, boot and calibration without fighting engine systems. All opt-in; with
+none of them used, behaviour is as before. Tests are listed per item; no GPU benchmark was run for any of it.
+
+- **Forced weather** (`Weather::$forced`, `Weather::$wallWetness`): while `forced`, `WeatherSystem` leaves rain, snow,
+  clouds, humidity, fog, storm, sandstorm and temperature alone (it still advances `stateTimer`, decays the lightning
+  flash and sets the state label) and `Renderer3DSystem` neither dries `groundWetness` nor melts `snowCover`: it passes
+  the game's `groundWetness` (not the rain-derived minimum), `snowCover` and `wallWetness` on. `wallWetness` always goes
+  into `SetGroundWetness::$wallWetness`. Test `WeatherForcedTest`.
+- **Late render-command hooks** (`RenderCommandList::addLateHook($hook, $order)`, `Engine::onLateRenderCommands()`): hooks
+  `fn(RenderCommandList, World)` run at the end of `Renderer3DSystem::render()`, after everything the engine emitted and
+  before the transparent sort and the hand-over, ordered by `$order` then registration. What they add comes last. The
+  renderer takes the LAST command of `SetSky`, `SetFog`, `SetSkybox`, `SetImageLook`, `SetAmbientLight`, `SetGroundWetness`,
+  `SetSnowCover`, `SetSandstorm`, `SetWind`, `SetWaveAnimation`, `SetSeasonGrade`, `SetFieldtracing`, `SetShaderParameter`
+  (per name); lights (`SetDirectionalLight`, `Add*Light`) accumulate, so a hook cannot replace those by adding. Limit:
+  `VisibilityService` has read camera, fog and sun before the hooks run, so a late `SetFog` does not change that frame's
+  culling. Test `Renderer3DSystemLateHookTest`.
+- **`Material::$windowVaryId`** (`withWindowVaryId($component = 2)`): the lit-window cells are seeded by an id the draw
+  carries in `v_instance_params` (x / y / z = component 0 / 1 / 2) instead of the world position of the cell, which assumes
+  one UV unit is one metre and flips per pixel on a scaled flat card with 0..1 UVs. The id comes from
+  `DrawMesh::$params`, `MeshRenderer::$shaderParams` or `InstanceParams` (batch). Needs
+  `ProcModeShaderRegistry::enableInstanceParams()` before the first compile, else the material uses the world seed. Uniform
+  `u_window_vary`: 0 off, 1 world, 2/3/4 id in x/y/z. Tests `MaterialWindowVaryIdTest`, `WindowVaryIdShaderTest` (GL
+  harness: same id = same cells, 8 ids give differing cells, fallback without instance params).
+- **`SetSky::$cityGlowColor` / `$cityGlowIntensity` / `$cityGlowHeight`**: scattered ground light added to the sky gradient,
+  strongest at the horizon, falling as `exp(-sin(elevation) / height)`, fading out below the horizon; intensity 0 (default)
+  skips the shader branch. Part of `VioEnvironmentCubemap::skyHash()`. `SetSkyAmbient`'s three-colour mode reads only the
+  gradient colours, so it does not see the glow (only the cube-based SH mode does). Tests `SkyCityGlowTest`,
+  `SkyCityGlowShaderTest`.
+- **`Engine::onPausedFrame($cb)`**: `fn(Engine, float $realDt)` once per RENDERED frame while `isPaused()`, at the start of
+  the frame (before frame open and before the input edges are cleared, also while minimised). `onUpdate` still does not run
+  while paused. Once per frame, not per tick: a fixed timestep can deliver 0 or several ticks per frame. Call `resume()`
+  from it. Tests `PausedFrameHookTest`, `EngineMaterialHookTest`.
+- **Graphics calibration** (cause of the missing `graphics.json`: `recalibrate()` wrote through `update()`, which returns
+  early when the settings are equal, so a first tier that met the target never saved and the calibration ran at every
+  start). Now: the tuner only previews its tiers (`GraphicsSettingsManager::previewSettings()`), `recalibrate()` settles and
+  saves ONCE; the settings path is made absolute at construction; `QualityMode::Off` needs no calibration
+  (`needsCalibration()`); a failed run is rolled back and saved.
+  - `EngineConfig::$calibrationFloor` (`Quality\CalibrationFloor(minRenderScale, allowUnlit, allowLite)`; `allowLite` null
+    follows `allowUnlit`, so a floor that rules out Unlit keeps the Full shader tier unless it allows Lite): `AdaptiveTierStack::downgrade($s, $floor)`
+    skips the steps that would cross it and goes on with the next cost item. Only the automatic choice is limited; user
+    `update()` calls are never clamped. Default null = the whole stack.
+  - `EngineConfig::$calibrationMaxLoad` (default 0.6, a chosen value) with `$calibrationLoadProbe` (`SystemLoadProbe`,
+    default `HostLoadProbe`: Windows CPU via PowerShell/WMI about 2 s, elsewhere load average per core, GPU via `nvidia-smi`
+    when present, AMD / Intel not read; the POSIX average has this process's own core taken off; the tuner waits
+    `SystemLoadProbe::settleSeconds()` (1.1 s for the host probe: nvidia-smi's sample period is 1/6 to 1 s) before the
+    after-read so the benchmark's own GPU frames are not counted; a one-minute load average still lags; the Windows
+    probe spawns PowerShell, which may flash a console in a packaged windowless build - untested): read before and
+    after the measurement; above the limit the run is discarded
+    (`BenchmarkResult::$discardedForLoad`), the settings stay as they were, `graphics.json` gets
+    `calibration: {status: discarded, discarded: n}` and the engine tries again at the next start, at most
+    `GraphicsSettingsManager::MAX_DISCARDED_CALIBRATIONS` (3) times. 0 disables; a headless engine gets no probe.
+  - `EngineConfig::$deferCalibration` + `Engine::isCalibrationPending()` / `runPendingCalibration()`: the game starts the
+    calibration when it chooses (between frames, e.g. from `onUpdate`). `firstLaunchCalibration: false` still skips it.
+  - Not done: a `graphics.json` written before the calibration (the throttle ceiling, `applyInitialCeiling()`) still counts
+    as "calibrated". Tests `CalibrationPersistenceTest` (reproduced before the fix), `CalibrationPolicyTest`.
+- **No program refresh / materials before the warm**: `VioRenderer3D::deferProgramRefresh(bool)` /
+  `Engine::deferProgramRefresh()`: `beginFrame()` skips `refreshAutoOmissions(true)` (nothing is consumed: registry changes
+  stay pending for `warmMaterialPrograms()` or the first normal frame). While set, frames must not draw 3D meshes.
+  `Engine::onRegisterMaterials($cb)` runs once after the renderer exists and before the first `warmShaders()` (splash and
+  no-splash path), before `onInit`; materials registered there are in the omission set from the first compile, which avoids
+  the discarded double warm (about 3 s D3D12/DXC, measured 2026-11-14, see above; not re-measured here). Tests
+  `VioDeferProgramRefreshTest` (`native-gpu`, WARP: 2 passed, 290 s), `EngineMaterialHookTest`.
+- **`Rendering\ShaderCacheWarmer`**: the game-agnostic shader cache warm-up child process.
+  - Child script of the game: `exit(ShaderCacheWarmer::runChild($argv, fn(): EngineConfig => Game::engineConfig(worker: true), fn(Engine $e) => GameSystems::bootMaterials()));`.
+    The config must set `skipSplash`, `offscreen` and no `firstLaunchCalibration` (checked). The child registers the
+    materials in `onRegisterMaterials`, warms with per-program progress, writes the marker and the progress file.
+  - Parent (boot): `$marker = ShaderCacheWarmer::markerFile($cacheDir, ShaderCacheWarmer::key($backend, $sm, $gamePaths, $graphicsJson), 'mygame-warm')`;
+    `if (!ShaderCacheWarmer::isWarm($marker)) { $w = new ShaderCacheWarmer($workerScript, $dir, $marker); if ($w->start()) { ... $w->poll() once per boot frame: state running|done|failed, done/total/program; $w->kill() on timeout } }`.
+    Killed on shutdown; the child exits when the parent's heartbeat (microtime in a file) is older than `$heartbeatStale`
+    (20 s default). Exactly one worker per cache directory.
+  - The cache only helps when the main process compiles the same programs: register the same materials in
+    `Engine::onRegisterMaterials()`, then `warmShaders()` / `warmMaterialPrograms()` read the cache. `key()` hashes the
+    graphics settings by CONTENT (not the file's mtime, fingerprint, thermal hint or calibration record), plus backend, shader
+    model, PHP and php-vio version, engine renderer and shader sources, and the game paths (name, size, mtime).
+  - Progress writes retry the rename (Windows refuses it while the parent reads the file). Test `ShaderCacheWarmerTest`
+    (stand-in child + the real `runChild` on a headless engine; no GPU).
+  - **Order trap for a game that adopts `onRegisterMaterials`:** the splash compiles `warmShaders()` right after the hook,
+    in-process. If the worker only starts later (a boot state after the splash), the game's material programs are compiled
+    cold in the main process, which the worker exists to avoid. Either keep today's order (worker after the splash, materials
+    registered afterwards, double warm stays), or start the worker INSIDE the hook: register the materials, and if
+    `!isWarm($marker)` `start()` the warmer and loop `poll()` + `$engine->setSplashProgress()` until done or timeout, then
+    return, so the splash warm reads a warm cache. The child's `$materialBoot` must be plain registration, never the hook that
+    starts a worker.
+  - `Material::$windowVaryId` needs `ProcModeShaderRegistry::enableInstanceParams()`, which changes every mesh program: one
+    cache miss. `key()` notices only when the file that calls it is in `$gamePaths`.
+  - `GraphicsSettingsChanged` listeners (vsync, fps cap, texture settings, fieldtracing) do not read anything the tier stack
+    changes, so the calibration's preview tiers (no event) are fully applied; the one event per run is sent at the end.
+
 ### Studio splash (optional)
 
 Pass a `StudioSplashInterface` implementation via `EngineConfig::$studioSplash`
@@ -4794,6 +5389,296 @@ Backward-compatible: void-returning callbacks bypass the generator branch
 entirely and run synchronously as before. The same generator-driving
 contract holds on the headless / `skipSplash` path — chunks are iterated
 to completion (without rendering between yields).
+
+---
+
+## Character engine work E-A (hair, VAT, instance data) - 2026-11-12
+
+- `Geometry\HairMesh` draws from a local `Random\Randomizer(Mt19937($seed))`, no global `mt_srand`: thread-safe, and
+  byte-identical to the old output for every seed (`nextInt()` on Mt19937 is the `mt_rand()` sequence; pinned in `HairMeshTest`).
+- Hair cards: `Geometry\HairGuides::grow(MeshData $scalp, int $count, float $length, int $points = 6, float $gravity = 0.6,
+  float $combing = 0.6, ?callable $flow = null, float $lengthJitter = 0.2, float $waves = 0.0, float $waviness = 0.0, int $seed = 1)`
+  returns `list<HairGuide>` (root-to-tip polyline + root normal). `$flow` is `fn(px,py,pz,nx,ny,nz): [x,y,z]` (combing direction);
+  `HairGuides::partingFlow($origin, $lineDir)` and `whorlFlow($center, $outward)` are ready-made. `Geometry\HairCardMesh::generate(
+  array $guides, float $width, int $segments = 0, float $tipWidth = 0.25, float $taper = 1.0, float $twist = 0.0, int $atlasColumns = 1)`
+  builds one strip per guide: u across (0..1, or the card's atlas column), v root 0 to tip 1, normal = card face, tangents = strand
+  direction; `generateLod(..., int $level, ...)` keeps every 2^level-th guide, widens by sqrt(2^level), halves the segments. Draw
+  with a two-sided Material with `alphaCutoff`. Pure and deterministic.
+- VAT texture units: a texture unit is `min(SRV slots, sampler states)` in php-vio. Measured 2026-11-12, RTX 2080 / driver of this
+  host, `vio_texture_units()`: D3D11 16 (128 SRVs, 16 sampler states); D3D12 with FXC (no `shader_model`) 16; D3D12 with
+  `shader_model => 6` (the `EngineConfig::$vioShaderModel` default) 768; WARP with SM6 128. `VAT_SLOT = 17` therefore works on
+  D3D12 with DXC (`VioVatTest` green on D3D12 hardware) and stays off on D3D11 / FXC. A slot <= 15 is not possible: on 16-unit
+  backends every unit 0..15 is used by mesh3d.frag (albedo, SSAO, SDF AO, probe, spot, point, cascades, cloud, env, scene depth,
+  snippets, normal map) and D3D11 mirrors each unit into the vertex stage at the same register. A sampler-less path needs php-vio
+  (SRV-only binding above the sampler limit) or a vertex storage-buffer path (not built).
+- `VatBaker::bake($frames, bool $normals = false)`: with `$normals` a third texel per vertex holds the octahedral normal
+  (`octEncode` / `octDecode`); `texelsPerVertex` reports 2 or 3. Default output unchanged. The vertex stage does not read the
+  normals yet.
+- Per-instance parameters already exist (`InstanceParams`, `enableInstanceParams()`, `v_instance_params`, see the parameters
+  section above); no second mechanism was added.
+- `GpuPartAnimator` compute works on D3D11 and D3D12 (hardware RTX 2080: kernel matches the CPU math to 4e-6).
+
+### E-B / E-C / E-D data layer (skinning, morphs, face blocks) - 2026-11-12
+
+Pure PHP, deterministic, no renderer change; works on every backend and needs no texture unit.
+- `Geometry\SkinnedMeshData(MeshData $mesh, list<int> $joints, list<float> $weights, list<string> $jointNames, list<list<float>> $inverseBind)`:
+  4 influences per vertex (unused weight 0, weights sum 1), column-major 4x4. `fromInfluences($mesh, list<array<jointName,weight>>, PoseRig)`
+  keeps the 4 strongest, renormalises, takes inverse bind from the rig's rest pose. `palette(PoseRig, rawPose): list<float>` (16 per joint,
+  `jointWorld * inverseBind`), `skin(palette): MeshData` (CPU reference: positions, normals, tangents), `bakeClip($rig, PoseClip, $fps):
+  list<MeshData>` (feed `VatBaker::bake($frames, true)`), `boundsOver(list<palette>)` (culling box of an animation).
+- `Geometry\MorphTargets(int $vertexCount, array $targets)` sparse deltas; `fromShapes($base, array<name,MeshData>)`, `apply($base, array<name,float>)`
+  (apply before skinning). `Animation\Face\ExpressionSet` (state => channel weights: `weights(mix)`, `blend`, static `layer`), `Face\Blink`
+  (stateless seeded lid curve), `Face\LookAt` (`angles`, `rotation` clamped to limits). The set holds no state names: the game defines them.
+- Working path today for every pass (shadows, prepass, bounds): pose on the CPU, `MeshRegistry::register($id, $skinned->skin($palette))`
+  each frame (version bump re-uploads). Crowds: bake clips to a VAT; that path needs a texture unit above 15 (see above), so it is
+  D3D12 SM6 only until php-vio's sampler-less SRV binding lands.
+### GPU skinning (`DrawSkinnedMesh`, trait `Rendering\VioSkinnedDraws`) - 2026-11-12
+
+- API: `Geometry\SkinnedMeshRegistry::register(string $id, SkinnedMeshData)`; command `Rendering\Command\DrawSkinnedMesh(string $meshId,
+  string $materialId, list<Mat4> $models, list<list<float>|string> $palettes, list<int> $paletteIndex = [], bool $castShadows = true)`
+  (`::single($meshId, $materialId, Mat4, $palette)`); `SkinnedMeshData::packPalette(list<float>): string` (float32 bytes, cache per
+  pose); `VioRenderer3D::skinningAvailable(): bool` (= `VIO_FEATURE_VERTEX_STORAGE`; without it the draw is skipped, pose on the CPU
+  as above). Instances share palettes (`$paletteIndex[i]` picks the palette of instance i): a crowd plays a few poses/clip frames.
+- Data path, no texture unit (works on 16-unit backends: D3D11, D3D12 with FXC): ONE vertex storage buffer (binding 0, mat4 units) holds
+  the frame's palettes followed by two mat4 records per instance (the model matrix - its unused `w` of columns 0..2 may carry
+  `InstanceParams` - and a record whose column 0 `x` is the palette base). D3D11 keeps ONE vertex storage SRV, so palettes and instance
+  matrices live in the same buffer; a skinned draw therefore cannot use the matrix buffer of storage instancing (it IS storage instancing
+  with palettes added). Each draw selects its slice with the `u_skin_inst` uniform; per-draw palette offset = the record. Per-instance
+  clip index and phase = the caller picks the palette (baked or evaluated) per instance, `paletteIndex` + palette cache.
+- Mesh layout: location 0 position, 1 normal, 2 uv, 7 joints (vec4 of float indices), 8 weights. Programs `default_skin`, `default_skin_mrt`,
+  `default_skin_mrt_mv`, `default_skin@<variant>` and `shadow_skin` are text-derived from mesh3d.vert / shadow.vert
+  (`VioRenderer3D::skinVertexSource()` / `skinShadowVertexSource()`, anchors pinned by `VioSkinSourceTest`); the fragment stage is mesh3d.frag:
+  lit, shadowed, writes the MRT G-buffer (so SSAO sees it in MRT frames), cut-out materials (hair cards, `alphaCutoff`) take the cut-out variant.
+- Passes: opaque pass (after the regular draws, `drawSkinnedOpaque()`), cascade / spot / point shadow passes (`drawSkinnedShadows()`).
+  NOT covered: depth prepass (skinned draws are simply not prepassed; LEQUAL keeps the result right), the non-MRT forward G-buffer SSAO
+  pre-pass, minimap, planar reflection, ray-traced scene, meshlets/tessellation, transparent skinned materials (alpha < 1 is skipped),
+  ShaderProfiles. Motion vectors use the current pose for the previous frame (skinned parts show no own motion). The shadow of a
+  cut-out hair card is solid (shadow.frag does not sample the cut-out).
+- Touched renderer code (for merges): `VioRenderer3D` gains `use VioSkinnedDraws;`, `meshVertexSource(bool $storage, bool $skin = false)`,
+  `bindPipeline(..., bool $skinned = false)` (+ the `default_skin_mrt` name), `render()` (`prepareSkinFrame()` before the shadow pass,
+  `drawSkinnedOpaque()` after the meshlet run) and one `drawSkinnedShadows()` line after each `drawShadowList()` in `renderShadowPass`,
+  `renderSpotShadowPass`, `renderPointShadowPass`. Everything else is in the trait.
+- D3D11 quirk (measured): a changed `u_skin_inst` between two instanced-from-buffer draws is only picked up when the storage buffer is bound
+  again, so on D3D11 the buffer is re-bound per draw (D3D12 does not need it).
+- Tests: `VioSkinningTest` (GPU pose = CPU-posed mesh, image and shadow; instance palette selection; passes on D3D11 and D3D12
+  hardware, RTX 2080, 2026-11-12), `VioSkinSourceTest` (no GPU). Frame cost (RTX 2080 hardware, 960x540 `renderToImage` incl. readback,
+  one directional light with 3 cascades, 51,200-triangle character, 22 joints, median of 9 frames after 3 warm-up): D3D12 1 / 50 / 500
+  characters = 10.1 / 11.1 / 64.7 ms instanced with a shared palette, 9.5 / 11.7 / 85.6 ms as one command per character; D3D11 14.1 /
+  17.5 / 71.8 ms instanced, 15.9 / 20.1 / 86.8 ms one command each. 500 characters = 25.6 M triangles per camera pass plus the shadow
+  cascades. One character posed on the CPU in PHP (25,921 vertices): 67-81 ms.
+- Look-at/Blink conventions: root space of the character builders: +Y up, +Z forward, +X = the character's LEFT;
+  `LookAt` yaw is positive toward +X (left), pitch positive up.
+
+### Skinning round 2, baked crowds, window variation - 2026-11-12
+
+- Culling: `DrawSkinnedMesh` instances outside the camera frustum leave the camera's passes (shadow passes still draw all of them).
+  Sphere from `SkinnedMeshRegistry::register($id, $skin, ?array $bounds)`: pass `SkinnedMeshData::boundsOver(...)` of the clips' palettes;
+  without it the bind-pose box grown by 50 % (a guess). `VioRenderer3D::skinInstancesCulled()` reports the last frame. `PHPOLYGON_NO_CULL=1` off.
+- Upload: a ring of three storage buffers filled with `vio_update_buffer` (works on D3D11 and D3D12 hardware), no allocation per frame.
+- Baked crowds (VAT): the vertex stage reads baked normals (`VatBaker::bake($frames, true)`, 3 texels per vertex, `u_vat.w`) and can play a
+  clip per instance: `Material::$vatInfo` entries 8 (texels per vertex) and 9 (1 = per-instance clip mode); the instance params are
+  (first row, frame count, time offset in seconds) - `DrawMesh::$params` or `InstanceParams::matrix()`; needs
+  `ProcModeShaderRegistry::enableInstanceParams()`. Helper `Animation\BakedClipSet::bake($skin, $rig, array<name,PoseClip>, $fps, $normals = true)`
+  -> `->image` (for `vio_texture`), `->vatInfo()`, `->params($clip, $phase)`, `->duration($clip)`. A VAT row is at most 16384 texels: 5461
+  vertices with normals, so bake crowd-level meshes. Default VAT behaviour (two texels, one clip) is unchanged.
+  Cost (RTX 2080, D3D12 SM6, 960x540 incl. readback, 4,941-vertex / 9,600-triangle figure, 2 clips, 3 normals, no shadows): 1,000 figures
+  16.5 ms median, 5,000 figures 43.8 ms (48 M triangles); bake of 2 clips x 24 fps in PHP 1.3 s once. VAT materials do not cast their own shadow.
+- Sampler-less textures on 16-unit backends (D3D11, D3D12 with FXC), feature-detected by php-vio `vio_texture_units()['fetch_units']`
+  (`ProcModeShaderRegistry::fetchUnits()`; absent = old behaviour, nothing changes): (a) the VAT is a separate `texture2D` on slot 17 read by
+  `texelFetch` (`VioRenderer3D::vatMode()` 2; `PHPOLYGON_VAT_FETCH=0` switches it off), (b) the refraction / frost scene copy is a separate
+  texture on slot 16 (`sceneColorFetch()`, `sceneColorAt()` does the bilinear taps by hand; `PHPOLYGON_SCENE_COLOR_FETCH=0` off), so frost blurs on
+  those backends; without fetch_units the cloud fallback stays. Both need php-vio with layout(binding) honoured for separate textures in every stage
+  (local build commit 8d4286f, 2026-11-12). Verified on RTX 2080 hardware with that build: D3D11 and D3D12-FXC (`PHPOLYGON_TEST_VIO_FXC=1` in the
+  tests) pass `VioVatCrowdTest` and `VioRefractionTest`; D3D12 SM6 is unchanged (combined samplers, units 768). The 16-unit crowd and frost
+  tests skip on a php-vio without fetch_units; `VioFrostFallbackTest` then runs the cloud fallback.
+- Skinned draws, round 3: cut-out shadows (`alphaCutoff` on an albedo texture: `shadow_skin_cutout`, `PHPOLYGON_SHADOW_CUTOUT` in shadow.vert/frag;
+  skinned casters only - static meshes still cast solid shadows), the depth prepass (eligible materials), transparent skinned materials (back then
+  front faces, instances sorted far to near in the buffer, commands by distance, drawn after the regular transparents - not interleaved with
+  them), and previous-frame palettes for motion vectors (`DrawSkinnedMesh::$prevPalettes`; object motion of the instance is not tracked, only
+  the pose). Not covered: the non-MRT forward G-buffer SSAO pre-pass (MRT frames are covered). Touched renderer places added: `drawSkinnedPrepass()`
+  after the prepass meshlet run, `drawSkinnedTransparent()` after the transparent loop; `sceneColorAvailable()` / `sceneColorFetch()`, the
+  fragment defines for the scene copy and `vatMode()` / `withVat()`.
+- Skinned bodies and planar mirrors (integration of `feat/planar-mirror`, see "Planar mirrors and the hidden body"): `DrawSkinnedMesh` has
+  `$shadowOnly` (hidden from the main camera's opaque / prepass / transparent passes, still cast into the shadow maps and drawn by mirrors) and
+  `$layers` (`RenderLayers`, default WORLD; a mirror draws only the layers of its mask). The mirror pass calls `drawSkinnedInMirror()` after its
+  `DrawMesh` loop (mirrored view bound, forward shading, opaque, commands whose bounds touch the mirrored frustum, all instances). Touched mirror code:
+  one line in `renderPlanarMirrorPass()`. Tests `VioSkinnedMirrorTest` (forward and MRT path: hidden skinned body in the mirror and not in the view,
+  layer mask, hidden body shadow), D3D12 SM6 and D3D11 hardware. Default frames (no skinning, mirror, VAT): hashes of 3 frames x 2 settings
+  (shadows Medium; TAA with shadows off) equal between v0.105.0-kit base (613d976) and this branch on D3D12 and D3D11.
+- `Rendering\ShaderModelCheck::detect($ctx): ?int` / `::require($ctx)`: opt-in; throws when a D3D12 context compiled with FXC (shader model 5,
+  16 units) instead of 6. The engine never calls it; a program that needs SM 6 does.
+- `Material::$windowVary` (opt-in, `withWindowGrid(..., ?bool $vary)`): with `windowUv` the cell choice mixes the world position of the cell centre
+  (10 cm grid), so identical quads show different lit windows (D3D12: halves of two identical quads differ 4.0 without, 47.0 with).
+
+### Realism round (branch `feat/photoreal-engine`, 2026-11-13) - from the photoreal gap analysis
+
+All procedural (no texture files), backend-agnostic, tests on D3D12 SM6 and D3D11 hardware (RTX 2080). Default frames are unchanged: hashes of 3 frames x
+2 settings equal between the v0.105.0-kit base and this branch on D3D12 and D3D11 (`defhash.php` scene); every new behaviour below is opt-in or only
+acts where its feature was already switched on.
+
+- **Screen-space GI noise** (`GraphicsSettings::$screenSpaceGi`): the sparkle on smooth surfaces came from the per-pixel rotated 12-tap gather inside
+  `composite.frag`, un-denoised, with unclamped sun/local radiance of the neighbours (a highlight became a speckle). Now: a half-resolution gather
+  (`ssgi.frag.glsl`, per-sample clamp 10) plus two bilateral blur passes over depth and normal (`ssgi_blur.frag.glsl`), the composite reads the result
+  (`u_gi_map`, unit 6). Measured on a smooth wall at 960x540: high-frequency pixels 15.1 % (old) -> 0.5 % (new), 0.6 % with GI off; median frame 12.2 ms
+  -> 8.9 ms (GI off 8.4). `PHPOLYGON_SSGI_DENOISE=0` restores the inline gather; it is also the fallback when the shaders fail to compile. Test `VioSsgiDenoiseTest`.
+- **Screen-space SSS** (`screenSpaceSss`): the blur now carries the sun, the LOCAL lights and the ambient (it ignored local light), uses a per-channel
+  diffusion profile (weights exp(-r^2 k), k = 0.8 / 3 / 14 for R / G / B, so red travels furthest) and reaches 2 cm (`SSS_WIDTH` 0.012 -> 0.02, the radius no
+  longer halved). Why the measured effect was ~0: a smooth diffuse face has no edges for a blur to soften; the visible effect is at shadow and terminator
+  edges. `VioScreenSpaceSssTest` (cube edge): red bleed 14 of a 23 jump, blue 15 of 60 (before: 13 / 12).
+- **Skin specular** has two lobes (`cookTorranceSpecular` for subsurface, closed-surface materials): 70 % a tight lobe (roughness x 0.8), 30 % a broad one
+  (x 1.9). On a black sphere the highlight covers 26 % more pixels at a comparable total (`VioSkinSpecularTest`).
+- `Command\SetLightFalloff(bool $physical = true)`: opt-in inverse-square point and spot lights with a smooth window at the radius, so intensity is the radiance at
+  1 m (D3D12/D3D11: wall at 1.5 m -> 3 m: legacy 222 -> 218, inverse square 141 -> 56). `VioLightFalloffTest`.
+- `Command\SetSkyAmbient(float $gain = 1.0, float $groundBounce = 0.4)`: opt-in diffuse ambient that follows the frame's `SetSky` zenith / horizon / ground colours
+  (up / side / down blended by the normal's elevation, a first-order SH-like irradiance) instead of the flat `SetAmbientLight`. A grey sphere is blue on top and warm
+  below (top r/b 202/230, bottom 224/214). The GI gather's albedo recovery uses the mean of the three colours. It reads SetSky's colours, not the cubemap pixels (no
+  readback). `VioSkyAmbientTest`.
+- `Rendering\EmissiveLights::fromDraws($commands, $gain, $reach, $threshold, $minRadius, $max)`: point lights at the centres of emissive `DrawMesh` (neon tubes, signs),
+  colour of the emission, sized by the bounding sphere, strongest first; the caller adds them to the frame. An approximation of an area light.
+  Emissive `DrawMeshInstanced` batches (lit windows, signs, lamps in a kit batch) can light too: up to `$maxPerBatch` instances
+  per batch, evenly spread (not the first N), each moved and scaled by its matrix; OFF by default (`$maxPerBatch = 0`, so existing callers get the lights they always got), opt in with e.g. 16; a packed batch with a `staticKey` (what
+  `CellInstanceBuffers` emits) is remembered by the sampled matrices, so a resident cell re-measures nothing
+  (`EmissiveLights::clearCache()`; the memo holds lights, never batch bytes). `$max` still caps the total.
+  More than 8 point lights work (24 lights light their own patches on D3D12 and D3D11: `VioManyLightsTest`; the Light Grid path).
+- **Eyes**: `Rendering\EyeShading::glsl()` is a surface-hook library (`resources/shaders/lib/eye.glsl`): `eye_surface(localPos, worldPos, cameraPos, irisColor, p, seed)`
+  gives albedo, roughness and a little emission for a sphere-mesh eye (pupil axis local +Z): the iris is seen through the cornea (the view ray refracts, n 1.336, to an
+  iris plane behind the apex: depth, shifts with the view angle), radial fibres, collarette, limbal ring, a pupil of controllable size, an off-white veined sclera, a
+  smooth wet cornea (roughness 0.035) so a light leaves a small sharp highlight. The local view comes from screen derivatives, so no model matrix and instancing works. Opaque
+  single surface (no transparent cornea shell). Test `VioEyeShadingTest` (pupil dark, iris blue, sclera light, 2 near-white pixels of 18,288).
+- **Pattern filtering** (opt-in, `VioRenderer3D::setPatternFiltering(true)`): procedural surface patterns and normal patterns fade to their neutral value where a cycle
+  covers less than about a pixel (derivatives of the pattern UV against a per-pattern finest cycle): a grazing ground with orange peel + brushed metal had 80.8 % noisy
+  pixels in the far rows without it, 13.0 % with, near rows unchanged (6.1 %). `VioPatternFilteringTest`. The pattern list of `engine-requests.md` (pattern rotation,
+  weave/knit/twill/leather) is NOT done.
+- **Hair**: the two Kajiya-Kay lobes of `Material::$hairShine` now answer point and spot lights too (peak 203 -> 250 on a brown sphere under one point light);
+  `Material::$alphaHash` (`withAlphaHash()`) dithers the cut-out threshold (+-0.25 around `alphaCutoff`, per-frame noise) so cards and lashes get soft coverage under TAA
+  (alpha to coverage itself needs a php-vio pipeline switch, which does not exist). `VioHairShadingTest`. Hair is still lit by strand direction = up-projected tangent,
+  not the mesh tangent; transmission and card self-shadow are not done.
+- NOT done: banding in the point-light glow (not isolated), glass reflection / interior cards, SH ambient read from the sky cubemap, mesh-tangent hair, the
+  physical-sky preset beyond `SetSkyAmbient`.
+- Touched renderer places: `composite.frag.glsl` (`u_gi_map`, SSS), `renderSsgiPass()` (+ call after `renderAoFromMrt`), `compositeMrt()` (unit 6),
+  `uploadFrameUniforms()` (`u_light_falloff`, `u_sky_amb_*`, `u_pattern_filter`), the command scan of `render()`, `applyMaterialUniforms` (`u_alpha_hash`).
+
+### Realism round 2 (branch `feat/photoreal-engine-2`, 2026-11-13): glass, rain, banding, sky SH, grime
+
+Same rules as round 1: procedural, backend-agnostic, D3D12 SM6 + D3D11 hardware tests, default frames byte-identical (hashes of 3 frames x 2 settings equal
+to the v0.105.0-kit base on both backends), everything opt-in.
+(a manual look script: facade with window cells, two glass panes, ledges, wet street; "after" turns the options below on).
+
+- **Glow banding (the rings round point lights)**: cause = 8-bit quantisation of the slow halo gradient; the finish pass dithered by only `deband` steps and the games asked for 0.5
+  (measured on a bloomed lamp in the dark, 512 px: 67 px bands without dither, 0.5 left runs of 5-7 px, 1.0 left one, 2.0 none). `VioImageChain::debandAmplitude()` now raises any
+  `ImageLook::$deband >= 0.05` to at least 1.5 steps (TPDF); below 0.05 the value is kept (0.0001 = chain without dither). With 0.5 the longest run is now 3 px. `VioGlowBandingTest`.
+  This changes frames only where a game had set a deband between 0.05 and 1.5.
+- **Glass**: `Material::$glassReflection` / `withGlassReflection($amount)`: the environment (sky, horizon, the sky cube) reflected in a pane with `$glass` set, by Fresnel, added at full
+  strength (divided by the pane's alpha so the blend does not thin it). Pane region brightness over a dark back wall: 125k -> 306k at a grazing angle. It reflects the sky/environment
+  only, not the street (no SSR on transparents, no probes). `Material::$windowRoom` / `withWindowRoom()`: interior mapping for the lit-window look: the view ray enters a box the size
+  of the cell (depth max(2.6 m, 1.15 x cell height)) and takes the colour of back wall, side walls, floor or ceiling, shaded from per-cell seeds (paint, picture, furniture block, curtains,
+  ceiling lamp); lit cells glow warm or cool by the cell's lit variation, dark ones show a faint night blue; parallax follows the view; `windowVary` makes identical quads differ.
+  Spread of brightness inside a cell 42 vs 19 for the flat look; 10 of 16 cells lit, 5 dark. Dirt/fresnel tint of `$glass`/`$glassDirt` is unchanged. `VioGlassRoomTest`.
+- **Rain on walls and props**: `SetGroundWetness(..., float $wallWetness = 0.0)`: vertical surfaces soak with the same wetness - paint darkens, the film smooths, and the wet runs
+  in vertical streaks (two noise bands, long in Y, darker and glossier). Ground puddles and ripples are the ones that were already there (`rainSoak`, `rainRipples`). 0 = walls stay dry as
+  before. Wall mean 204 -> 191.6, column spread 0.41 -> 3.22 on a plaster wall. `VioWallWetnessTest`.
+- **Sky SH**: `SetSkyAmbient(gain, groundBounce, bool $fromCubemap = false)`: with `fromCubemap` the six faces of the environment cube the renderer draws for `SetSky` are read back once per
+  sky change (`vio_read_render_target`, 128 px, every 8th texel) and projected to second-order spherical harmonics (`Rendering\SphericalHarmonics::fromCubeFaces`, nine colours, cosine
+  convolution and gain folded in, uploaded as `u_sky_sh0..8`, mode 2 of `flatOrSkyAmbient`). So clouds, haze and sun glow tint the ambient, not only the three gradient colours. The cube is
+  an 8-bit LDR image (the sun disc is clipped; the sun stays the directional light's). Face orientation verified on D3D12 and D3D11 (grey sphere: top r/b 202/222, bottom 222/193). Needs
+  backend render-target cubemaps, else the three-colour ambient. `SphericalHarmonicsTest`, `VioSkyShAmbientTest`.
+- **Grime**: `Material::$grime` / `withGrime($amount)` (opt-in, default 0) times `Command\SetGrime($amount)` of the frame: dirt gathers in creases (curvature from screen derivatives of the normal),
+  dark brownish streaks run down walls (world-position noise, so any UVs), and edges that turn sharply wear lighter and rougher. A material that did not opt in, or a frame without SetGrime, is
+  bit-identical to before; aged plaster mean 184.8 -> 174.3 with streaks. `VioGrimeTest`.
+- Touched renderer places: command scan of `render()` (`SetGrime`, `SetSkyAmbient`), `updateEnvironmentCubemap()` (+ `readSkySh()`), `uploadFrameUniforms()` (`u_sky_sh*`, `u_grime_amount`, `u_rain_walls`),
+  `applyMaterialUniforms` (`u_window_room`, `u_glass_reflect`, `u_grime`), `VioImageChain::debandAmplitude()`.
+- NOT done: reflection of the street/buildings on glass (needs SSR or probes on transparents), a wall-wetness splash zone near the ground, edge wear from true convexity (the curvature test is sign-less),
+  interior rooms with their own window light spilling onto the street.
+
+Merged with the persistent instance buffers (elease/v0.105.0-rc): every shadow draw tuple carries the first instance in slot 5, so cascade culling, the VAT shadow draws and the static cache draw buffer-backed batches too. Not covered yet: DrawMeshInstanced::fromInstanceBuffer() and InstanceBufferSink::drawCommand() take no shadowOnly/shadowStatic/shadowMaxDistance/shadowClass (set them via 
+ew DrawMeshInstanced(...) named arguments), and static cache or multiview together with persistent buffers has no test of its own.
+
+### Sun shadow cascades (branch `feat/shadow-cascades`, 2026-11-14): layout, per-cascade culling, caster flags, VAT, static cache, multiview
+
+`GraphicsSettings::$shadowCascades` (`Quality\ShadowCascades`, one value object, saved in `graphics.json` only when it differs from the default).
+`VioRenderer3D` only; OpenGL/NanoVG/GD ignore it. Defaults render exactly as before: 6 frames (Low and Medium, WARP D3D12) hash-identical to the
+commit before the branch (`ddeb302`). A change rebuilds the targets at the next frame boundary, never mid-frame.
+
+- **Layout:** `halfExtents` (default `[15, 50, 150]`, normalised: positive, ascending, at most **3** - the mesh and froxel shaders sample three
+  depth maps on units 6/8/9; a fourth would need array sampling, not done), `resolutions` per cascade (0 = the shadow tier; an own resolution also
+  snaps the cascade centre to its own texel grid, the rest keeps the historic 2048 grid), `honourShadowDistance`. `GraphicsSettings::$shadowDistance`
+  has always been 50 in every saved file and was never read: it caps the cascades only when `honourShadowDistance` is on (the first cascade that
+  reaches it shrinks to it, larger ones go; a larger distance changes nothing). Spare shader samplers (fewer than 3 cascades) get the dummy depth map.
+  `VisibilityService` still classifies shadow casters with the default 150 m volume (`SunCasterVolume::DEFAULT_ORTHO_SIZE`) - not wired to the layout.
+- **Per-cascade culling** (`perCascadeCulling`, default on, image unchanged): `InstancedBatchCuller::cascadeMask()` tests a batch against each
+  cascade's own light volume (`SunCasterVolume::planes()` with that cascade's snapped centre) and `collectShadowDraws()` hands each cascade only
+  its batches. `minCasterTexels` (per cascade, default off): a batch whose first instance spans fewer texels of that cascade is not drawn there.
+  Counters: `VioRenderer3D::shadowCascadeDrawStats()` (draws / instances per cascade of the last sun pass), `InstancedBatchCuller::cascadeCullStats()`.
+- **Caster flags:** `DrawMeshInstanced::$shadowOnly` - a massing proxy that only the shadow passes see; camera, G-buffer, prepass, mirrors, minimap and
+  the ray-traced scene skip it (unlike `DrawMesh::$shadowOnly`, which a mirror still draws: hidden body). `$shadowMaxDistance` (both commands, metres
+  from the shadow camera, 0 = none; whole-batch, nearest point of its sphere counts) and `$shadowClass` (int; `ShadowCascades::$classMaxDistance`
+  maps class -> metres; the stricter limit wins) replace twin commands. Sun cascades only. `$castShadows` is untouched.
+- **VAT casters** (`vatCasters`, default off): baked-crowd materials cast the shadow of the pose they are drawn in, through `shadow_vat`
+  (`shadow.vert` with `PHPOLYGON_VAT`: the frame fetch of `mesh3d.vert`, instance params from the matrix's w components, sampler-less texture on
+  `VAT_SLOT` where `vatMode()` says so). Off = old behaviour: an instanced VAT batch casts its REST-pose mesh (not "no shadow"), a single VAT
+  `DrawMesh` casts nothing. Sun cascades only (local lights keep the old behaviour).
+- **Static cache** (`staticCache`, default off; `staticCacheAngle` 1 deg, `staticCacheCell` per cascade, default a quarter of the half extent;
+  `staticCacheStagger` max cascades rendered again per frame): `DrawMesh::$shadowStatic` / `DrawMeshInstanced::$shadowStatic` casters go into a cached
+  depth map per cascade. Every frame the cascade is cleared, the cache is copied in (`shadow_copy`: fullscreen quad, `texelFetch` + `gl_FragDepth`,
+  depth test LEQUAL on a target cleared to 1.0 - php-vio has neither a depth copy nor an ALWAYS depth function, and needs neither) and only the other
+  casters, skinned and baked casters are drawn on top. While the cache is valid the cascade keeps its snapped cell centre and the sun direction it was
+  rendered for (shadows lag the sun by at most `staticCacheAngle`; the cascade covers up to half a cell less around the camera). Re-rendered when:
+  the static set changed (same arrays / same Mat4 objects / same command = unchanged; a new Mat4 object counts as a change), the camera left the cell,
+  the sun turned past the angle, `invalidateStaticShadows()`. `staticShadowCacheStats()` says what was rendered. A caster that is edited in place
+  (same objects, other values) is not seen: call `invalidateStaticShadows()`.
+- **Multiview** (`multiview`, default off, not with `staticCache`): all cascades in ONE pass per caster (`shadow_mv`: `view_count` = cascades,
+  `gl_ViewIndex` picks the matrix, layered depth target bound with `VIO_RT_ALL_LAYERS`), then each cascade copies its layer (`shadow_copy_layer`).
+  Needs `VIO_FEATURE_MULTIVIEW`, layered render targets, depth sampling, equal cascade resolutions; any failure falls back to the loop for good.
+  Every caster goes through every view on the GPU (no per-cascade culling there). `multiviewShadowActive()`.
+- **Measured** (2026-11-14, WARP D3D12 software adapter, php-vio 2.44.1 and 2.45.0-dev DLL; the machine was at ~97 % CPU load from other work, and the
+  same configuration varied about 3x between runs, so only the draw counts are robust and the times are alternating-run medians to read as ratios;
+  script outside the repo, 600 static batches x 20 instances, 78 % of them 50-150 m out, `PHPOLYGON_PROFILE=1` sections):
+  - per-cascade culling: shadow draw calls per cascade `[601,601,601]` -> `[151,297,601]` (-42 %); `shadow.draw` 5.36 -> 2.31 ms (first run) and
+    1.63 -> 0.98 ms (second run, other load), `collect` +0.8 ms (7.35 -> 8.14), `submit.shadow` 14.26 -> 11.75 ms. `minCasterTexels` 12/12/12
+    dropped nothing in that scene (every instance is larger): no benefit shown, the limit needs a scene with small props.
+  - static cache: draws `[151,297,601]` -> `[1,1,1]` (only the mover), `shadow.draw` 1.61 -> 0.20 ms, `submit.shadow` 9.58 -> 5.74 ms, `collect` 7.38 -> 4.86 ms.
+  - multiview vs the culled loop: draws 1049 -> 601 in one pass, `shadow.draw` 0.98 -> 0.64 ms but `submit.shadow` 5.85 -> 6.08 ms on 2.44.1 (no
+    win) and 5.64 -> 5.24 ms on 2.45.0; against the unculled loop 1.63 -> 0.69 ms. Nothing here says it beats culling on a CPU-bound hardware frame.
+  - VAT casters (500 / 1000 instances x 25 / 50 batches): `shadow.draw` +0.10 ms, whole `renderToImage` +6 % / +8 % (53.5 -> 56.9 ms, 91.6 -> 99.3 ms);
+    hence default off.
+  GPU time is NOT measured: WARP is a CPU rasteriser and the owner's GPU was in use.
+- **Image tests:** cache-on / multiview against the plain loop differ by 0 pixels (threshold 40 per channel) on WARP, against shadow areas of 487-700 pixels;
+  `assertSameShadows()` allows 5 % of the area and demands the area be above 300 pixels. With the copy pass disabled (`copyStaticShadow()` /
+  `copyShadowLayer()` returning at once) the same tests fail with 237-342 differing pixels: they do see a missing or misplaced copy.
+- **Default render:** a manual capture (`shadow_capture.php`, 3 frames each at Low and Medium, 160x96, WARP D3D12), hash-identical to `ddeb302` after items 1, 2, 4 and 6 - not a repo test, no spot/point light in it.
+- Tests: `ShadowCascadesTest`, `InstancedBatchCullerCascadeTest` (no GPU); `VioShadowCascadeConfigTest`, `VioShadowCascadeCullTest`,
+  `VioShadowCasterFlagsTest`, `VioShadowVatTest`, `VioShadowStaticCacheTest`, `VioShadowMultiviewTest` (`native-gpu`, shared harness
+  `ShadowRenderHarness`: one renderer per class, shader cache on disk so a run takes seconds instead of minutes on WARP).
+
+### Body template building blocks (branch `feat/body-template`, 2026-11-13): subdivision, adjacency, landmark warp
+
+Pure CPU, deterministic, no static state (thread-safe: share the immutable objects, call from workers), game-agnostic. For a quad-dominant template body mesh
+that is warped per spec and smoothed by subdivision. Tests `CatmullClarkTest`, `LandmarkWarpTest`.
+
+- `Geometry\PolyMesh(array $positions, list<list<int>> $faces, ?array $uvs, ?list<list<int>> $faceUvs, array<string,float> $creases)`: polygon faces (3+ vertices), UVs on their own
+  vertex list with their own face indices (a UV seam = two faces sharing a position but not a UV vertex), crease sharpness per edge (`PolyMesh::edgeKey($a, $b)`; 1 = sharp for one
+  level, `INF` = always: lid margins, nails, fingertips). `withCreases()`, `withPositions()` (same topology, e.g. a warped template), `toTriangles(): MeshData`.
+- `Geometry\CatmullClark::subdivide(PolyMesh, int $levels = 2 (0..3), bool $stencils = true): SubdivisionResult`. Pixar semi-sharp rules (dart / crease / corner vertices,
+  fractional sharpness blends, sharpness minus one per level), boundary and non-manifold edges are always sharp. UVs are subdivided as a mesh of their own over the same faces (the seam is
+  its boundary, so it stays a line) and the output mesh is split along it; positions stay watertight (`MeshCleanup::topology` of the result: 0 open, 0 non-manifold, 0 flipped on
+  the test cube and a 3000-quad torus with seams). Normals are smooth over the surface and split at edges that are still sharp after the last level; tangents (xyz + handedness w) from the UV
+  derivatives. A boundary vertex with exactly two boundary edges follows the cubic boundary curve (a rim); pin a corner with three creases or accept it moving inward.
+- `SubdivisionResult`: `$mesh` (MeshData), `$levels`, `$baseVertexCount`, `$vertexCount` (position vertices), `$stencilIndex` / `$stencilWeight` (every subdivided position vertex as a combination
+  of base vertices, weights sum to 1), `$outputToVertex` (mesh vertex -> position vertex; UV seams and hard creases duplicate vertices). Base vertex i is subdivided vertex i at every level.
+  `interpolate(array $baseValues, int $components = 1)` carries any per-base-vertex attribute (skin weights, region labels, landmarks) to the subdivided vertices;
+  `interpolateOutput()` per mesh vertex; `positions($basePositions)` / `outputPositions()` re-smooth DEFORMED base positions without subdividing again (the stencils depend on topology and
+  creases only).
+- `Geometry\MeshAdjacency::of(PolyMesh)` / `new MeshAdjacency($faces)`: `edgeFaces()`, `facesOfEdge($a,$b)`, `facesOfVertex()`, `valence()`, `neighbours()`, `boundaryEdges()`, `boundaryLoops()`,
+  `nonManifoldEdges()`, `isClosedManifold()`, `quadRatio()`; `MeshAdjacency::quadsFromTriangles(MeshData, float $maxAngleDegrees = 25): PolyMesh` pairs triangles that share an edge into quads
+  (nearly coplanar, most regular first, winding kept) for meshes that arrive triangulated.
+- `Geometry\LandmarkWarp::fit(array $source, array $target, string $kernel = 'tps' | 'cubic', float $regularization = 0.0)`: radial-basis warp (biharmonic thin-plate kernel phi(r) = r, or r^3) with an
+  affine part; solves the dense (N + 4) system once (LU with pivoting), `apply(array $positions)` / `point(x,y,z)`; `regularization > 0` relaxes the interpolation for noisy targets; throws on fewer
+  than 4 or degenerate (coplanar, coincident) landmarks. Warp the BASE template, then subdivide or use the stencils: applying it to the subdivided surface costs 16x more vertices.
+- `Geometry\TemplateDeformer($template, ?MorphTargets $shapes)->deform(array $shapeWeights, ?LandmarkWarp $warp): PolyMesh`: linear blend of sparse shape deltas (`MorphTargets`), then the warp.
+- Measured (2026-11-13, PHP 8.5.5 without JIT, this host, 3 runs): a closed 3000-quad torus with UV seams: 2 levels with stencils, UVs and tangents 1.23 s median (1.06 s without stencils) ->
+  48,000 position vertices, 48,441 mesh vertices, 96,000 triangles, peak 310 MB; 1 level 0.26 s; 3 levels (no stencils) 4.8 s, 192,000 vertices, 631 MB; `MeshCleanup::topology` of the 2-level
+  result 0.70 s; re-smoothing new base positions through the stencils 0.10 s. RBF with 300 landmarks: fit 0.38 s (thin-plate) / 0.39 s (cubic), apply to 20,000 vertices 1.21 s / 1.25 s.
+  Subdivide on a worker (`RuntimePool`) and cache per spec hash; re-smooth with the stencils per variation.
 
 ---
 
@@ -5105,6 +5990,54 @@ multi-line text (a stack trace) is indented so every line that starts with a dat
   rotation parity with the main-thread writer, the dead-writer fallback, the crash/shutdown path,
   PHP-error throttling), `tests/ECS/WorldLoggingTest.php` + `WorldLoggingCostTest.php`,
   `tests/Event/EventDispatcherLoggingTest.php`, `tests/UI/UIContextLoggingTest.php`.
+
+### Static chunks - groups of static mesh entities culled and drawn as one unit (`Rendering\StaticChunks`, branch `perf/cpu-entity-cost`, 2026-11-16)
+
+Where the per-entity CPU time of a frame goes (`benchmarks/entity-cost.php`, headless, WARP adapter, PHP 8.5.12 ZTS without
+OPcache, 6000 static mesh entities in 300 chunks, 3843 of them in view, 20 frames, medians, 2026-11-16; CPU sections only,
+WARP says nothing of GPU time): visibility pass 2.7 ms, `visibleEntities()` 1.2 ms, the per-entity loop of `Renderer3DSystem`
+8.7 ms (sphere lookup, LOD test, material lookup, batch key, `DrawMesh` allocation), opaque sort 3.2 ms, opaque submit of
+single draws about 5 us per draw (about 19 ms; `setUniforms` + `vio_draw`, nothing PHP-side left to cut), shadow collect
+6.6 ms. Together about 11 us per visible entity.
+
+- **Default path** (no API used): the loop reads the world sphere from the entity's visibility entry instead of deriving it
+  again (same numbers: `MeshBounds::worldSphere` made both), `SpatialIndex::classify()` keeps its cell coordinates instead of
+  splitting every key on every pass, `visibleEntries()` skips the dormancy check while nothing is dormant. `build_commands`
+  13.7-14.2 -> 9.2-9.3 ms and visibility 2.6 -> 2.3 ms for the scene above (3 alternating runs of base and branch, 2026-11-16,
+  machine shared with other work), same command list (the culling, batching and oracle tests pin it).
+- **`StaticChunks::forWorld($world)->define($key, $entityIds, $shadowStatic = false, $groupInstancing = false)`**,
+  `release($key)`, `invalidate($key)`: the entities leave the per-entity path; the chunk has ONE visibility entry (bounding
+  sphere of its members, `EntryKind::Chunk`, negative handle) tested against the frustum, the fog cap, the sun's caster volume
+  and a planar mirror's frustum. A visible chunk appends its cached command objects (`DrawMesh`, reused every frame; batchable
+  members join the frame's batching across all entities and chunks, or with `$groupInstancing` become per-chunk
+  `DrawMeshInstanced` with packed matrices and a bound, built once). A chunk outside the view but inside the sun volume emits
+  shadow-only records (single `DrawMesh(shadowOnly)` like the per-entity path, which the ray-traced scene reads; with
+  `$groupInstancing` grouped `DrawMeshInstanced` instead). Screen-size LOD runs per chunk (dropped when even its largest member is below the ratio from the
+  chunk's nearest point): it keeps at least what the per-entity test keeps.
+- Rebuild triggers, automatic: `MeshRenderer::$visible`, `$meshId`, `$materialId`, `$castShadows` (set hooks; the last two are
+  hooked now and only tell a chunk through `MeshRendererChangeQueue::markRecord()`; the visibility entry of an ordinary entity is
+  untouched, as before), detach of Transform3D / MeshRenderer, destroy. A member whose world
+  matrix is replaced (Transform3DSystem's moved list, whose single consumer is `VisibilityService`) leaves the chunk for good;
+  its first frame as an entity has no previous matrix. Not reported, call `invalidate()`: `batchable`, `excludeFromGbuffer`,
+  `renderLayers`, `shaderParams`, `hiddenFromMainCamera`, dormancy, a material re-registered under the same id. `define()` needs
+  computed world matrices (a Transform3DSystem update ran): called right after spawning, the first matrix computation counts as a
+  move and evicts the member (`evictions($key)`, one `[engine]` log line per chunk). Dormancy: keep activity-tier entities out of
+  chunks or `invalidate()` on every tier change.
+- Measured (same scene; `benchmarks/micro/Rendering/StaticChunksBench.php`: 2000 entities in 100 chunks, build 2.71 ms per
+  entity -> 0.48 ms chunked): `build_commands` 13.7-14.2 -> 2.6-3.0 ms, visibility 2.6 -> 1.0 ms, shadow collect 5.8-6.0 -> 2.0-2.7 ms
+  (3 alternating runs). The opaque submit stays tied to the draw count (17.5-19.4 ms for the 3843 single draws, about 5 us per
+  draw; 0.45 ms when the same entities batch): chunks cut the entity work, only batching cuts draws. Tests:
+  `tests/System/StaticChunksTest.php` (chunked drawn set against the entity path, rebuild triggers, mover, shadow-only, mirror, LOD).
+- **Fade** (`VioRenderer3D`): `setFadePrepass(true)` draws distance-faded opaque materials (`withFadeDistance` /
+  `withFadeInDistance`, no texture, no cutoff) into the depth prepass with a depth-only fade twin (`#pzf`,
+  `PHPOLYGON_DEPTH_FADE`: the same dither on the same inputs as the shading pass), so base geometry behind the kept pixels is
+  rejected by the shading pass's LEQUAL test. Off by default; needs `GraphicsSettings::$depthPrepass`, which a frame with
+  proc-mode shader variants (any registered) does not run (`variantsThisFrame`), nor does one with `depthPrepass` left at its
+  default false. `setWarmCutoutTwins(true)`: `warmMaterialPrograms()` and the
+  first frame also build the `+cutout` twin of every program the registered materials use, so a faded material that arrives
+  later compiles nothing inside a frame; also the `#pzf` twins when the fade prepass is wanted. Test: `VioFadeTwinsTest`.
+  Not done: a per-draw / per-instance fade value instead of per-material ranges, and the meshlet path for faded batches
+  (`meshletEligible()` still refuses `needsCutout()`).
 
 ### Performance contract for pull requests
 

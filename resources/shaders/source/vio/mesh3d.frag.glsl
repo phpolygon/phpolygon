@@ -10,10 +10,39 @@ in vec3 v_objectScale;
 #ifdef PHPOLYGON_INSTANCE_PARAMS
 // Three free floats per draw or instance (ProcModeShaderRegistry::enableInstanceParams).
 flat in vec3 v_instance_params;
+flat in float v_instance_extra;   // 4th per-instance float (InstanceParams::withExtra), 0 without
 #endif // PHPOLYGON_INSTANCE_PARAMS
 
 uniform vec3 u_ambient_color;
 uniform float u_ambient_intensity;
+// Sky ambient (Command\SetSkyAmbient): diffuse ambient that follows the sky instead of one flat colour: the
+// light of the zenith from above, of the horizon from the sides, of the ground bounce from below, blended by
+// the normal's elevation (a first-order SH-like irradiance). Already scaled by the gain and pi. mode 0 = off.
+uniform vec3 u_sky_amb_up;
+uniform vec3 u_sky_amb_side;
+uniform vec3 u_sky_amb_down;
+uniform float u_sky_amb_mode;
+// mode 2: second-order spherical harmonics of the sky cube (SphericalHarmonics, SetSkyAmbient::$fromCubemap), the
+// cosine-lobe convolution and the gain already folded into the nine colours.
+uniform vec3 u_sky_sh0; uniform vec3 u_sky_sh1; uniform vec3 u_sky_sh2;
+uniform vec3 u_sky_sh3; uniform vec3 u_sky_sh4; uniform vec3 u_sky_sh5;
+uniform vec3 u_sky_sh6; uniform vec3 u_sky_sh7; uniform vec3 u_sky_sh8;
+vec3 flatOrSkyAmbient(vec3 n) {
+    if (u_sky_amb_mode > 1.5) {
+        return max(vec3(0.0),
+            u_sky_sh0 * 0.282095
+            + u_sky_sh1 * (0.488603 * n.y) + u_sky_sh2 * (0.488603 * n.z) + u_sky_sh3 * (0.488603 * n.x)
+            + u_sky_sh4 * (1.092548 * n.x * n.y) + u_sky_sh5 * (1.092548 * n.y * n.z)
+            + u_sky_sh6 * (0.315392 * (3.0 * n.z * n.z - 1.0)) + u_sky_sh7 * (1.092548 * n.x * n.z)
+            + u_sky_sh8 * (0.546274 * (n.x * n.x - n.y * n.y)));
+    }
+    if (u_sky_amb_mode > 0.5) {
+        float up = clamp(n.y, 0.0, 1.0);
+        float down = clamp(-n.y, 0.0, 1.0);
+        return u_sky_amb_up * up + u_sky_amb_down * down + u_sky_amb_side * (1.0 - up - down);
+    }
+    return u_ambient_color * u_ambient_intensity;
+}
 
 struct DirLight {
     vec3 direction;
@@ -106,6 +135,9 @@ uniform float u_clearcoat_roughness;
 uniform float u_flakes;
 uniform float u_normal_intensity;
 uniform int   u_use_environment_map;
+#ifdef PHPOLYGON_HEMI_SPECULAR
+uniform float u_hemi_specular;
+#endif // PHPOLYGON_HEMI_SPECULAR
 uniform int   u_normal_pattern;
 uniform float u_normal_scale;
 uniform int   u_surface_pattern;
@@ -179,6 +211,9 @@ uniform vec2  u_viewport_size;
 uniform float u_snow_cover; // 0.0 = no snow, 1.0 = full blanket
 uniform float u_rain_wetness; // 0.0 = dry, 1.0 = rain-soaked
 uniform float u_rain_dry_below; // no rain below this world height (Weather::$dryBelowY)
+uniform float u_grime;          // Material::$grime: opt-in to ageing, 0 = clean
+uniform float u_grime_amount;   // SetGrime::$amount of the frame
+uniform float u_rain_walls;     // SetGroundWetness::$wallWetness: how much of the rain wets walls and props (0 = only the ground)
 uniform vec3 u_fog_color;
 uniform float u_fog_near;
 uniform float u_fog_far;
@@ -208,6 +243,7 @@ uniform int  u_fog_volume_count;
 uniform vec4 u_fog_volumes[12];   // per volume: (centre, yaw), (half extents, density), (colour, edge)
 uniform float u_soft_particle;    // Material::$softParticle: soft puff, depth fade distance
 uniform float u_triplanar;        // Material::$triplanar: tiles per metre, 0 = mesh UVs
+uniform float u_alpha_hash;       // Material::$alphaHash: dither the cut-out threshold
 uniform float u_alpha_cutoff;     // Material::$alphaCutoff: cut out below this albedo alpha, 0 = off
 uniform float u_hair;             // Material::$hair: v_normal is the strand direction
 uniform vec4 u_fur_shell;         // Material::$furLength: shell height 0..1, strands per UV unit, darkening at the skin, on
@@ -222,8 +258,17 @@ uniform vec4 u_age_params;
 uniform float u_weathering;
 // Glass look (shader plan 5.3): x = Fresnel edges, y = dirt.
 uniform vec2 u_glass;
-// Emissive looks (shader plan 5.4): x = lit window fraction, y = neon tube.
-uniform vec2 u_emissive_look;
+uniform float u_glass_reflect;  // Material::$glassReflection: the environment reflected in the pane, 0 = none
+// Emissive looks (shader plan 5.4): x = lit window fraction, y = neon tube,
+// z = window grid follows the mesh UV instead of the world position.
+uniform vec3 u_emissive_look;
+// Window grid: xy = cell size, zw = origin (metres, or UV units when z of the look is set).
+uniform vec4 u_window_grid;
+// Material::$windowVary / $windowVaryId: 1 mixes the cell's world position into the lit/dark choice, 2 / 3 / 4 the
+// instance id in x / y / z of v_instance_params (needs PHPOLYGON_INSTANCE_PARAMS, else the world position).
+uniform float u_window_vary;
+// Material::$windowRoom: a furnished room behind every window cell (interior mapping), lit or dark per cell.
+uniform float u_window_room;
 // Material looks (shader plan 5.5): x = cloth sheen, y = brushed metal, z = glitter.
 uniform vec3 u_material_look;
 // Dithered distance fade (shader plan 6.1): (start, end) metres, end <= 0 = off.
@@ -252,8 +297,29 @@ uniform float u_rt_reflections;
 uniform float u_rt_gi;
 #endif
 #ifdef PHPOLYGON_SCENE_COLOR
-// Copy of the opaque scene colour (more than 16 texture units only).
+// Copy of the opaque scene colour (more than 16 texture units, or a sampler-less texture above them).
+#ifdef PHPOLYGON_SCENE_COLOR_FETCH
+// Separate texture read by texelFetch: no sampler state, so it sits above the sampler limit of D3D11 and
+// D3D12 with FXC (php-vio fetch_units). The binding is VioRenderer3D::SCENE_COLOR_SLOT.
+layout(binding = 16) uniform texture2D u_scene_color;
+vec3 sceneColorAt(vec2 uv) {
+    vec2 sz = vec2(textureSize(u_scene_color, 0));
+    vec2 p = uv * sz - 0.5;
+    ivec2 i0 = ivec2(floor(p));
+    vec2 f = fract(p);
+    ivec2 hi = ivec2(sz) - 1;
+    vec3 a = texelFetch(u_scene_color, clamp(i0, ivec2(0), hi), 0).rgb;
+    vec3 b = texelFetch(u_scene_color, clamp(i0 + ivec2(1, 0), ivec2(0), hi), 0).rgb;
+    vec3 c = texelFetch(u_scene_color, clamp(i0 + ivec2(0, 1), ivec2(0), hi), 0).rgb;
+    vec3 d = texelFetch(u_scene_color, clamp(i0 + ivec2(1, 1), ivec2(0), hi), 0).rgb;
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+#else
 uniform sampler2D u_scene_color;
+vec3 sceneColorAt(vec2 uv) {
+    return textureLod(u_scene_color, uv, 0.0).rgb;
+}
+#endif
 uniform float     u_scene_color_ready;
 #endif
 // Wind for fragment looks (shader plan 6.1): xz direction, intensity.
@@ -1221,7 +1287,8 @@ vec3 sampleEnvironmentProbe(vec3 R, float roughness) {
     return mix(envColor, fallback, blur);
 }
 
-vec3 cookTorranceSpecular(vec3 N, vec3 V, vec3 L, float roughness, vec3 F0) {
+// One GGX lobe.
+vec3 cookTorranceLobe(vec3 N, vec3 V, vec3 L, float roughness, vec3 F0) {
     vec3 H = normalize(V + L);
     float NdotH = max(dot(N, H), 0.0);
     float NdotV = max(dot(N, V), 0.001);
@@ -1238,6 +1305,31 @@ vec3 cookTorranceSpecular(vec3 N, vec3 V, vec3 L, float roughness, vec3 F0) {
     return (D * G * F) / max(4.0 * NdotV * NdotL, 0.001);
 }
 
+// Specular of every light. Skin (a closed surface with subsurface) has two lobes, as real skin does: a tight
+// one from the oil film and a broad one from the rough stratum corneum (Digital Emily, Jimenez), 70 % / 30 %,
+// the broad one about twice as rough; a single lobe reads as wax or plastic.
+vec3 cookTorranceSpecular(vec3 N, vec3 V, vec3 L, float roughness, vec3 F0) {
+    if (u_subsurface_strength > 0.0 && u_two_sided == 0) {
+        return 0.7 * cookTorranceLobe(N, V, L, roughness * 0.8, F0) + 0.3 * cookTorranceLobe(N, V, L, min(roughness * 1.9, 1.0), F0);
+    }
+    return cookTorranceLobe(N, V, L, roughness, F0);
+}
+
+#ifndef PHPOLYGON_OMIT_FIGURE_LOOK
+// Hair shine (Kajiya-Kay, two lobes as Marschner's R and TRT peaks): strands run down the surface, the highlight is
+// a ring across them - a sharp white lobe from the cuticle's surface reflection and a broad one in the hair colour,
+// shifted along the strand, from the light that went through the strand and out again. Used by every light kind.
+vec3 hairLobes(vec3 N, vec3 V, vec3 Ldir, vec3 hairColor) {
+    vec3 hT = vec3(0.0, 1.0, 0.0) - N * N.y;
+    hT = dot(hT, hT) > 1e-5 ? normalize(hT) : vec3(1.0, 0.0, 0.0);
+    vec3 hH = normalize(Ldir + V);
+    float th = dot(hT, hH);
+    float sTH = sqrt(max(1.0 - th * th, 0.0));
+    float th2 = dot(hT, normalize(hH + hT * 0.12));
+    float sTH2 = sqrt(max(1.0 - th2 * th2, 0.0));
+    return vec3(pow(sTH, 90.0) * 0.35) + hairColor * pow(sTH2, 18.0) * 0.6;
+}
+#endif // PHPOLYGON_OMIT_FIGURE_LOOK
 // Curvature-based AO (mirrors mesh3d.frag.glsl). Cheap per-fragment
 // surrogate for SSAO until a depth-buffer pass lands.
 float curvatureAO(vec3 N, float strength) {
@@ -1596,6 +1688,77 @@ vec3 np_skin(vec2 uv) {
     return normalize(vec3(-grad * 0.06, 1.0));
 }
 
+#ifndef PHPOLYGON_OMIT_KIT_PATTERNS
+// ── Kit patterns: formwork, aggregate, brushed, soft hammered, planks ─────────
+// Lengths are metres of pattern UV at normalScale 1 (metric UVs). Each normal is
+// taken from the pattern's own height field (central differences over a few
+// millimetres), so relief, cavity and parallax agree.
+
+// Plank layout: rows 0.12 m wide, planks 1.2 m long along U, a random butt-joint
+// offset per row. id = (plank, row), local = position in the plank (along, across) 0..1.
+void plankLayout(vec2 p, out vec2 id, out vec2 local) {
+    float row = floor(p.y / 0.12);
+    float along = (p.x + hash21(vec2(row, 4.1)) * 1.2) / 1.2;
+    id = vec2(floor(along), row);
+    local = vec2(fract(along), fract(p.y / 0.12));
+}
+
+// One octave of aggregate: a jittered pit or bump per cell, soft-edged. -1..1.
+float aggregateCell(vec2 p, float seed) {
+    vec2 id = floor(p);
+    vec2 f = fract(p) - 0.5;
+    vec2 j = (vec2(hash21(id + seed), hash21(id + seed + 7.3)) - 0.5) * 0.4;
+    float size = 0.2 + 0.25 * hash21(id + seed + 3.1);
+    float sgn = hash21(id + seed + 9.7) > 0.5 ? 1.0 : -1.0;
+    return sgn * smoothstep(size, 0.0, length(f - j));
+}
+
+float nh_formwork(vec2 uv);
+vec3 np_formwork(vec2 uv) {
+    float e = 0.003;
+    float hx = nh_formwork(uv + vec2(e, 0.0)) - nh_formwork(uv - vec2(e, 0.0));
+    float hy = nh_formwork(uv + vec2(0.0, e)) - nh_formwork(uv - vec2(0.0, e));
+    return normalize(vec3(-hx * 1.5, -hy * 1.5, 1.0));
+}
+
+float nh_aggregate(vec2 uv);
+vec3 np_aggregate(vec2 uv) {
+    float e = 0.002;
+    float hx = nh_aggregate(uv + vec2(e, 0.0)) - nh_aggregate(uv - vec2(e, 0.0));
+    float hy = nh_aggregate(uv + vec2(0.0, e)) - nh_aggregate(uv - vec2(0.0, e));
+    return normalize(vec3(-hx * 1.2, -hy * 1.2, 1.0));
+}
+
+// Anisotropic strands along U: 300 per metre, each with its own depth and phase.
+// Fades out where a strand is thinner than about a pixel.
+vec3 np_brushed(vec2 uv) {
+    float t = uv.y * 300.0;
+    float lane = floor(t);
+    float strand = hash21(vec2(lane, 11.3));
+    float along = 0.7 + 0.3 * noise(vec2(uv.x * 5.0, lane * 0.37));
+    float aa = 1.0 - smoothstep(0.3, 0.8, fwidth(t));
+    float slopeY = cos(fract(t) * 6.28318 + strand * 6.28318) * (0.3 + 0.7 * strand) * along * aa;
+    float slopeX = (noise(vec2(uv.x * 60.0, lane * 0.31)) - 0.5) * 0.3 * strand * aa;
+    return normalize(vec3(-slopeX * 0.25, -slopeY * 0.25, 1.0));
+}
+
+float nh_hammered_soft(vec2 uv);
+vec3 np_hammered_soft(vec2 uv) {
+    float e = 0.01;
+    float hx = nh_hammered_soft(uv + vec2(e, 0.0)) - nh_hammered_soft(uv - vec2(e, 0.0));
+    float hy = nh_hammered_soft(uv + vec2(0.0, e)) - nh_hammered_soft(uv - vec2(0.0, e));
+    return normalize(vec3(-hx * 4.0, -hy * 4.0, 1.0));
+}
+
+float nh_wood_planks(vec2 uv);
+vec3 np_wood_planks(vec2 uv) {
+    float e = 0.0003;
+    float hx = nh_wood_planks(uv + vec2(e, 0.0)) - nh_wood_planks(uv - vec2(e, 0.0));
+    float hy = nh_wood_planks(uv + vec2(0.0, e)) - nh_wood_planks(uv - vec2(0.0, e));
+    return normalize(vec3(-hx * 3.0, -hy * 3.0, 1.0));
+}
+
+#endif // PHPOLYGON_OMIT_KIT_PATTERNS
 float nh_cobblestone(vec2 uv);
 // Normal from the cobblestone height field (central differences).
 float nh_roof_tiles(vec2 uv);
@@ -1626,10 +1789,45 @@ vec3 dispatchProceduralNormal(int code, vec2 uv) {
     if (code == 10) return np_skin(uv);
     if (code == 11) return np_cobblestone(uv);
     if (code == 12) return np_roof_tiles(uv);
+#ifndef PHPOLYGON_OMIT_KIT_PATTERNS
+    if (code == 13) return np_formwork(uv);
+    if (code == 14) return np_aggregate(uv);
+    if (code == 15) return np_brushed(uv);
+    if (code == 16) return np_hammered_soft(uv);
+    if (code == 17) return np_wood_planks(uv);
+#endif // PHPOLYGON_OMIT_KIT_PATTERNS
     return vec3(0.0, 0.0, 1.0);
 }
 #endif // PHPOLYGON_OMIT_NORMAL_PATTERNS
 
+// Pattern filtering (VioRenderer3D::setPatternFiltering): a procedural pattern is a function of the surface
+// position, so far away, where one cycle covers less than about a pixel, it aliases into stair steps and moire.
+// The footprint of a pixel in pattern units (fwidth) against the pattern's finest cycle fades it out to its
+// neutral value: no pattern is better than a wrong one. Frequencies are cycles per pattern unit.
+uniform float u_pattern_filter;
+float surfacePatternFreq(int code) {
+    if (code == 3) return 95.0;   // brushed metal
+    if (code == 7) return 60.0;   // sandstone grain
+    if (code == 2 || code == 5 || code == 6) return 22.0;
+    if (code == 4) return 13.0;
+    if (code == 1 || code == 9) return 14.0;
+    if (code == 10) return 8.0;
+    return 6.0;
+}
+float normalPatternFreq(int code) {
+    if (code == 15) return 100.0; // brushed
+    if (code == 3) return 60.0;   // orange peel
+    if (code == 7 || code == 14) return 45.0;
+    if (code == 1) return 20.0;   // bricks (mortar lines)
+    if (code == 10 || code == 9) return 18.0;
+    if (code == 5) return 10.0;
+    if (code == 2) return 8.0;
+    return 6.0;
+}
+float patternFade(vec2 uv, float freq) {
+    vec2 fw = fwidth(uv);
+    return 1.0 - smoothstep(0.35, 0.9, max(fw.x, fw.y) * freq);
+}
 #ifndef PHPOLYGON_OMIT_SURFACE_PATTERNS
 // ── Procedural Surface-Wear (mirrors mesh3d.frag.glsl) ────────────────────────
 
@@ -1691,6 +1889,34 @@ vec3 sp_sandstone(vec2 uv) {
     return vec3(0.5 + (layers - 0.5) * 0.12 + (grain - 0.5) * 0.08, 0.05, 0.0);
 }
 
+#ifndef PHPOLYGON_OMIT_KIT_PATTERNS
+// Soft mottling of the albedo only: +-8 % at intensity 1, blotches of about a metre.
+vec3 sp_mottle(vec2 uv) {
+    float m = smoothstep(0.3, 0.7, fbm3(uv * 1.3));
+    return vec3(0.5 + (m - 0.5) * 0.08, 0.0, 0.0);
+}
+
+// Worn paint without the hard step: chips fade in, the underlay is 15 % darker,
+// roughness / metal deltas stop at 0.1 (scuffing, not camouflage).
+vec3 sp_worn_paint_soft(vec2 uv) {
+    float chip = smoothstep(0.50, 0.68, fbm3(uv * 3.0));
+    return vec3(mix(0.50, 0.425, chip), 0.1 * chip, 0.1 * chip);
+}
+
+// Per-plank tone, roughness and darker gaps; the layout of np_wood_planks (same
+// scale gives the same planks): rows 0.12 m wide, planks 1.2 m long along U.
+vec3 sp_wood_planks(vec2 uv) {
+    float row = floor(uv.y / 0.12);
+    float along = (uv.x + hash21(vec2(row, 4.1)) * 1.2) / 1.2;
+    vec2 id = vec2(floor(along), row);
+    vec2 loc = vec2(fract(along), fract(uv.y / 0.12));
+    vec2 edge = min(loc, 1.0 - loc) * vec2(1.2, 0.12);
+    float gap = 1.0 - smoothstep(0.0015, 0.004, min(edge.x, edge.y));
+    float tone = (hash21(id + 1.3) - 0.5) * 0.11 + (noise(vec2(uv.x * 2.0, row * 3.1)) - 0.5) * 0.03;
+    return vec3((0.5 + tone) * (1.0 - 0.35 * gap), (hash21(id + 6.1) - 0.5) * 0.1, 0.0);
+}
+
+#endif // PHPOLYGON_OMIT_KIT_PATTERNS
 vec3 dispatchSurfacePattern(int code, vec2 uv) {
     if (code == 1) return sp_worn_paint(uv);
     if (code == 2) return sp_rust(uv);
@@ -1699,6 +1925,11 @@ vec3 dispatchSurfacePattern(int code, vec2 uv) {
     if (code == 5) return sp_skin(uv);
     if (code == 6) return sp_marble(uv);
     if (code == 7) return sp_sandstone(uv);
+#ifndef PHPOLYGON_OMIT_KIT_PATTERNS
+    if (code == 8) return sp_mottle(uv);
+    if (code == 9) return sp_worn_paint_soft(uv);
+    if (code == 10) return sp_wood_planks(uv);
+#endif // PHPOLYGON_OMIT_KIT_PATTERNS
     return vec3(0.5, 0.0, 0.0);
 }
 #endif // PHPOLYGON_OMIT_SURFACE_PATTERNS
@@ -1815,6 +2046,63 @@ float nh_roof_tiles(vec2 uv) {
     return (0.35 + 0.45 * lift + 0.2 * round_) * gap * (0.9 + 0.1 * hash21(floor(p) + 3.0));
 }
 
+#ifndef PHPOLYGON_OMIT_KIT_PATTERNS
+// Board-formed concrete (metres): soft board joints every 0.2 m (each board a hair
+// higher or lower), a panel joint every 2.4 m, tie holes on a 0.6 m grid (they sit
+// mid-board), fine grain.
+float nh_formwork(vec2 uv) {
+    float board = uv.y / 0.2;
+    float bf = fract(board);
+    float joint = 1.0 - smoothstep(0.0, 0.012, min(bf, 1.0 - bf) * 0.2);
+    float level = 0.03 * hash21(vec2(floor(board), 1.3));
+    float pf = fract(uv.x / 2.4);
+    float panel = 1.0 - smoothstep(0.0, 0.01, min(pf, 1.0 - pf) * 2.4);
+    float tie = smoothstep(0.03, 0.012, length((fract(uv / 0.6) - 0.5) * 0.6));
+    float grain = (fbm3(uv * 30.0) - 0.5) * 0.04;
+    return clamp(1.0 - 0.35 * joint - 0.5 * panel - 0.45 * tie - level + grain, 0.0, 1.0);
+}
+
+// Aggregate: two octaves of soft pits and bumps (about 2.2 cm and 0.9 cm cells).
+float nh_aggregate(vec2 uv) {
+    return 0.85 + aggregateCell(uv * 45.0, 0.0) * 0.10 + aggregateCell(uv * 110.0, 17.0) * 0.05;
+}
+
+// Brushed strands, 300 per metre along U.
+float nh_brushed(vec2 uv) {
+    float t = uv.y * 300.0;
+    float strand = hash21(vec2(floor(t), 11.3));
+    return 1.0 - 0.15 * (0.5 + 0.5 * sin(fract(t) * 6.28318 + strand * 6.28318)) * (0.3 + 0.7 * strand);
+}
+
+// Soft hammered: dimples about 0.33 m apart, each a little deeper or shallower.
+float nh_hammered_soft(vec2 uv) {
+    vec2 grid = uv * 3.0;
+    vec2 cell = floor(grid);
+    vec2 jitter = vec2(hash21(cell), hash21(cell + 17.0)) - 0.5;
+    float r = length(fract(grid) - 0.5 - jitter * 0.3);
+    return 1.0 - (0.25 + 0.2 * hash21(cell + 5.0)) * smoothstep(0.42, 0.0, r);
+}
+
+// Planks: per-plank grain spacing (500..1200 rad/m across the plank) and phase, a
+// slow waver along the plank, an occasional knot with rings, a gap between planks.
+float nh_wood_planks(vec2 uv) {
+    vec2 id;
+    vec2 loc;
+    plankLayout(uv, id, loc);
+    float freq = 500.0 + 700.0 * hash21(id + 2.3);
+    float warp = noise(vec2(uv.x * 3.0 + hash21(id) * 17.0, uv.y * 14.0)) * 5.0;
+    float grain = 0.5 + 0.5 * sin(uv.y * freq + hash21(id + 5.9) * 6.2832 + warp);
+    float h = 0.92 + 0.08 * grain * (0.5 + 0.5 * hash21(id + 8.8));
+    float knot = step(0.82, hash21(id + 3.7));
+    vec2 kc = vec2(0.2 + 0.6 * hash21(id + 6.6), 0.3 + 0.4 * hash21(id + 7.7));
+    float kd = length((loc - kc) * vec2(1.2, 0.12));
+    h -= knot * (0.25 * smoothstep(0.03, 0.0, kd) - 0.05 * sin(kd * 200.0) * smoothstep(0.06, 0.0, kd));
+    vec2 edge = min(loc, 1.0 - loc) * vec2(1.2, 0.12);
+    h -= 0.5 * (1.0 - smoothstep(0.0015, 0.004, min(edge.x, edge.y)));
+    return clamp(h, 0.0, 1.0);
+}
+
+#endif // PHPOLYGON_OMIT_KIT_PATTERNS
 float dispatchProceduralHeight(int code, vec2 uv) {
     if (code == 1)  return nh_bricks(uv);
     if (code == 2)  return nh_bumps(uv);
@@ -1828,6 +2116,13 @@ float dispatchProceduralHeight(int code, vec2 uv) {
     if (code == 10) return nh_skin(uv);
     if (code == 11) return nh_cobblestone(uv);
     if (code == 12) return nh_roof_tiles(uv);
+#ifndef PHPOLYGON_OMIT_KIT_PATTERNS
+    if (code == 13) return nh_formwork(uv);
+    if (code == 14) return nh_aggregate(uv);
+    if (code == 15) return nh_brushed(uv);
+    if (code == 16) return nh_hammered_soft(uv);
+    if (code == 17) return nh_wood_planks(uv);
+#endif // PHPOLYGON_OMIT_KIT_PATTERNS
     return 1.0;
 }
 
@@ -1923,11 +2218,86 @@ vec3 perturbNormalMap(vec3 N, vec3 worldPos, vec2 uv, vec2 sampleUv, float inten
 //  Main
 // ================================================================
 
+// Light falloff (SetLightFalloff): 0 = the classic smooth window (1 - d^2/r^2)^2, 1 = inverse square
+// with a smooth window at the light's radius (intensity = radiance at 1 m, distances in metres).
+uniform float u_light_falloff;
+float lightFalloff(float dist, float r) {
+    if (u_light_falloff > 0.5) {
+        float x = dist / max(r, 1e-3);
+        float w = clamp(1.0 - x * x * x * x, 0.0, 1.0);
+        return w * w / max(dist * dist, 0.01);
+    }
+    float a = clamp(1.0 - dist * dist / (r * r), 0.0, 1.0);
+    return a * a;
+}
+
+// Interior mapping: the room behind one window cell (width w, height h in metres, depth max(2.6, 1.15 h)). The
+// view ray enters the box at the glass plane at (f * cell size) and leaves through the first of back wall,
+// side walls, floor or ceiling it hits; each surface is shaded procedurally from per-cell seeds: paint colour,
+// a picture, furniture against the back wall, curtains, a ceiling lamp. A lit room glows by its lamp, a dark one
+// shows a faint blue night ambient. vt = the view ray in (wall right, up, inward).
+vec3 windowRoom(vec2 f, vec3 vt, vec2 cellM, vec2 cell, float lit, vec3 tone) {
+    float w = max(cellM.x, 0.1);
+    float h = max(cellM.y, 0.1);
+    float D = max(2.6, h * 1.15);
+    vec3 p = vec3(f.x * w, f.y * h, 0.0);
+    vec3 d = vec3(vt.x, vt.y, max(vt.z, 0.05));
+    vec3 tm = vec3(d.x > 0.0 ? (w - p.x) / d.x : -p.x / min(d.x, -1e-5),
+                   d.y > 0.0 ? (h - p.y) / d.y : -p.y / min(d.y, -1e-5),
+                   D / d.z);
+    float t = min(tm.x, min(tm.y, tm.z));
+    vec3 q = p + d * t;
+    float s1 = hash21(cell + 3.7);
+    float s2 = hash21(cell + 11.3);
+    float s3 = hash21(cell + 19.9);
+    vec3 paint = mix(vec3(0.85, 0.78, 0.65), vec3(0.62, 0.70, 0.82), s1) * (0.65 + 0.35 * s2);
+    vec3 col;
+    if (t >= tm.z - 1e-5) {
+        // Back wall: paint, a picture, furniture, curtains.
+        vec2 uw = q.xy / vec2(w, h);
+        col = paint;
+        if (s3 < 0.4 && abs(uw.x - 0.5) < 0.18 && uw.y > 0.45 && uw.y < 0.78) {
+            col = mix(col * 0.4, vec3(0.35, 0.45, 0.55), step(0.5, fract(uw.x * 9.0 + uw.y * 5.0)));
+        }
+        if (s2 > 0.45 && uw.y < 0.3 && uw.x > 0.12 && uw.x < 0.88) {
+            col = mix(vec3(0.16, 0.11, 0.09), paint * 0.3, step(0.22, uw.y));
+        }
+        if (s3 > 0.72 && (uw.x < 0.14 || uw.x > 0.86)) {
+            col = vec3(0.55, 0.14, 0.18) * (0.65 + 0.35 * sin(uw.x * 90.0));
+        }
+        col *= 0.8;
+    } else if (t >= tm.x - 1e-5) {
+        col = paint * 0.62;                       // side walls
+    } else if (d.y < 0.0) {
+        float board = 0.7 + 0.3 * step(0.5, fract(q.z * 3.0 / D * 4.0 + s2));
+        col = vec3(0.42, 0.30, 0.19) * board * mix(1.0, 0.55, q.z / D);  // floor
+    } else {
+        col = vec3(0.82);                         // ceiling
+        vec2 lc = vec2(q.x / w - 0.5, q.z / D - 0.45);
+        col += tone * 2.2 * (1.0 - smoothstep(0.05, 0.22, length(lc * vec2(1.0, 0.7))));
+    }
+    float room = lit > 0.5 ? (0.7 + 0.7 * s2) : 0.025;
+    vec3 night = vec3(0.65, 0.78, 1.0);
+    return col * room * (lit > 0.5 ? tone : night);
+}
 void main() {
 #ifdef PHPOLYGON_DEPTH_ONLY
     // Depth prepass twin (shader plan 9.1): colour is masked, only depth counts.
     // Compiled in, not a uniform: a runtime return would put every derivative
     // below into non-uniform control flow, undefined even when never taken.
+#ifdef PHPOLYGON_DEPTH_FADE
+    // The fade twin (VioRenderer3D::setFadePrepass): the dithered distance fade of the shading
+    // pass, the same test on the same inputs, so only the pixels the shading pass keeps write
+    // depth and its LEQUAL test accepts them.
+    if (u_fade_range.y != 0.0) {
+        float fadeT = smoothstep(abs(u_fade_range.x), abs(u_fade_range.y), length(u_camera_pos - v_worldPos));
+        float dith = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+        bool keep = u_fade_range.y > 0.0 ? fadeT <= dith : fadeT > dith;
+        if (!keep) {
+            discard;
+        }
+    }
+#endif
     return;
 #endif
     vec3 N = normalize(v_normal);
@@ -2094,8 +2464,19 @@ void main() {
         }
 #endif // PHPOLYGON_OMIT_FUR
 #ifdef PHPOLYGON_CUTOUT
-        if (u_alpha_cutoff > 0.0 && albedoGrad(fbUv, uvDx * mipScale * fbScale, uvDy * mipScale * fbScale).a < u_alpha_cutoff) {
-            discard;
+        if (u_alpha_cutoff > 0.0) {
+            float cutA = albedoGrad(fbUv, uvDx * mipScale * fbScale, uvDy * mipScale * fbScale).a;
+            // Hashed (screen-door) cut-out: the threshold wanders by +-0.25 around the cutoff with interleaved
+            // gradient noise that changes every frame, so hair and fabric edges dither and the temporal resolve
+            // turns the dither into soft coverage (the stand-in for alpha to coverage, which vio has no switch for).
+            float cutT = u_alpha_cutoff;
+            if (u_alpha_hash > 0.5) {
+                float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy + fract(u_frag_time * 7.0) * 47.0, vec2(0.06711056, 0.00583715))));
+                cutT += (ign - 0.5) * 0.5;
+            }
+            if (cutA < cutT) {
+                discard;
+            }
         }
 #endif
         if (u_emission_mask > 0.5) {
@@ -2168,14 +2549,21 @@ void main() {
     }
 #endif
 #ifndef PHPOLYGON_OMIT_NORMAL_PATTERNS
+    vec3 Nplain = N;
     N = perturbNormalProcedural(N, v_worldPos, v_uv, patternUv,
                                 nPattern, nScale,
                                 u_normal_intensity);
+    if (u_pattern_filter > 0.5 && nPattern > 0) {
+        N = normalize(mix(Nplain, N, patternFade(patternUv * nScale, normalPatternFreq(nPattern))));
+    }
 #endif // PHPOLYGON_OMIT_NORMAL_PATTERNS
 
 #ifndef PHPOLYGON_OMIT_SURFACE_PATTERNS
     if (u_surface_pattern > 0 && u_surface_intensity > 0.0) {
         vec3 wear = dispatchSurfacePattern(u_surface_pattern, patternUv * u_surface_scale);
+        if (u_pattern_filter > 0.5) {
+            wear = mix(vec3(0.5, 0.0, 0.0), wear, patternFade(patternUv * u_surface_scale, surfacePatternFreq(u_surface_pattern)));
+        }
         float t = clamp(u_surface_intensity, 0.0, 4.0);
         vec3 tint = mix(vec3(1.0), vec3(wear.x * 2.0), t);
         albedo *= tint;
@@ -2223,6 +2611,50 @@ void main() {
         float ripFade = 1.0 - smoothstep(15.0, 35.0, length(u_camera_pos - v_worldPos));
         vec2 rip = ripFade > 0.0 ? rainRipples(v_worldPos.xz, u_frag_time) * (soak.y + 0.25 * soak.x) * u_rain_wetness * ripFade : vec2(0.0);
         N = normalize(N + vec3(rip.x, 0.0, rip.y));
+    }
+#endif // PHPOLYGON_LITE
+
+#ifndef PHPOLYGON_LITE
+    // Rain on walls and props (SetGroundWetness::$wallWetness): the vertical surfaces soak too - porous paint and plaster
+    // darken, the water film smooths them, and the wet runs down in streaks: long vertical bands, darker and
+    // glossier than the rest, wider toward the ground where the water gathers. Not on water, not inside an
+    // interior volume, not below the dry height.
+    if (u_rain_walls > 0.0 && u_rain_wetness > 0.0 && soak.x <= 0.0 && u_proc_mode != 2 && v_worldPos.y >= u_rain_dry_below
+        && interiorMask(v_worldPos) <= 0.0) {
+        float side = 1.0 - smoothstep(0.35, 0.8, abs(N.y));
+        if (side > 0.0) {
+            vec2 hv = normalize(vec2(-N.z, N.x) + vec2(1e-5));
+            float along = dot(v_worldPos.xz, hv);
+            float runA = noise(vec2(along * 4.0, v_worldPos.y * 0.30));
+            float runB = noise(vec2(along * 11.0, v_worldPos.y * 0.85));
+            float streak = smoothstep(0.38, 0.78, runA * 0.62 + runB * 0.38);
+            float wallWet = clamp(u_rain_wetness, 0.0, 1.0) * clamp(u_rain_walls, 0.0, 1.0) * side;
+            float film = wallWet * (0.40 + 0.60 * streak);
+            albedo *= mix(1.0, 0.60, film * (1.0 - metallic));
+            roughness = mix(roughness, max(0.14, roughness * 0.42), film);
+        }
+    }
+
+    // Grime (Material::$grime, Command\SetGrime): cheap ageing from the surface itself. Dirt gathers in the creases
+    // (the normal changes fast there: curvature), dark streaks run down walls from them (long vertical noise bands,
+    // strongest under a crease, i.e. under a ledge), and the edges that stick out wear: a little lighter and rougher
+    // where the normal turns sharply. World-position noise, so it works with any UVs; no texture.
+    if (u_grime > 0.0 && u_grime_amount > 0.0 && u_proc_mode != 2 && alpha > 0.95) {
+        float gAmount = clamp(u_grime * u_grime_amount, 0.0, 1.0);
+        vec3 gdx = dFdx(N);
+        vec3 gdy = dFdy(N);
+        float gCurv = clamp((length(gdx) + length(gdy)) * 2.2, 0.0, 1.0);
+        float gSide = 1.0 - smoothstep(0.35, 0.8, abs(N.y));
+        vec2 ghv = normalize(vec2(-N.z, N.x) + vec2(1e-5));
+        float gAlong = dot(v_worldPos.xz, ghv);
+        float gRun = smoothstep(0.40, 0.80, noise(vec2(gAlong * 3.2, v_worldPos.y * 0.22)) * 0.6 + noise(vec2(gAlong * 9.0, v_worldPos.y * 0.7)) * 0.4);
+        float gPatch = noise(v_worldPos.xz * 0.9 + v_worldPos.y * 0.5);
+        float gDirt = gAmount * clamp(gCurv * 0.9 + gSide * gRun * (0.55 + 0.45 * gCurv) + gPatch * 0.25, 0.0, 1.0);
+        albedo = mix(albedo, albedo * vec3(0.40, 0.36, 0.31), gDirt);
+        roughness = mix(roughness, max(roughness, 0.85), gDirt * 0.7);
+        float gEdge = gAmount * smoothstep(0.55, 1.0, gCurv) * (1.0 - gDirt * 0.6);
+        albedo = mix(albedo, albedo * 1.25 + vec3(0.03), gEdge * 0.35);
+        roughness = mix(roughness, min(roughness + 0.25, 1.0), gEdge * 0.5);
     }
 #endif // PHPOLYGON_LITE
 
@@ -2368,10 +2800,16 @@ void main() {
     // Glass (shader plan 5.3, Material::$glass): towards grazing angles the pane
     // turns opaque and mirror-like, so edges and curvature read; dirt (smudges and
     // dried rain runs) thickens and dulls it.
+    vec3 glassRefl = vec3(0.0);
 #ifndef PHPOLYGON_OMIT_GLASS
     if (u_glass.x > 0.0 && alpha < 0.98) {
         float gNdotV = clamp(dot(N, V), 0.0, 1.0);
         float gF = 0.04 + 0.96 * pow(1.0 - gNdotV, 5.0);
+        if (u_glass_reflect > 0.0) {
+            // The sky and the horizon in the pane, by Fresnel: a dark room behind a clean window shows the sky at
+            // grazing angles and a little of it head on. Added at full strength (see the alpha divide below).
+            glassRefl = sampleEnvironment(reflect(-V, N), clamp(roughness, 0.02, 0.6)) * gF * u_glass_reflect;
+        }
         alpha = mix(alpha, 1.0, gF * u_glass.x * 0.85);
         if (u_glass.y > 0.0) {
             vec3 gan = abs(N);
@@ -2524,8 +2962,9 @@ void main() {
     float liteHemi = N.y * 0.5 + 0.5;
     vec3 liteSky = u_ambient_color * 1.3 + vec3(0.015, 0.03, 0.06);
     vec3 liteGround = u_ambient_color * 0.7;
-    vec3 ambientAcc = albedo * (1.0 - 0.6 * metallic) * mix(liteGround, liteSky, liteHemi)
-                    * u_ambient_intensity * ambientShadow * liteAo;
+    // A sky ambient (SetSkyAmbient) replaces the flat hemisphere, as in the Full program.
+    vec3 liteAmbient = u_sky_amb_mode > 0.5 ? flatOrSkyAmbient(N) : mix(liteGround, liteSky, liteHemi) * u_ambient_intensity;
+    vec3 ambientAcc = albedo * (1.0 - 0.6 * metallic) * liteAmbient * ambientShadow * liteAo;
     vec3 sunAcc = vec3(0.0);
     vec3 localAcc = vec3(0.0);
     float liteN = exp2((1.0 - roughness) * 9.0 + 1.0);
@@ -2548,8 +2987,7 @@ void main() {
         vec3 Lp = u_point_lights[i].position - v_worldPos;
         float dist = max(length(Lp), 1e-4);
         float r = max(u_point_lights[i].radius, 0.001);
-        float atten = clamp(1.0 - dist * dist / (r * r), 0.0, 1.0);
-        atten *= atten;
+        float atten = lightFalloff(dist, r);
         localAcc += liteDiffuse * u_point_lights[i].color * u_point_lights[i].intensity * atten
                   * max(dot(N, Lp / dist), 0.0);
     }
@@ -2559,8 +2997,7 @@ void main() {
         float dist = max(length(Ls), 1e-4);
         Ls /= dist;
         float r = max(u_spot_lights[i].range, 0.001);
-        float atten = clamp(1.0 - dist * dist / (r * r), 0.0, 1.0);
-        atten *= atten;
+        float atten = lightFalloff(dist, r);
         float cosOuter = cos(u_spot_lights[i].angle);
         float cosInner = cos(u_spot_lights[i].angle * (1.0 - u_spot_lights[i].penumbra));
         atten *= smoothstep(cosOuter, cosInner, dot(-Ls, normalize(u_spot_lights[i].direction)));
@@ -2656,7 +3093,7 @@ void main() {
     // summed at the end (same result as the former single `color`); on the MRT path
     // they leave as separate attachments so the composite can apply SSAO / SDF-AO to
     // the ambient part and the SDF sun shadow to the sun part only.
-    vec3 ambientAcc = u_ambient_color * u_ambient_intensity * albedo * kD_ambient * ambientShadow * ao;
+    vec3 ambientAcc = flatOrSkyAmbient(N) * albedo * kD_ambient * ambientShadow * ao;
 #ifdef PHPOLYGON_RAY_QUERY
     // Ray-traced GI (shader plan 10.2): two cosine-distributed rays per pixel. A hit
     // brings the hit instance's albedo lit by the ambient and the sun (one more ray
@@ -2842,14 +3279,7 @@ void main() {
                 // lobe and a broad one in the hair colour.
 #ifndef PHPOLYGON_OMIT_FIGURE_LOOK
                 if (u_figure_look.y > 0.0) {
-                    vec3 hT = vec3(0.0, 1.0, 0.0) - N * N.y;
-                    hT = dot(hT, hT) > 1e-5 ? normalize(hT) : vec3(1.0, 0.0, 0.0);
-                    vec3 hH = normalize(dL + V);
-                    float th = dot(hT, hH);
-                    float sTH = sqrt(max(1.0 - th * th, 0.0));
-                    float th2 = dot(hT, normalize(hH + hT * 0.12));
-                    float sTH2 = sqrt(max(1.0 - th2 * th2, 0.0));
-                    vec3 hairSpec = vec3(pow(sTH, 90.0) * 0.35) + albedo * pow(sTH2, 18.0) * 0.6;
+                    vec3 hairSpec = hairLobes(N, V, dL, albedo);
                     lit += hairSpec * u_figure_look.y * radiance * dNdotL * dShadow;
                 }
 #endif // PHPOLYGON_OMIT_FIGURE_LOOK
@@ -2937,8 +3367,7 @@ void main() {
         float dist = length(Lp);
         Lp /= dist;
         float r = max(u_point_lights[i].radius, 0.001);
-        float atten = clamp(1.0 - dist*dist/(r*r), 0.0, 1.0);
-        atten *= atten;
+        float atten = lightFalloff(dist, r);
         atten *= pointShadowFor(u_point_lights[i].position, v_worldPos, N, Lp, dist);
         float NdotPL = max(dot(N, Lp), 0.0);
         if (NdotPL > 0.0) {
@@ -2949,6 +3378,11 @@ void main() {
             vec3 radiance = u_point_lights[i].color * u_point_lights[i].intensity * atten;
             float msPoint = u_micro_shadow > 0.5 ? mix(1.0, clamp(NdotPL + 2.0 * msAo * msAo - 1.0, 0.0, 1.0), 0.7) : 1.0;
             localAcc += (kD * albedo / 3.14159265 + spec) * radiance * NdotPL * msPoint;
+#ifndef PHPOLYGON_OMIT_FIGURE_LOOK
+            if (u_figure_look.y > 0.0) {
+                localAcc += hairLobes(N, V, Lp, albedo) * u_figure_look.y * radiance * NdotPL;
+            }
+#endif // PHPOLYGON_OMIT_FIGURE_LOOK
         }
     }
 
@@ -2959,8 +3393,7 @@ void main() {
         float dist = length(Ls);
         Ls /= dist;
         float r = max(u_spot_lights[i].range, 0.001);
-        float atten = clamp(1.0 - dist*dist/(r*r), 0.0, 1.0);
-        atten *= atten;
+        float atten = lightFalloff(dist, r);
 
         float cosOuter = cos(u_spot_lights[i].angle);
         float cosInner = cos(u_spot_lights[i].angle * (1.0 - u_spot_lights[i].penumbra));
@@ -2979,6 +3412,11 @@ void main() {
 
             vec3 radiance = u_spot_lights[i].color * u_spot_lights[i].intensity * atten;
             localAcc += (kD * albedo / 3.14159265 + spec) * radiance * NdotSL;
+#ifndef PHPOLYGON_OMIT_FIGURE_LOOK
+            if (u_figure_look.y > 0.0) {
+                localAcc += hairLobes(N, V, Ls, albedo) * u_figure_look.y * radiance * NdotSL;
+            }
+#endif // PHPOLYGON_OMIT_FIGURE_LOOK
         }
     }
 
@@ -3037,8 +3475,21 @@ void main() {
         vec3 R = reflect(-V, N);
         vec3 F_ibl = fresnelSchlick(NdotV, F0);
         vec3 envColor = sampleEnvironment(R, roughness);
+        float envShadow = shadow;
+#ifdef PHPOLYGON_HEMI_SPECULAR
+        // Opt-in (VioRenderer3D::setHemisphereSpecular), so metals do not render black: with no
+        // probe bound reflect the ambient light as a sky/ground hemisphere.
+        if (u_has_environment_map == 0) {
+            float hemiUp = mix(clamp(R.y * 0.5 + 0.5, 0.0, 1.0), 0.5, roughness * roughness);
+            vec3 hemiAmb = u_ambient_color * u_ambient_intensity * (1.0 / 3.14159265);
+            envColor = mix(hemiAmb * 0.6, hemiAmb * 1.2, hemiUp) * u_hemi_specular;
+        }
+        // Sky light, not the sun's: the key light's shadow must not black the reflection out
+        // (with a probe bound too).
+        envShadow = ambientShadow * ao;
+#endif // PHPOLYGON_HEMI_SPECULAR
         float iblWeight = mix(0.15, 1.0, metallic) * (1.0 - roughness * 0.6) * (1.0 - 0.75 * interiorMask(v_worldPos));
-        localAcc += envColor * F_ibl * iblWeight * shadow;
+        localAcc += envColor * F_ibl * iblWeight * envShadow;
     }
 
 #ifndef PHPOLYGON_OMIT_CLEARCOAT
@@ -3076,23 +3527,46 @@ void main() {
     }
 #ifndef PHPOLYGON_OMIT_EMISSIVE_LOOK
     if (u_emissive_look.x > 0.0 && dot(emission, vec3(1.0)) > 0.0) {
-        // Windows: a grid on the wall plane (2.2 m x 2.8 m), a share of them lit
+        // Windows: a grid on the wall plane (u_window_grid, 2.2 m x 2.8 m by default), a share of them lit
         // in a warm or cool tone; behind each a room - back wall bright, side
         // walls, floor and ceiling darker - seen through the glass at the view
         // angle (interior mapping); a dark frame round each pane.
         vec3 wt = normalize(cross(vec3(0.0, 1.0, 0.0), N) + vec3(1e-5, 0.0, 0.0));
-        vec2 cuv = vec2(dot(v_worldPos, wt) / 2.2, v_worldPos.y / 2.8);
+        vec2 wpos = u_emissive_look.z > 0.5 ? v_uv : vec2(dot(v_worldPos, wt), v_worldPos.y);
+        vec2 cuv = (wpos - u_window_grid.zw) / u_window_grid.xy;
         vec2 cell = floor(cuv);
         vec2 f = fract(cuv);
+        if (u_window_vary > 0.5 && u_emissive_look.z > 0.5) {
+#ifdef PHPOLYGON_INSTANCE_PARAMS
+            if (u_window_vary > 1.5) {
+                // Per-quad id (Material::$windowVaryId): the draw's own float seeds the cells, so a flat card with 0..1
+                // UVs or any scale keeps one stable value per cell and differs from the next card. 2 / 3 / 4 = x / y / z.
+                float wid = u_window_vary > 3.5 ? v_instance_params.z : (u_window_vary > 2.5 ? v_instance_params.y : v_instance_params.x);
+                cell += vec2(hash21(vec2(wid * 1.37 + 3.1, 11.3)), hash21(vec2(wid * 2.11 + 9.7, 5.9))) * 97.0;
+            } else
+#endif // PHPOLYGON_INSTANCE_PARAMS
+            {
+            // World position of this cell's centre (UV units are metres along wt and world Y), so identical
+            // quads placed side by side draw different cells. Quantised to 10 cm: constant over the cell.
+            vec2 centre = (cell + 0.5) * u_window_grid.xy + u_window_grid.zw;
+            vec3 cw = v_worldPos + wt * (centre.x - v_uv.x) + vec3(0.0, centre.y - v_uv.y, 0.0);
+            vec3 q = floor(cw * 10.0 + 0.5);
+            cell += vec2(hash21(q.xz + q.y * 17.0 + 3.1), hash21(q.zx + q.y * 5.0 + 9.7)) * 97.0;
+            }
+        }
         float h = hash21(cell + 31.7);
         float lit = step(h, u_emissive_look.x);
         vec3 tone = mix(vec3(1.0, 0.82, 0.6), vec3(0.75, 0.86, 1.0), step(0.7, hash21(cell + 5.1)));
         vec3 vt = vec3(dot(-V, wt), -V.y, dot(-V, -N));
-        float depth = 0.8;
-        vec2 back = f + vt.xy / max(vt.z, 0.05) * depth * vec2(1.0 / 2.2, 1.0 / 2.8) * 2.0;
-        float room = (back.x > 0.0 && back.x < 1.0 && back.y > 0.0 && back.y < 1.0) ? 1.0 : (back.y < 0.0 ? 0.35 : 0.55);
         float frame = smoothstep(0.0, 0.06, f.x) * smoothstep(1.0, 0.94, f.x) * smoothstep(0.0, 0.08, f.y) * smoothstep(1.0, 0.92, f.y);
-        emission *= mix(0.03, (0.6 + 0.6 * hash21(cell + 2.3)) * room, lit) * frame * tone;
+        if (u_window_room > 0.5) {
+            emission = windowRoom(f, vt, u_window_grid.xy, cell, lit, tone) * frame * dot(emission, vec3(1.0 / 3.0));
+        } else {
+            float depth = 0.8;
+            vec2 back = f + vt.xy / max(vt.z, 0.05) * depth / u_window_grid.xy * 2.0;
+            float room = (back.x > 0.0 && back.x < 1.0 && back.y > 0.0 && back.y < 1.0) ? 1.0 : (back.y < 0.0 ? 0.35 : 0.55);
+            emission *= mix(0.03, (0.6 + 0.6 * hash21(cell + 2.3)) * room, lit) * frame * tone;
+        }
     }
     if (u_emissive_look.y > 0.5) {
         // Neon tube: hot, whitish core facing the viewer, the colour at the rim.
@@ -3105,6 +3579,8 @@ void main() {
     // Wet-leaf drops catch the sky (see above).
     localAcc += leafDrops * u_ambient_color * u_ambient_intensity * 0.9;
     localAcc += glassDrops * u_ambient_color * u_ambient_intensity * 0.6;
+    // The reflection of a pane is not thinned by the pane's own transparency: the blend multiplies the colour by alpha, so divide it out.
+    localAcc += glassRefl / max(alpha, 0.04);
     localAcc += snowSparkle * (u_ambient_color * u_ambient_intensity + u_dir_light_color * 0.5) * 1.2;
 
     vec4 sceneFogV = sceneFog(v_worldPos);
@@ -3151,13 +3627,13 @@ void main() {
             vec2 suv = gl_FragCoord.xy / u_viewport_size;
             vec2 ruv = clamp(suv + rdir * (0.035 * u_refract.x), vec2(0.001), vec2(0.999));
             float fr = u_refract.y * 0.012;
-            vec3 acc = textureLod(u_scene_color, ruv, 0.0).rgb;
+            vec3 acc = sceneColorAt(ruv);
             if (fr > 0.0) {
                 vec2 asp = vec2(u_viewport_size.y / max(u_viewport_size.x, 1.0), 1.0);
                 for (int k = 0; k < 8; k++) {
                     float a = float(k) * 0.785398 + 0.39;
-                    acc += textureLod(u_scene_color, clamp(ruv + vec2(cos(a), sin(a)) * asp * fr, vec2(0.001), vec2(0.999)), 0.0).rgb;
-                    acc += textureLod(u_scene_color, clamp(ruv + vec2(cos(a), sin(a)) * asp * fr * 0.5, vec2(0.001), vec2(0.999)), 0.0).rgb;
+                    acc += sceneColorAt(clamp(ruv + vec2(cos(a), sin(a)) * asp * fr, vec2(0.001), vec2(0.999)));
+                    acc += sceneColorAt(clamp(ruv + vec2(cos(a), sin(a)) * asp * fr * 0.5, vec2(0.001), vec2(0.999)));
                 }
                 acc /= 17.0;
             }
@@ -3167,6 +3643,15 @@ void main() {
     }
 #endif // PHPOLYGON_OMIT_REFRACTION
 #endif
+
+#ifndef PHPOLYGON_OMIT_REFRACTION
+    // Frost without a scene copy (no unit left for it, e.g. D3D11 with 16 units): the
+    // pane cannot blur what lies behind it, so it clouds it - up to 55 % more cover
+    // at frost 1, the pane's own light covering the backdrop.
+    if (refrOn == 0.0 && u_refract.y > 0.0) {
+        alpha = alpha + (1.0 - alpha) * 0.55 * clamp(u_refract.y, 0.0, 1.0);
+    }
+#endif // PHPOLYGON_OMIT_REFRACTION
 
 #ifdef PHPOLYGON_MRT
     // mix(sum, fog, t) is affine: every part scales by (1 - t), the fog colour is

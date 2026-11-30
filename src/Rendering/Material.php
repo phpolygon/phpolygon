@@ -486,6 +486,78 @@ class Material
          * emit nothing for such a material.
          */
         public readonly bool $emissionByTextureAlpha = false,
+        /**
+         * Window grid of the lit-window look ($windowLights > 0): [width, height] of one
+         * window cell in metres (or UV units with $windowUv). The default 2.2 x 2.8 m is the
+         * original fixed grid. Set it to the facade's bay so a pane never straddles two
+         * cells (half lit room, half dark).
+         *
+         * @var array{0: float, 1: float}
+         */
+        public readonly array $windowCell = [2.2, 2.8],
+        /**
+         * Origin of the window grid [x, y] (same units as $windowCell): cell borders lie at
+         * offset + n * cell. World mode: along the wall plane (horizontal) and world Y.
+         *
+         * @var array{0: float, 1: float}
+         */
+        public readonly array $windowOffset = [0.0, 0.0],
+        /**
+         * The window grid follows the mesh UV instead of world position (u = horizontal,
+         * v = vertical; the kit's metric UVs make one UV unit one metre). The grid then
+         * sticks to each mesh, so one shared material fits every placed wall regardless
+         * of where it stands. Needs UVs whose u runs along the wall's right direction
+         * (MetricMesh / WallWithOpenings front faces do).
+         */
+        public readonly bool $windowUv = false,
+        /**
+         * With $windowUv every placed quad of one material starts at UV (0,0), so identical
+         * quads would all pick the same lit/dark cells. $windowVary mixes the world position
+         * of the cell (its centre, quantised to 10 cm) into the lit/dark and tone choice, so a
+         * facade of identical quads shows mixed windows; a cell keeps its value wherever the
+         * mesh is cut. Off = the previous look, unchanged.
+         */
+        public readonly bool $windowVary = false,
+        /**
+         * With $alphaCutoff: dither the cut-out threshold (hashed alpha test, +-0.25 around the cutoff, noise changing every
+         * frame) so the edges of hair cards, lashes and leaves take on soft coverage under temporal anti-aliasing instead of a
+         * hard stair-stepped line. Off = the plain cut-out, unchanged.
+         */
+        public readonly bool $alphaHash = false,
+        /**
+         * A furnished room behind every window cell of the lit-window look (interior mapping): the view ray enters a box
+         * the size of the cell and takes the colour of the back wall, side walls, floor or ceiling it hits, shaded from
+         * per-cell seeds (paint, picture, furniture, curtains, ceiling lamp); lit cells glow warm or cool, dark ones show a
+         * faint night blue. Parallax follows the view. Needs $windowLights and emission like the plain look; with
+         * $windowVary the rooms differ between identical quads. Off = the previous flat look.
+         */
+        public readonly bool $windowRoom = false,
+        /**
+         * The environment (sky, horizon, cubemap) reflected in a transparent pane with $glass set, by Fresnel and at full
+         * strength (not thinned by the pane's transparency): 0 = none, 1 = the physical amount, more for a showroom look.
+         */
+        public readonly float $glassReflection = 0.0,
+        /**
+         * Opt in to ageing: 0 = clean (the default), 1 = the full grime of the frame's {@see \PHPolygon\Rendering\Command\SetGrime}
+         * (creases darkened, dirt streaks down walls, worn edges). The effective amount is this times SetGrime's.
+         */
+        public readonly float $grime = 0.0,
+        /**
+         * Per-quad window variation by an instance id: the lit/dark and tone choice of every window cell is seeded by one
+         * float the DRAW carries instead of by the world position of the cell ({@see $windowVary}), which assumes that one
+         * UV unit is one metre. That breaks on a flat pane card whose UVs run 0..1 and whose size comes from its scale (or
+         * whose grid is coarse): the 10 cm quantisation of the world position then flips inside one cell and the pane
+         * turns to noise. With an id every cell of a card keeps a stable value, cards with different ids differ, and cells
+         * inside one card (a metric UV) still differ from each other.
+         *
+         * -1 = off (the default; $windowVary decides), 0 / 1 / 2 = read the id from component x / y / z of
+         * `v_instance_params`: pass it as {@see \PHPolygon\Rendering\Command\DrawMesh::$params} (a single draw),
+         * {@see \PHPolygon\Rendering\InstanceParams} (an instanced batch, one id per instance) or MeshRenderer::$shaderParams.
+         * Needs {@see \PHPolygon\Rendering\ProcModeShaderRegistry::enableInstanceParams()} before the first compile; without
+         * it the material falls back to $windowVary's world-position seed. Channels in use elsewhere: x (particle tint) and
+         * y (particle life) only matter for particle materials, so 2 is the free choice for a pane.
+         */
+        public readonly int $windowVaryId = -1,
     ) {}
 
     /**
@@ -643,6 +715,49 @@ class Material
         return $this->copy(emission: $emission);
     }
 
+    /**
+     * This material with a different window grid for the lit-window look (see
+     * {@see $windowCell}, {@see $windowOffset}, {@see $windowUv}).
+     */
+    public function withWindowGrid(float $cellWidth, float $cellHeight, float $offsetX = 0.0, float $offsetY = 0.0, bool $uv = false, ?bool $vary = null): self
+    {
+        return $this->copy(windowCell: [$cellWidth, $cellHeight], windowOffset: [$offsetX, $offsetY], windowUv: $uv, windowVary: $vary);
+    }
+
+    /** This material opted in to ageing, see {@see $grime}. */
+    public function withGrime(float $amount = 1.0): self
+    {
+        return $this->copy(grime: $amount);
+    }
+
+    /**
+     * This material with window variation seeded by a per-draw instance id, see {@see $windowVaryId}.
+     *
+     * @param int $component 0 / 1 / 2: x / y / z of `v_instance_params` carries the id; -1 turns it off
+     */
+    public function withWindowVaryId(int $component = 2): self
+    {
+        return $this->copy(windowVaryId: max(-1, min(2, $component)));
+    }
+
+    /** This material with interior mapping behind its window cells, see {@see $windowRoom}. */
+    public function withWindowRoom(bool $on = true): self
+    {
+        return $this->copy(windowRoom: $on);
+    }
+
+    /** This material with the environment reflected in the pane, see {@see $glassReflection}. */
+    public function withGlassReflection(float $amount = 1.0): self
+    {
+        return $this->copy(glassReflection: $amount);
+    }
+
+    /** This material with a hashed (dithered) cut-out threshold, see {@see $alphaHash}. */
+    public function withAlphaHash(bool $on = true): self
+    {
+        return $this->copy(alphaHash: $on);
+    }
+
     /** This material with its emission scaled by the albedo texture's alpha (see {@see $emissionByTextureAlpha}). */
     public function withEmissionByTextureAlpha(bool $on = true): self
     {
@@ -735,6 +850,8 @@ class Material
 
     /**
      * @param array<string, float|int|list<float>>|null $params
+     * @param array{0: float, 1: float}|null $windowCell
+     * @param array{0: float, 1: float}|null $windowOffset
      */
     private function copy(
         ?Color $emission = null,
@@ -756,6 +873,15 @@ class Material
         ?string $normalTexture = null,
         bool $clearNormalTexture = false,
         ?bool $emissionByTextureAlpha = null,
+        ?array $windowCell = null,
+        ?array $windowOffset = null,
+        ?bool $windowUv = null,
+        ?bool $windowVary = null,
+        ?bool $alphaHash = null,
+        ?bool $windowRoom = null,
+        ?float $glassReflection = null,
+        ?float $grime = null,
+        ?int $windowVaryId = null,
     ): self {
         return new self(
             albedo: $albedo ?? $this->albedo,
@@ -845,6 +971,15 @@ class Material
             shadowDapple: $this->shadowDapple,
             shaderProfile: $this->shaderProfile,
             emissionByTextureAlpha: $emissionByTextureAlpha ?? $this->emissionByTextureAlpha,
+            windowCell: $windowCell ?? $this->windowCell,
+            windowOffset: $windowOffset ?? $this->windowOffset,
+            windowUv: $windowUv ?? $this->windowUv,
+            windowVary: $windowVary ?? $this->windowVary,
+            alphaHash: $alphaHash ?? $this->alphaHash,
+            windowRoom: $windowRoom ?? $this->windowRoom,
+            glassReflection: $glassReflection ?? $this->glassReflection,
+            grime: $grime ?? $this->grime,
+            windowVaryId: $windowVaryId ?? $this->windowVaryId,
         );
     }
 

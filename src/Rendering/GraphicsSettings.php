@@ -13,6 +13,7 @@ use PHPolygon\Rendering\Quality\QualityMode;
 use PHPolygon\Rendering\Quality\ScreenSpaceAO;
 use PHPolygon\Rendering\Quality\ScreenSpaceReflections;
 use PHPolygon\Rendering\Quality\ShaderQuality;
+use PHPolygon\Rendering\Quality\ShadowCascades;
 use PHPolygon\Rendering\Quality\ShadowQuality;
 use PHPolygon\Rendering\Quality\ShadingRate;
 use PHPolygon\Rendering\Quality\GrassQuality;
@@ -218,6 +219,12 @@ final class GraphicsSettings
         public readonly int $pointLightBudget = 0,
         public readonly int $spotLightBudget = 0,
         public readonly int $rectLightBudget = 0,
+        /**
+         * Layout of the sun's shadow cascades (count, half extents, resolution per
+         * cascade, whether $shadowDistance caps them). The defaults are the renderer's
+         * historic three cascades; see {@see ShadowCascades}. Saved only when changed.
+         */
+        public readonly ShadowCascades $shadowCascades = new ShadowCascades(),
     ) {
     }
 
@@ -305,6 +312,7 @@ final class GraphicsSettings
         ?int $pointLightBudget = null,
         ?int $spotLightBudget = null,
         ?int $rectLightBudget = null,
+        ?ShadowCascades $shadowCascades = null,
     ): self {
         $nextUpscaler = $upscaler ?? $this->upscaler;
         // Leaving a temporal upscaler re-clamps a sub-half render scale.
@@ -367,6 +375,7 @@ final class GraphicsSettings
             pointLightBudget: $pointLightBudget !== null ? self::clampLightBudget($pointLightBudget) : $this->pointLightBudget,
             spotLightBudget: $spotLightBudget !== null ? self::clampLightBudget($spotLightBudget) : $this->spotLightBudget,
             rectLightBudget: $rectLightBudget !== null ? self::clampLightBudget($rectLightBudget) : $this->rectLightBudget,
+            shadowCascades: $shadowCascades ?? $this->shadowCascades,
         );
     }
 
@@ -442,6 +451,9 @@ final class GraphicsSettings
                 $json[$field] = $this->{$field};
             }
         }
+        if (!$this->shadowCascades->isDefault()) {
+            $json['shadowCascades'] = $this->shadowCascades->toJson();
+        }
         return $json;
     }
 
@@ -508,6 +520,7 @@ final class GraphicsSettings
             pointLightBudget: ($v = self::asInt($data['pointLightBudget'] ?? null)) !== null ? self::clampLightBudget($v) : $defaults->pointLightBudget,
             spotLightBudget: ($v = self::asInt($data['spotLightBudget'] ?? null)) !== null ? self::clampLightBudget($v) : $defaults->spotLightBudget,
             rectLightBudget: ($v = self::asInt($data['rectLightBudget'] ?? null)) !== null ? self::clampLightBudget($v) : $defaults->rectLightBudget,
+            shadowCascades: ShadowCascades::fromJson($data['shadowCascades'] ?? null),
         );
     }
 

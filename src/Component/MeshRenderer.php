@@ -35,11 +35,25 @@ class MeshRenderer extends AbstractComponent
         }
     }
 
+    /**
+     * Changing the material id (or $castShadows) tells the change queue (a static chunk caches its members'
+     * draw records, see {@see \PHPolygon\Rendering\StaticChunks}); it does not touch the visibility index entry.
+     */
     #[Property(editorHint: 'asset:material')]
-    public string $materialId;
+    public string $materialId {
+        set {
+            $this->materialId = $value;
+            $this->changeQueue?->markRecord($this->boundEntityId);
+        }
+    }
 
     #[Property]
-    public bool $castShadows;
+    public bool $castShadows {
+        set {
+            $this->castShadows = $value;
+            $this->changeQueue?->markRecord($this->boundEntityId);
+        }
+    }
 
     /**
      * When false, Renderer3DSystem skips this mesh — used for blink/hide effects.
@@ -76,10 +90,29 @@ class MeshRenderer extends AbstractComponent
      * When true, Renderer3DSystem merges this draw with every other visible
      * batchable draw of the same mesh and material into one instanced draw after
      * culling. For meshes that repeat with the same material and do not move;
-     * an entity that moved this frame and transparent materials stay single.
+     * an entity that moved this frame stays single, and so does a transparent one
+     * (see Renderer3DSystem::$batchTransparentRuns for those).
      */
     #[Property]
     public bool $batchable = false;
+
+    /**
+     * When true, the main camera never draws this mesh, while the shadow pass still
+     * casts it (when {@see $castShadows}) and the planar mirror and water reflection
+     * still see it: a first-person player's own body, which must shadow the ground
+     * and show in a mirror without filling the view. Never batched, never in the
+     * main camera's G-buffer. The ray-traced scene and the minimap read the full
+     * command list and include it too.
+     */
+    #[Property]
+    public bool $hiddenFromMainCamera = false;
+
+    /**
+     * {@see \PHPolygon\Rendering\RenderLayers} bits of this mesh; a planar mirror draws
+     * the layers of its mask. Use BODY for a figure's body, MIRROR_SURFACE for a mirror panel.
+     */
+    #[Property]
+    public int $renderLayers = \PHPolygon\Rendering\RenderLayers::WORLD;
 
     /**
      * Three floats for `v_instance_params` of this entity's draw, whether it draws

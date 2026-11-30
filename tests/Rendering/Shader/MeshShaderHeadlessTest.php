@@ -542,7 +542,7 @@ class MeshShaderHeadlessTest extends TestCase
      * reaches its standard PBR path. Identity MVP keeps the fullscreen
      * quad covering the framebuffer; no real shadow map, no skybox, no fog.
      */
-    private static function setNeutralMeshUniforms(HeadlessShaderHarness $h, int $width, int $height): void
+    public static function setNeutralMeshUniforms(HeadlessShaderHarness $h, int $width, int $height): void
     {
         // Mirrors the production fix in VioRenderer3D::uploadShadowUniforms.
         $h->bindDummyShadowSamplers();

@@ -23,6 +23,57 @@ class RenderCommandList
         $this->commands = $this->standingShader === null ? [] : [$this->standingShader];
     }
 
+    /** @var list<array{0: int, 1: int, 2: callable(RenderCommandList, \PHPolygon\ECS\World): void}> order, sequence, hook */
+    private array $lateHooks = [];
+    private int $lateHookSequence = 0;
+
+    /**
+     * Register a late hook: a callable run by {@see \PHPolygon\System\Renderer3DSystem::render()} after the engine
+     * has appended everything it emits for the frame (lights, wind, snow, wetness, sandstorm, wave animation,
+     * fieldtracing, draws) and before the transparent sort and the hand-over to the renderer. What it adds
+     * therefore comes LAST in the list.
+     *
+     * Use it for the commands a game must have the final say over (sky, fog, image look / exposure, ground
+     * wetness, ambient light) without fighting the engine systems over registration order. The renderer reads
+     * the list in order: for `SetSky`, `SetFog`, `SetSkybox`, `SetImageLook`, `SetAmbientLight`,
+     * `SetGroundWetness`, `SetSnowCover`, `SetSandstorm`, `SetWind`, `SetWaveAnimation`, `SetSeasonGrade`,
+     * `SetFieldtracing` and `SetShaderParameter` the LAST command of a frame wins, so a hook that adds one
+     * replaces the engine's. Lights accumulate (`SetDirectionalLight`, `AddPointLight`, `AddSpotLight`,
+     * `AddRectLight`): a hook cannot replace those by adding, it has to rewrite the list
+     * ({@see replaceCommands()}). The hook sees the finished list ({@see lastOfType()} reads the engine's own
+     * `SetSky` etc.) and the world.
+     *
+     * Limit: the visibility pass has read camera, fog and sun before the hook runs, so a late `SetFog` changes the
+     * picture but not that frame's culling.
+     *
+     * Hooks run in ascending $order, equal orders in registration order, every frame, until removed with
+     * {@see removeLateHook()}. A hook that throws propagates (the frame fails, as for any system).
+     *
+     * @param callable(RenderCommandList, \PHPolygon\ECS\World): void $hook
+     * @return int id for {@see removeLateHook()}
+     */
+    public function addLateHook(callable $hook, int $order = 0): int
+    {
+        $id = $this->lateHookSequence++;
+        $this->lateHooks[] = [$order, $id, $hook];
+        usort($this->lateHooks, static fn(array $a, array $b): int => $a[0] <=> $b[0] ?: $a[1] <=> $b[1]);
+
+        return $id;
+    }
+
+    public function removeLateHook(int $id): void
+    {
+        $this->lateHooks = array_values(array_filter($this->lateHooks, static fn(array $h): bool => $h[1] !== $id));
+    }
+
+    /** Run the late hooks in order. Called by Renderer3DSystem; a custom render system that submits the list calls it too. */
+    public function runLateHooks(\PHPolygon\ECS\World $world): void
+    {
+        foreach ($this->lateHooks as [, , $hook]) {
+            $hook($this, $world);
+        }
+    }
+
     /**
      * A shader override that holds until it is replaced or reset, not for one frame. The renderer drops
      * its override at the start of each frame and the frame loop clears the list after submitting it, so

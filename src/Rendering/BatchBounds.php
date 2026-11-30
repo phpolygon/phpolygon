@@ -33,6 +33,15 @@ final class BatchBounds
      */
     private static array $meshRadii = [];
 
+    /**
+     * The same radius for meshes registered packed: [registry version, radius].
+     * Version-keyed so it holds no mesh bytes alive, and measured on the packed
+     * positions so asking never unpacks the mesh.
+     *
+     * @var array<string, array{0: int, 1: float}>
+     */
+    private static array $packedRadii = [];
+
     private static ?self $unbounded = null;
 
     public function __construct(
@@ -84,6 +93,16 @@ final class BatchBounds
      */
     public static function meshRadius(string $meshId): ?float
     {
+        $packed = MeshRegistry::packed($meshId);
+        if ($packed !== null) {
+            $version = MeshRegistry::version($meshId);
+            $hit = self::$packedRadii[$meshId] ?? null;
+            if ($hit === null || $hit[0] !== $version) {
+                $hit = self::$packedRadii[$meshId] = [$version, $packed->originRadius()];
+            }
+
+            return $hit[1];
+        }
         $mesh = MeshRegistry::get($meshId);
         if ($mesh === null) {
             return null;
@@ -111,6 +130,13 @@ final class BatchBounds
     public static function clearCache(): void
     {
         self::$meshRadii = [];
+        self::$packedRadii = [];
+    }
+
+    /** Forget the cached radius of one mesh id (it was unregistered). */
+    public static function forgetMesh(string $meshId): void
+    {
+        unset(self::$meshRadii[$meshId], self::$packedRadii[$meshId]);
     }
 
     /**
@@ -143,6 +169,84 @@ final class BatchBounds
         }
 
         return self::sphereOfBox($minX, $minY, $minZ, $maxX, $maxY, $maxZ);
+    }
+
+    /**
+     * Measure `$count` packed column-major f32 matrices without unpacking them
+     * all at once (chunks of 2048): the box around their translations and the
+     * largest axis stretch among them. Independent of any mesh, so a worker can
+     * compute it next to the matrices and {@see sphereOfExtents()} applies a
+     * mesh radius later, on whichever thread knows the mesh.
+     *
+     * @return array{0: float, 1: float, 2: float, 3: float, 4: float, 5: float, 6: float}|null
+     *         min xyz, max xyz, largest stretch; null when empty or not finite
+     */
+    public static function extentsOfPacked(string $packed, int $count): ?array
+    {
+        $count = min($count, intdiv(strlen($packed), 64));
+        if ($count <= 0) {
+            return null;
+        }
+        $minX = $minY = $minZ = INF;
+        $maxX = $maxY = $maxZ = -INF;
+        $stretch = 0.0;
+        for ($start = 0; $start < $count; $start += 2048) {
+            $n = min(2048, $count - $start);
+            $f = self::unpackFloats(substr($packed, $start * 64, $n * 64));
+            if ($f === []) {
+                return null;
+            }
+            for ($i = 0, $o = 0; $i < $n; $i++, $o += 16) {
+                $s = self::maxStretch($f, $o);
+                if ($s > $stretch) { $stretch = $s; }
+                $x = $f[$o + 12];
+                $y = $f[$o + 13];
+                $z = $f[$o + 14];
+                if ($x < $minX) { $minX = $x; }
+                if ($x > $maxX) { $maxX = $x; }
+                if ($y < $minY) { $minY = $y; }
+                if ($y > $maxY) { $maxY = $y; }
+                if ($z < $minZ) { $minZ = $z; }
+                if ($z > $maxZ) { $maxZ = $z; }
+            }
+        }
+        if (!is_finite($minX + $minY + $minZ + $maxX + $maxY + $maxZ + $stretch)) {
+            return null;
+        }
+
+        return [$minX, $minY, $minZ, $maxX, $maxY, $maxZ, $stretch];
+    }
+
+    /** @return list<float> */
+    private static function unpackFloats(string $bytes): array
+    {
+        $u = unpack('g*', $bytes);
+
+        /** @var list<float> */
+        return $u === false ? [] : array_values($u);
+    }
+
+    /**
+     * The sphere that holds every instance of a batch measured by
+     * {@see extentsOfPacked()}: around the translation box, grown by the mesh
+     * radius times the largest stretch. A little looser than
+     * {@see sphereOfFlat()} (which fits the box of the instance spheres), never
+     * tighter, and it needs no second pass over the matrices.
+     *
+     * @param array{0: float, 1: float, 2: float, 3: float, 4: float, 5: float, 6: float} $extents
+     */
+    public static function sphereOfExtents(array $extents, float $meshRadius): self
+    {
+        $dx = $extents[3] - $extents[0];
+        $dy = $extents[4] - $extents[1];
+        $dz = $extents[5] - $extents[2];
+
+        return new self(
+            0.5 * ($extents[0] + $extents[3]),
+            0.5 * ($extents[1] + $extents[4]),
+            0.5 * ($extents[2] + $extents[5]),
+            0.5 * sqrt($dx * $dx + $dy * $dy + $dz * $dz) + $meshRadius * $extents[6],
+        );
     }
 
     /**
