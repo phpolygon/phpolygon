@@ -167,6 +167,7 @@ jobs:
             "src/System/WeaponSystem:System"
             "src/System/ProjectileSystem:System"
             "src/System/ShooterControllerSystem:System"
+            "src/System/PerceptionSystem:System"
             "src/Animation:System"
             "src/Component/Signal:System"
             "src/Motion:System"

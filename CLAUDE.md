@@ -1995,6 +1995,9 @@ All opt-in, fixed 60 Hz ticks. Tests: `tests/System/ShooterCombatTest.php`.
 - `WeaponReliability`: below `reliableFrom` a shot may jam, more often when worn and hot;
   at or above it never. Seeded rolls; the game writes `condition`.
 - `MeleeAttack` + `MeleeSystem`: wind-up that can be dodged, then damage.
+- `Perception` + `PerceptionSystem`: alerted by sight, proximity, damage, opposing shots
+  (`Weapon::$noiseRadius`) and allies' calls, which are not passed on. Behaviour stays with the
+  game. Tests: `tests/System/PerceptionSystemTest.php`.
 
 ### Pose clips — forward-kinematics figure animation (`PHPolygon\Animation` + `PosePlayer`)
 
