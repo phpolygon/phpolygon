@@ -1979,6 +1979,23 @@ $agent->setDestination($goal, faceTarget: $door);                             //
 - All of it is opt-in; an agent that uses none of it moves exactly as before (`NavigationSystemTest`).
   Tests: `tests/Navigation/NavMeshAgentPathTest.php`.
 
+For flat maps built from boxes, `Navigation\NavGrid` is the small alternative to a navigation
+mesh: `new NavGrid($minX, $minZ, $maxX, $maxZ, $cellSize)`, `blockColliders($world,
+$agentRadius)`, `findPath($from, $to)` → waypoints for `followPath()`. A* with line-of-walk
+smoothing, deterministic, no slopes or overlapping floors. Tests: `tests/Navigation/NavGridTest.php`.
+
+### Shooter combat — intent, line of sight, malfunctions, melee
+
+All opt-in, fixed 60 Hz ticks. Tests: `tests/System/ShooterCombatTest.php`.
+
+- `ShooterIntent` on a first-person `ShooterController`: the controller system reads that data
+  instead of input devices (local input system, bot, or a host applying client commands).
+- `Weapon::$requiresLineOfSight`: hitscan shots and projectiles stop at solid colliders
+  (needs `Physics3DSystem`). `Weapon::$shotsFired` / `$lastShotEnd` for rules and tracers.
+- `WeaponReliability`: below `reliableFrom` a shot may jam, more often when worn and hot;
+  at or above it never. Seeded rolls; the game writes `condition`.
+- `MeleeAttack` + `MeleeSystem`: wind-up that can be dodged, then damage.
+
 ### Pose clips — forward-kinematics figure animation (`PHPolygon\Animation` + `PosePlayer`)
 
 A clip player for procedural figures built from parts (no skinning): the engine plays and blends, the

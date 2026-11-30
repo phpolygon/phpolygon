@@ -7,10 +7,12 @@ namespace PHPolygon\System;
 use PHPolygon\Component\Camera3DComponent;
 use PHPolygon\Component\ShooterController;
 use PHPolygon\Component\ShooterGameState;
+use PHPolygon\Component\ShooterIntent;
 use PHPolygon\Component\ShooterMovement;
 use PHPolygon\Component\ShooterStatus;
 use PHPolygon\Component\Transform3D;
 use PHPolygon\Component\Weapon;
+use PHPolygon\Component\WeaponReliability;
 use PHPolygon\ECS\AbstractSystem;
 use PHPolygon\ECS\World;
 use PHPolygon\Math\Quaternion;
@@ -24,6 +26,9 @@ use PHPolygon\Runtime\Window;
  * {@see Weapon}'s {@see Weapon::$firing} intent and {@see Weapon::$aim} each
  * tick. Movement is in per-tick units. Freezes while the
  * {@see ShooterGameState} is not {@see ShooterStatus::Playing}.
+ *
+ * A first-person entity with a {@see ShooterIntent} is driven by that data
+ * instead of the input devices.
  */
 class ShooterControllerSystem extends AbstractSystem
 {
@@ -40,7 +45,7 @@ class ShooterControllerSystem extends AbstractSystem
     private float $lastMouseY = 0.0;
 
     public function __construct(
-        private readonly InputInterface $input,
+        private readonly ?InputInterface $input = null,
         private readonly ?Window $window = null,
     ) {}
 
@@ -61,13 +66,28 @@ class ShooterControllerSystem extends AbstractSystem
                 continue;
             }
 
-            $aim = $sc->mode === ShooterMovement::FirstPerson
-                ? $this->stepFirstPerson($sc, $tf, $entity->tryGet(Camera3DComponent::class))
-                : $this->stepPlanar($sc, $tf);
+            $intent = $sc->mode === ShooterMovement::FirstPerson ? $entity->tryGet(ShooterIntent::class) : null;
+            if ($intent === null && $this->input === null) {
+                continue;
+            }
+
+            if ($intent !== null) {
+                $sc->yaw = $intent->yaw;
+                $sc->pitch = $intent->pitch;
+                $aim = $this->walk($sc, $tf, $entity->tryGet(Camera3DComponent::class), $intent->moveRight, $intent->moveForward);
+                $reliability = $entity->tryGet(WeaponReliability::class);
+                if ($reliability !== null && $intent->clearMalfunction) {
+                    $reliability->clearRequested = true;
+                }
+            } else {
+                $aim = $sc->mode === ShooterMovement::FirstPerson
+                    ? $this->stepFirstPerson($sc, $tf, $entity->tryGet(Camera3DComponent::class))
+                    : $this->stepPlanar($sc, $tf);
+            }
 
             if ($weapon !== null) {
                 $weapon->aim = $aim;
-                $weapon->firing = $this->firePressed();
+                $weapon->firing = $intent !== null ? $intent->fire : $this->firePressed();
             }
         }
     }
@@ -95,8 +115,8 @@ class ShooterControllerSystem extends AbstractSystem
             $this->firstMouse = true;
         }
 
-        $mx = $this->input->getMouseX();
-        $my = $this->input->getMouseY();
+        $mx = $this->input?->getMouseX() ?? 0.0;
+        $my = $this->input?->getMouseY() ?? 0.0;
         if ($this->firstMouse) {
             $this->lastMouseX = $mx;
             $this->lastMouseY = $my;
@@ -109,6 +129,16 @@ class ShooterControllerSystem extends AbstractSystem
 
         $sc->yaw -= $dx * $sc->sensitivity;
         $sc->pitch -= $dy * $sc->sensitivity;
+
+        $mz = ($this->anyDown(self::KEY_FORWARD) ? 1.0 : 0.0) + ($this->anyDown(self::KEY_BACK) ? -1.0 : 0.0);
+        $mx2 = ($this->anyDown(self::KEY_RIGHT) ? 1.0 : 0.0) + ($this->anyDown(self::KEY_LEFT) ? -1.0 : 0.0);
+
+        return $this->walk($sc, $tf, $cam, $mx2, $mz);
+    }
+
+    /** Apply the controller's view angles and walk on the ground plane; returns the aim. */
+    private function walk(ShooterController $sc, Transform3D $tf, ?Camera3DComponent $cam, float $right, float $ahead): Vec3
+    {
         $limit = M_PI / 2 * 0.95;
         $sc->pitch = max(-$limit, min($limit, $sc->pitch));
 
@@ -116,21 +146,20 @@ class ShooterControllerSystem extends AbstractSystem
         $tf->rotation = $rot;
 
         $forward = $rot->rotateVec3(new Vec3(0.0, 0.0, -1.0));
-        $right = $rot->rotateVec3(new Vec3(1.0, 0.0, 0.0));
+        $side = $rot->rotateVec3(new Vec3(1.0, 0.0, 0.0));
 
         // Flatten to the ground plane for movement.
         $fwd = $this->flatNorm($forward->x, $forward->z);
-        $rgt = $this->flatNorm($right->x, $right->z);
+        $rgt = $this->flatNorm($side->x, $side->z);
 
-        $mz = ($this->anyDown(self::KEY_FORWARD) ? 1.0 : 0.0) + ($this->anyDown(self::KEY_BACK) ? -1.0 : 0.0);
-        $mx2 = ($this->anyDown(self::KEY_RIGHT) ? 1.0 : 0.0) + ($this->anyDown(self::KEY_LEFT) ? -1.0 : 0.0);
-
-        $vx = $fwd[0] * $mz + $rgt[0] * $mx2;
-        $vz = $fwd[1] * $mz + $rgt[1] * $mx2;
+        $vx = $fwd[0] * $ahead + $rgt[0] * $right;
+        $vz = $fwd[1] * $ahead + $rgt[1] * $right;
         $len = sqrt($vx * $vx + $vz * $vz);
         if ($len > 1e-6) {
-            $vx = $vx / $len * $sc->moveSpeed;
-            $vz = $vz / $len * $sc->moveSpeed;
+            // Never faster than moveSpeed; a half-pushed stick still walks slower.
+            $scale = $sc->moveSpeed / max(1.0, $len);
+            $vx *= $scale;
+            $vz *= $scale;
             $p = $tf->position;
             $tf->position = new Vec3($p->x + $vx, $p->y, $p->z + $vz);
         }
@@ -144,7 +173,7 @@ class ShooterControllerSystem extends AbstractSystem
 
     private function firePressed(): bool
     {
-        if ($this->input->isMouseButtonDown(self::MOUSE_LEFT)) {
+        if ($this->input?->isMouseButtonDown(self::MOUSE_LEFT) === true) {
             return true;
         }
         return $this->anyDown(self::KEY_FIRE);
@@ -169,7 +198,7 @@ class ShooterControllerSystem extends AbstractSystem
     private function anyDown(array $keys): bool
     {
         foreach ($keys as $k) {
-            if ($this->input->isKeyDown($k)) {
+            if ($this->input?->isKeyDown($k) === true) {
                 return true;
             }
         }
