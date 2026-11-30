@@ -15,6 +15,9 @@ uniform mat3 u_normal_matrix;
 uniform int  u_use_instancing;
 
 uniform float u_time;
+#ifdef PHPOLYGON_INSTANCE_PARAMS
+uniform vec2 u_instance_motion;   // x: seconds since the instances' sim tick, y: velocity range (m/s), see InstanceParams::packVelocity
+#endif // PHPOLYGON_INSTANCE_PARAMS
 uniform int   u_vertex_anim;
 uniform float u_wave_amplitude;
 uniform float u_wave_frequency;
@@ -86,6 +89,7 @@ out vec3 v_objectScale;
 // an instance from the unused m[0..2].w of its matrix (m[0].w is the tuft hash of grass).
 uniform vec3 u_draw_params;
 flat out vec3 v_instance_params;
+flat out float v_instance_extra;
 #endif // PHPOLYGON_INSTANCE_PARAMS
 
 #ifdef PHPOLYGON_BINDLESS_MATERIALS
@@ -425,6 +429,19 @@ void main() {
         model[2].w = 0.0;
     }
     v_instance_params = instanceParams;
+    // The 4th per-instance float rides in m[15] as -p4 (InstanceParams::withExtra); the matrix needs w = 1.
+    float instanceExtra = 0.0;
+    if (u_use_instancing == 1 && model[3].w < 0.5) {
+        instanceExtra = -model[3].w;
+        model[3].w = 1.0;
+    }
+    // Velocity in the 4th float (InstanceParams::packVelocity): move the instance on by the time since its sim tick.
+    if (instanceExtra >= 1.0 && u_instance_motion.x > 0.0) {
+        float pv = floor(instanceExtra + 0.25) - 1.0;
+        vec2 vel = (vec2(floor(pv / 4096.0), mod(pv, 4096.0)) / 4095.0 * 2.0 - 1.0) * u_instance_motion.y;
+        model[3].xz += vel * u_instance_motion.x;
+    }
+    v_instance_extra = instanceExtra;
     g_vat_ip = instanceParams;
 #endif // PHPOLYGON_INSTANCE_PARAMS
 #ifdef PHPOLYGON_BINDLESS_MATERIALS

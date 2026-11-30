@@ -13,6 +13,7 @@ use PHPolygon\Rendering\Quality\QualityMode;
 use PHPolygon\Rendering\Quality\ScreenSpaceAO;
 use PHPolygon\Rendering\Quality\ScreenSpaceReflections;
 use PHPolygon\Rendering\Quality\ShaderQuality;
+use PHPolygon\Rendering\Quality\ShadowCascades;
 use PHPolygon\Rendering\Quality\ShadowQuality;
 use PHPolygon\Rendering\Quality\ShadingRate;
 use PHPolygon\Rendering\Quality\GrassQuality;
@@ -198,6 +199,12 @@ final class GraphicsSettings
          * wins where its tier runs. Needs the G-buffer (builds it when nothing else does).
          */
         public readonly bool $bakedLight = false,
+        /**
+         * Layout of the sun's shadow cascades (count, half extents, resolution per
+         * cascade, whether $shadowDistance caps them). The defaults are the renderer's
+         * historic three cascades; see {@see ShadowCascades}. Saved only when changed.
+         */
+        public readonly ShadowCascades $shadowCascades = new ShadowCascades(),
     ) {
     }
 
@@ -265,6 +272,7 @@ final class GraphicsSettings
         ?bool $microShadows = null,
         ?bool $screenSpaceSss = null,
         ?bool $bakedLight = null,
+        ?ShadowCascades $shadowCascades = null,
     ): self {
         $nextUpscaler = $upscaler ?? $this->upscaler;
         // Leaving a temporal upscaler re-clamps a sub-half render scale.
@@ -323,6 +331,7 @@ final class GraphicsSettings
             microShadows: $microShadows ?? $this->microShadows,
             screenSpaceSss: $screenSpaceSss ?? $this->screenSpaceSss,
             bakedLight: $bakedLight ?? $this->bakedLight,
+            shadowCascades: $shadowCascades ?? $this->shadowCascades,
         );
     }
 
@@ -390,6 +399,9 @@ final class GraphicsSettings
         if ($this->gpu !== '') {
             $json['gpu'] = $this->gpu;
         }
+        if (!$this->shadowCascades->isDefault()) {
+            $json['shadowCascades'] = $this->shadowCascades->toJson();
+        }
         return $json;
     }
 
@@ -452,6 +464,7 @@ final class GraphicsSettings
             microShadows: self::asBool($data['microShadows'] ?? null) ?? $defaults->microShadows,
             screenSpaceSss: self::asBool($data['screenSpaceSss'] ?? null) ?? $defaults->screenSpaceSss,
             bakedLight: self::asBool($data['bakedLight'] ?? null) ?? $defaults->bakedLight,
+            shadowCascades: ShadowCascades::fromJson($data['shadowCascades'] ?? null),
         );
     }
 

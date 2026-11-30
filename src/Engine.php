@@ -180,6 +180,10 @@ class Engine
     private $onRender = null;
 
     /** @var callable|null */
+    private $onPausedFrame = null;
+    private int $pausedFrameLastNs = 0;
+
+    /** @var callable|null */
     private $onInit = null;
 
     /** Splash screen loading progress (0.0-1.0) and status label. */
@@ -725,6 +729,85 @@ class Engine
     }
 
     /**
+     * Register the game's materials BEFORE the engine warms the 3D shaders. Runs once, after the window and the 3D
+     * renderer exist and before the first `warmShaders()` (behind the splash, or at the start of `run()` without one),
+     * and therefore before {@see onInit()}. Materials registered here are in the automatic omission set from the first
+     * compile, so each mesh program is built once; registered later (in onInit) the engine compiles the mesh programs
+     * with every path first and throws them away on the rebuild (the "double warm": about 3 s on D3D12/DXC, about 35 s of
+     * 562 s cold on D3D11/FXC, measured 2026-11-14, see "Material programs, stepped").
+     *
+     * Only register: MaterialRegistry::register(), ShaderProfiles, ProcModeShaderRegistry snippets. No frames are
+     * open and the splash shows "Compiling shaders" afterwards. Games without it behave as before.
+     *
+     * @param callable(Engine): void $callback
+     */
+    public function onRegisterMaterials(callable $callback): self
+    {
+        $this->onRegisterMaterials = $callback;
+        return $this;
+    }
+
+    /** @var (callable(Engine): void)|null */
+    private $onRegisterMaterials = null;
+    private bool $materialHookRan = false;
+
+    private function runMaterialHook(): void
+    {
+        $hook = $this->onRegisterMaterials;
+        if ($this->materialHookRan || $hook === null) {
+            return;
+        }
+        $this->materialHookRan = true;
+        self::log('Running onRegisterMaterials callback...');
+        $hook($this);
+        self::log('onRegisterMaterials callback done');
+    }
+
+    /**
+     * Register a callback that runs once per RENDERED frame while the simulation is paused ({@see pause()}), and only
+     * then. {@see onUpdate()} is not called while paused, so a game's pause key (to resume, to open a menu) cannot be
+     * read there; this hook is the place. It runs at the start of the frame, before the frame opens and before the input
+     * edges are cleared, so `isKeyPressed()` and friends still see this frame's presses; it also runs while the window
+     * is minimised. Call {@see resume()} from it to leave the pause.
+     *
+     * Once per rendered frame on purpose, not per update tick: with the fixed timestep a frame can carry zero or several
+     * ticks, which would lose or double a key edge. A pending {@see step()} still advances the simulation as before.
+     *
+     * @param callable(Engine, float): void $callback receives the engine and the real seconds since the previous call
+     *                                                 (0.0 for the first frame of a pause)
+     */
+    public function onPausedFrame(callable $callback): self
+    {
+        $this->onPausedFrame = $callback;
+        return $this;
+    }
+
+    private function dispatchPausedFrame(): void
+    {
+        $now = (int) hrtime(true);
+        if (!$this->paused || $this->onPausedFrame === null) {
+            $this->pausedFrameLastNs = 0;
+            return;
+        }
+        $dt = $this->pausedFrameLastNs > 0 ? ($now - $this->pausedFrameLastNs) / 1e9 : 0.0;
+        $this->pausedFrameLastNs = $now;
+        ($this->onPausedFrame)($this, $dt);
+    }
+
+    /**
+     * Register a late render-command hook: runs inside Renderer3DSystem::render() after the engine has appended its
+     * own commands, so what it adds wins for sky, fog, image look, ambient, wetness and the other last-wins commands.
+     * Ordered by $order, then by registration. See {@see RenderCommandList::addLateHook()} for the contract and limits.
+     * Returns the id for {@see RenderCommandList::removeLateHook()}, or -1 on an engine without 3D (nothing to hook).
+     *
+     * @param callable(RenderCommandList, \PHPolygon\ECS\World): void $hook
+     */
+    public function onLateRenderCommands(callable $hook, int $order = 0): int
+    {
+        return $this->commandList3D?->addLateHook($hook, $order) ?? -1;
+    }
+
+    /**
      * Run a listener when the game crashes - an uncaught throwable or a fatal
      * error - to save what can be saved or leave a report behind.
      *
@@ -1068,19 +1151,23 @@ class Engine
             self::log('Showing splash screen...');
             $this->showSplashScreen($initFn);
             self::log('Splash screen done');
-        } elseif ($initFn !== null) {
-            self::log('Running onInit callback...');
-            $result = $initFn($this);
-            if ($result instanceof \Generator) {
-                // Headless / skipSplash path: drain the generator without a
-                // splash. Each chunk still runs to completion; we just don't
-                // render between yields. Without this, generator-style onInits
-                // would be silently constructed-and-discarded.
-                while ($result->valid()) {
-                    $result->next();
+        } else {
+            // No splash: the material hook still comes first, before anything warms the shaders.
+            $this->runMaterialHook();
+            if ($initFn !== null) {
+                self::log('Running onInit callback...');
+                $result = $initFn($this);
+                if ($result instanceof \Generator) {
+                    // Headless / skipSplash path: drain the generator without a
+                    // splash. Each chunk still runs to completion; we just don't
+                    // render between yields. Without this, generator-style onInits
+                    // would be silently constructed-and-discarded.
+                    while ($result->valid()) {
+                        $result->next();
+                    }
                 }
+                self::log('onInit callback done');
             }
-            self::log('onInit callback done');
         }
 
         // Now that game systems are registered, push the persisted Fieldtracing
@@ -1110,15 +1197,12 @@ class Engine
 
         // First-launch graphics calibration: runs after onInit so games have
         // already registered their meshes, materials, and shaders. We only
-        // run when no graphics.json exists - on subsequent launches the
-        // saved settings are simply applied.
-        if (!$this->headless
-            && $this->config->firstLaunchCalibration
-            && !file_exists($this->config->graphicsSettingsPath)
-        ) {
-            self::log('First-launch calibration starting...');
-            $this->runFirstLaunchCalibration();
-            self::log('First-launch calibration done');
+        // run when no graphics.json exists (or the last run was discarded for
+        // system load) - on subsequent launches the saved settings are simply
+        // applied. With EngineConfig::$deferCalibration the game starts it
+        // itself through runPendingCalibration().
+        if (!$this->config->deferCalibration) {
+            $this->runPendingCalibration();
         }
 
         if (!$this->scheduler->isBooted()) {
@@ -1165,6 +1249,7 @@ class Engine
                     PerfProfiler::begin('engine.render');
                     $this->renderInterpolation = $interpolation;
                     $this->beginFrameStats();
+                    $this->dispatchPausedFrame();
 
                     // Window has no drawable area (minimised / 0x0). Skip all
                     // render work — including the onRender user callback — but
@@ -1269,6 +1354,7 @@ class Engine
                     PerfProfiler::begin('engine.render');
                     $this->renderInterpolation = $interpolation;
                     $this->beginFrameStats();
+                    $this->dispatchPausedFrame();
 
                     // Window has no drawable area (minimised / 0x0). Skip all
                     // render work — including the onRender user callback — but
@@ -1607,6 +1693,20 @@ class Engine
             yield $step;
         }
         return $steps->getReturn();
+    }
+
+    /**
+     * Frame option "no program refresh": while true, the 3D renderer's frames do not finish the pending material
+     * program rebuild in beginFrame(), so a game can render boot-screen frames between the steps of
+     * {@see warmMaterialPrograms()} without the first of them blocking for the whole rebuild. Set it back to false
+     * (or finish the warm) before frames draw 3D meshes. No-op without the Vio 3D renderer. See
+     * {@see VioRenderer3D::deferProgramRefresh()}.
+     */
+    public function deferProgramRefresh(bool $defer): void
+    {
+        if ($this->renderer3D instanceof VioRenderer3D) {
+            $this->renderer3D->deferProgramRefresh($defer);
+        }
     }
 
     /**
@@ -1957,6 +2057,7 @@ class Engine
         // studio + engine splash are already on screen while the driver
         // compiles. renderSplashFrame() paints the current (compiling) label so
         // the last presented frame is the branded splash, not a blank buffer.
+        $this->runMaterialHook();
         if (!$this->headless && $this->renderer3D instanceof VioRenderer3D) {
             // Hold the narrowed type in a local: renderSplashFrame() below is a
             // method call, after which PHPStan can no longer assume the
@@ -2306,6 +2407,37 @@ class Engine
     }
 
     /**
+     * Whether the first-launch graphics calibration is due: enabled in the config, a windowed engine, the quality mode
+     * is not Off, and there is no graphics.json yet or the last calibration was discarded for system load
+     * ({@see GraphicsSettingsManager::needsCalibration()}).
+     */
+    public function isCalibrationPending(): bool
+    {
+        return !$this->headless
+            && $this->config->firstLaunchCalibration
+            && $this->graphics->needsCalibration();
+    }
+
+    /**
+     * Run the first-launch calibration now if it is due ({@see isCalibrationPending()}); returns whether it ran. The
+     * engine calls this itself after onInit; with EngineConfig::$deferCalibration a game calls it when it chooses, e.g.
+     * from onUpdate once its menu is up (no frame is open there; the calibration draws its own frames and a benchmark
+     * scene, and puts the game's scene back afterwards). The result and the load check follow the config
+     * ($calibrationFloor, $calibrationMaxLoad). graphics.json is written at the end, also when the run is discarded.
+     */
+    public function runPendingCalibration(): bool
+    {
+        if (!$this->isCalibrationPending()) {
+            return false;
+        }
+        self::log('First-launch calibration starting...');
+        $this->runFirstLaunchCalibration();
+        self::log('First-launch calibration done');
+
+        return true;
+    }
+
+    /**
      * Run first-launch graphics calibration. Renders an overlay with progress
      * text driven by GraphicsCalibrationProgress events while the auto-tuner
      * sweeps tiers, then persists the chosen settings.
@@ -2335,10 +2467,22 @@ class Engine
         // a stable overlay rather than a flash of the empty back buffer.
         $this->renderCalibrationOverlay(0.0, $progressLabel, 'Preparing...');
 
+        $before = $this->graphics->settings();
         try {
-            $this->graphics->recalibrate();
+            $result = $this->graphics->recalibrate();
+            if ($result->discardedForLoad) {
+                self::log(sprintf(
+                    'Graphics calibration discarded: machine busy (load before %s, after %s, limit %.2f); settings unchanged, retried at a later start',
+                    $result->loadBefore === null ? 'n/a' : sprintf('%.2f', $result->loadBefore),
+                    $result->loadAfter === null ? 'n/a' : sprintf('%.2f', $result->loadAfter),
+                    $this->config->calibrationMaxLoad,
+                ));
+            }
         } catch (\Throwable $e) {
             self::logError('Graphics calibration failed: ' . $e->getMessage());
+            // Back to what was there, and written: a failed run must not repeat at every start.
+            $this->graphics->previewSettings($before);
+            $this->graphics->save();
         }
 
         $this->renderCalibrationOverlay(1.0, 'Done', '');

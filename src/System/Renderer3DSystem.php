@@ -179,17 +179,22 @@ class Renderer3DSystem extends AbstractSystem
         // Ground wetness: soaks at once with the rain, dries over DRY_SECONDS after it.
         foreach ($world->query(Weather::class) as $entity) {
             $weather = $entity->get(Weather::class);
-            $target = min(1.0, $weather->rainIntensity * 1.2 + $weather->stormIntensity * 0.4);
-            $weather->groundWetness = $target >= $weather->groundWetness
-                ? $target
-                : max($target, $weather->groundWetness - $dt / self::DRY_SECONDS);
+            // Scripted weather ($forced): the game owns groundWetness and snowCover.
+            if (!$weather->forced) {
+                $target = min(1.0, $weather->rainIntensity * 1.2 + $weather->stormIntensity * 0.4);
+                $weather->groundWetness = $target >= $weather->groundWetness
+                    ? $target
+                    : max($target, $weather->groundWetness - $dt / self::DRY_SECONDS);
+            }
             break;
         }
 
         // Gradual snow accumulation / melting
         foreach ($world->query(Weather::class) as $entity) {
             $weather = $entity->get(Weather::class);
-            if ($weather->snowIntensity > 0.1 && $weather->temperature < 2.0) {
+            if ($weather->forced) {
+                $this->snowCover = $weather->snowCover;
+            } elseif ($weather->snowIntensity > 0.1 && $weather->temperature < 2.0) {
                 $weather->snowCover = min(1.0, $weather->snowCover + $weather->snowIntensity * 0.008 * $dt);
             } else {
                 $meltRate = $weather->temperature > 5.0 ? 0.006 : 0.003;
@@ -206,6 +211,8 @@ class Renderer3DSystem extends AbstractSystem
         PerfProfiler::begin('render3d.build_commands');
         try {
             $this->renderCommands($world);
+            // The game's last word: late hooks run after everything the engine emitted (see RenderCommandList::addLateHook()).
+            $this->commandList->runLateHooks($world);
             // One back-to-front order for EVERY transparent draw of the frame -
             // this system's meshes and whatever particles / instanced batches
             // other systems appended - keyed by the camera the list renders with.
@@ -394,6 +401,7 @@ class Renderer3DSystem extends AbstractSystem
         $rainWetness = 0.0;
         $raining = 0.0;
         $dryBelowY = null;
+        $wallWetness = 0.0;
         foreach ($world->query(Wind::class) as $entity) {
             $wind = $entity->get(Wind::class);
             $windIntensity = $wind->intensity;
@@ -414,9 +422,13 @@ class Renderer3DSystem extends AbstractSystem
             $stormIntensity = $weather->stormIntensity;
             // Rain soaks the ground faster than it evaporates. A bit of
             // surface moisture lingers after storms so sand doesn't snap dry.
-            $rainWetness = max($weather->groundWetness, min(1.0, $weather->rainIntensity * 1.2 + $weather->stormIntensity * 0.4));
+            // Scripted weather ($forced): exactly the wetness the game set, not the rain-derived minimum.
+            $rainWetness = $weather->forced
+                ? max(0.0, min(1.0, $weather->groundWetness))
+                : max($weather->groundWetness, min(1.0, $weather->rainIntensity * 1.2 + $weather->stormIntensity * 0.4));
             $raining = $weather->rainIntensity;
             $dryBelowY = $weather->dryBelowY;
+            $wallWetness = max(0.0, min(1.0, $weather->wallWetness));
             break;
         }
         $waveAmp  = 0.1 + $windIntensity * 0.25 + $stormIntensity * 0.35;
@@ -429,7 +441,7 @@ class Renderer3DSystem extends AbstractSystem
             break;
         }
         $this->commandList->add(new SetSnowCover($this->snowCover));
-        $this->commandList->add(new SetGroundWetness($rainWetness, $raining, $dryBelowY));
+        $this->commandList->add(new SetGroundWetness($rainWetness, $raining, $dryBelowY, $wallWetness));
         foreach ($world->query(Weather::class) as $entity) {
             $weather = $entity->get(Weather::class);
             $windDir = new Vec3(1.0, 0.0, 0.0);

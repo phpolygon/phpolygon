@@ -46,7 +46,7 @@ final class ShaderVariantRegistryTest extends TestCase
      * the two specular lobes of skin (subsurface materials) and the hair lobes for point and spot lights (hair
      * materials, u_figure_look.y > 0).
      */
-    private const VIO_FRAG_RELEASE = 'cf4badaeeebf37d3c36f48913c3d3f53f343cbd479d22a97a9d28fdabd732516';
+    private const VIO_FRAG_RELEASE = 'abb0f8e155d9a977deb71ed6c315b387a8bf73a3ff9d67bb140533b8342d2ed6';
 
     protected function setUp(): void
     {

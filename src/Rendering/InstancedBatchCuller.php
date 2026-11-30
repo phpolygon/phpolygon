@@ -85,6 +85,8 @@ final class InstancedBatchCuller
     private int $culledView = 0;
     private int $culledShadow = 0;
     private int $derived = 0;
+    private int $cascadeTested = 0;
+    private int $cascadeDropped = 0;
 
     /**
      * Start a frame: forget the per-frame results and counters.
@@ -103,6 +105,8 @@ final class InstancedBatchCuller
         $this->culledView = 0;
         $this->culledShadow = 0;
         $this->derived = 0;
+        $this->cascadeTested = 0;
+        $this->cascadeDropped = 0;
     }
 
     /**
@@ -155,6 +159,102 @@ final class InstancedBatchCuller
         }
 
         return true;
+    }
+
+    /**
+     * Which sun cascades a batch has to be drawn into: bit c is set when its
+     * sphere, grown by $margin, touches cascade c's light volume ($cascadePlanes[c],
+     * four side planes as {@see \PHPolygon\Rendering\SunCasterVolume::planes()}) and -
+     * with a $minTexels entry for the cascade - when one instance of it covers at
+     * least that many texels of the cascade ($texelSizes[c] = world size of one
+     * texel). A batch without a sphere is drawn into every cascade.
+     *
+     * Counted apart from {@see stats()}: cascadeCullStats() has the batch/cascade
+     * pairs dropped; a batch that reaches no cascade at all also counts as a
+     * shadow-culled caster there, exactly as {@see reachesPlanes()} would.
+     *
+     * @param list<list<array{0: float, 1: float, 2: float, 3: float}>> $cascadePlanes
+     * @param list<float> $texelSizes world units per texel, per cascade (only read for a $minTexels entry)
+     * @param list<float> $minTexels  smallest projected instance size per cascade, in texels; 0 / missing = no size test
+     */
+    public function cascadeMask(DrawMeshInstanced $cmd, array $cascadePlanes, float $margin = 0.0, array $texelSizes = [], array $minTexels = []): int
+    {
+        $full = (1 << count($cascadePlanes)) - 1;
+        if (!$this->enabled || !$this->resolve($cmd)) {
+            return $full;
+        }
+        $this->cascadeTested++;
+        $instanceRadius = null;
+        $mask = 0;
+        foreach ($cascadePlanes as $c => $planes) {
+            if (Frustum::sphereOutside($planes, $this->sx, $this->sy, $this->sz, $this->sr + $margin)) {
+                $this->cascadeDropped++;
+                continue;
+            }
+            $min = $minTexels[$c] ?? 0.0;
+            if ($min > 0.0 && ($texelSizes[$c] ?? 0.0) > 0.0) {
+                $instanceRadius ??= $this->instanceRadius($cmd);
+                if ($instanceRadius !== null && 2.0 * $instanceRadius < $min * $texelSizes[$c]) {
+                    $this->cascadeDropped++;
+                    continue;
+                }
+            }
+            $mask |= 1 << $c;
+        }
+        if ($mask === 0) {
+            $this->culledShadow++;
+        }
+
+        return $mask;
+    }
+
+    /**
+     * Batches tested by cascadeMask() and batch/cascade pairs it dropped since
+     * beginFrame() (a pair a batch skipped because the cascade cannot see it or
+     * its instances are too small there).
+     *
+     * @return array{tested: int, dropped: int}
+     */
+    public function cascadeCullStats(): array
+    {
+        return ['tested' => $this->cascadeTested, 'dropped' => $this->cascadeDropped];
+    }
+
+    /**
+     * World radius of ONE instance (mesh radius x the first instance's largest
+     * axis scale), null when the mesh or the instance data is unknown. Batches
+     * mix scales rarely; the first instance stands for the batch.
+     */
+    private function instanceRadius(DrawMeshInstanced $cmd): ?float
+    {
+        $meshRadius = BatchBounds::meshRadius($cmd->meshId);
+        if ($meshRadius === null) {
+            return null;
+        }
+        if ($cmd->packedMatrices !== '') {
+            $m = [];
+            foreach (unpack('f12', $cmd->packedMatrices) ?: [] as $f) {
+                if (is_float($f)) {
+                    $m[] = $f;
+                }
+            }
+        } elseif ($cmd->flatMatrices !== []) {
+            $m = $cmd->flatMatrices;
+        } elseif ($cmd->matrices !== []) {
+            $m = $cmd->matrices[array_key_first($cmd->matrices)]->toArray();
+        } else {
+            return null;
+        }
+        if (count($m) < 12) {
+            return null;
+        }
+        $s2 = max(
+            $m[0] * $m[0] + $m[1] * $m[1] + $m[2] * $m[2],
+            $m[4] * $m[4] + $m[5] * $m[5] + $m[6] * $m[6],
+            $m[8] * $m[8] + $m[9] * $m[9] + $m[10] * $m[10],
+        );
+
+        return $meshRadius * sqrt((float) $s2);
     }
 
     /**

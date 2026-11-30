@@ -36,7 +36,7 @@ final class ArrayInstanceBufferSink implements InstanceBufferSink
         $this->released[] = $key;
     }
 
-    public function drawCommand(string $key, string $meshId, string $materialId, int $count, ?BatchBounds $bounds): ?DrawMeshInstanced
+    public function drawCommand(string $key, string $meshId, string $materialId, int $count, ?BatchBounds $bounds, string $packed = ''): ?DrawMeshInstanced
     {
         return DrawMeshInstanced::packed($meshId, $materialId, substr($this->buffers[$key] ?? '', 0, $count * 64), $count, true, $bounds);
     }

@@ -22,6 +22,9 @@ void main() {
     model[0].w = 0.0;
     model[1].w = 0.0;
     model[2].w = 0.0;
+    if (u_use_instancing == 1 && model[3].w < 0.5) {
+        model[3].w = 1.0;
+    }
 #endif // PHPOLYGON_INSTANCE_PARAMS
     gl_Position = u_projection * u_view * model * vec4(a_position, 1.0);
 }

@@ -27,6 +27,12 @@ final class MeshBounds
     {
     }
 
+    /** Forget the cached sphere of one mesh id (it was unregistered or replaced). */
+    public static function forget(string $meshId): void
+    {
+        unset(self::$sphereCache[$meshId]);
+    }
+
     /** @var array<string, array{cx:float, cy:float, cz:float, radius:float}> */
     private static array $sphereCache = [];
 
@@ -44,6 +50,10 @@ final class MeshBounds
 
         if (!MeshRegistry::has($meshId)) {
             return null;
+        }
+        $packed = MeshRegistry::packed($meshId);
+        if ($packed !== null) {
+            return self::$sphereCache[$meshId] = $packed->localSphere();
         }
         $mesh = MeshRegistry::get($meshId);
         if ($mesh === null) {

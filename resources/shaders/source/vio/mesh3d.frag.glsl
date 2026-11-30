@@ -10,6 +10,7 @@ in vec3 v_objectScale;
 #ifdef PHPOLYGON_INSTANCE_PARAMS
 // Three free floats per draw or instance (ProcModeShaderRegistry::enableInstanceParams).
 flat in vec3 v_instance_params;
+flat in float v_instance_extra;   // 4th per-instance float (InstanceParams::withExtra), 0 without
 #endif // PHPOLYGON_INSTANCE_PARAMS
 
 uniform vec3 u_ambient_color;
@@ -263,7 +264,8 @@ uniform float u_glass_reflect;  // Material::$glassReflection: the environment r
 uniform vec3 u_emissive_look;
 // Window grid: xy = cell size, zw = origin (metres, or UV units when z of the look is set).
 uniform vec4 u_window_grid;
-// Material::$windowVary: mix the cell's world position into the lit/dark choice.
+// Material::$windowVary / $windowVaryId: 1 mixes the cell's world position into the lit/dark choice, 2 / 3 / 4 the
+// instance id in x / y / z of v_instance_params (needs PHPOLYGON_INSTANCE_PARAMS, else the world position).
 uniform float u_window_vary;
 // Material::$windowRoom: a furnished room behind every window cell (interior mapping), lit or dark per cell.
 uniform float u_window_room;
@@ -3333,12 +3335,22 @@ void main() {
         vec2 cell = floor(cuv);
         vec2 f = fract(cuv);
         if (u_window_vary > 0.5 && u_emissive_look.z > 0.5) {
+#ifdef PHPOLYGON_INSTANCE_PARAMS
+            if (u_window_vary > 1.5) {
+                // Per-quad id (Material::$windowVaryId): the draw's own float seeds the cells, so a flat card with 0..1
+                // UVs or any scale keeps one stable value per cell and differs from the next card. 2 / 3 / 4 = x / y / z.
+                float wid = u_window_vary > 3.5 ? v_instance_params.z : (u_window_vary > 2.5 ? v_instance_params.y : v_instance_params.x);
+                cell += vec2(hash21(vec2(wid * 1.37 + 3.1, 11.3)), hash21(vec2(wid * 2.11 + 9.7, 5.9))) * 97.0;
+            } else
+#endif // PHPOLYGON_INSTANCE_PARAMS
+            {
             // World position of this cell's centre (UV units are metres along wt and world Y), so identical
             // quads placed side by side draw different cells. Quantised to 10 cm: constant over the cell.
             vec2 centre = (cell + 0.5) * u_window_grid.xy + u_window_grid.zw;
             vec3 cw = v_worldPos + wt * (centre.x - v_uv.x) + vec3(0.0, centre.y - v_uv.y, 0.0);
             vec3 q = floor(cw * 10.0 + 0.5);
             cell += vec2(hash21(q.xz + q.y * 17.0 + 3.1), hash21(q.zx + q.y * 5.0 + 9.7)) * 97.0;
+            }
         }
         float h = hash21(cell + 31.7);
         float lit = step(h, u_emissive_look.x);

@@ -28,6 +28,12 @@ final readonly class BenchmarkResult
         public float $achievedP95Ms,
         public GraphicsSettings $finalSettings,
         public array $tierHistory,
+        /** True when the machine was busy with other work before or after the measurement: the numbers say nothing about the hardware and $finalSettings is the unchanged starting profile. */
+        public bool $discardedForLoad = false,
+        /** Load 0..1 read before the measurement ({@see SystemLoadProbe}), null = not read. */
+        public ?float $loadBefore = null,
+        /** Load 0..1 read after the measurement, null = not read. */
+        public ?float $loadAfter = null,
     ) {
     }
 
@@ -38,6 +44,6 @@ final readonly class BenchmarkResult
 
     public function metTarget(): bool
     {
-        return $this->achievedFps() >= $this->targetFps * 0.95;
+        return !$this->discardedForLoad && $this->achievedFps() >= $this->targetFps * 0.95;
     }
 }

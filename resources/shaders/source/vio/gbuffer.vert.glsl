@@ -25,6 +25,9 @@ uniform int  u_use_instancing;
 // Vertex-animation uniforms (kept byte-for-byte identical to mesh3d.vert so
 // animated water/cloth surfaces write the SAME deformed position here).
 uniform float u_time;
+#ifdef PHPOLYGON_INSTANCE_PARAMS
+uniform vec2 u_instance_motion;   // x: seconds since the instances' sim tick, y: velocity range (m/s), see InstanceParams::packVelocity
+#endif // PHPOLYGON_INSTANCE_PARAMS
 uniform int   u_vertex_anim;
 uniform float u_wave_amplitude;
 uniform float u_wave_frequency;
@@ -200,6 +203,18 @@ void main() {
     model[0].w = 0.0;
     model[1].w = 0.0;
     model[2].w = 0.0;
+    // The 4th per-instance float rides in m[15] as -p4 (InstanceParams::withExtra); the matrix needs w = 1.
+    float instanceExtra = 0.0;
+    if (u_use_instancing == 1 && model[3].w < 0.5) {
+        instanceExtra = -model[3].w;
+        model[3].w = 1.0;
+    }
+    // Velocity in the 4th float (InstanceParams::packVelocity): move the instance on by the time since its sim tick.
+    if (instanceExtra >= 1.0 && u_instance_motion.x > 0.0) {
+        float pv = floor(instanceExtra + 0.25) - 1.0;
+        vec2 vel = (vec2(floor(pv / 4096.0), mod(pv, 4096.0)) / 4095.0 * 2.0 - 1.0) * u_instance_motion.y;
+        model[3].xz += vel * u_instance_motion.x;
+    }
 #endif // PHPOLYGON_INSTANCE_PARAMS
     // Grass: the tuft hash rides in m[0].w (see grassBlade); clear it before use.
     float grassHash = 0.0;

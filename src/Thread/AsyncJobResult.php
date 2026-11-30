@@ -24,6 +24,8 @@ final readonly class AsyncJobResult
         public ?string $error,
         public int $workerNs,
         public int $latencyNs,
+        /** The handler name the job was submitted with: its lane in the pool. */
+        public string $handler = '',
     ) {}
 
     public function isOk(): bool

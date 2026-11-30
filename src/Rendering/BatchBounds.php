@@ -33,6 +33,15 @@ final class BatchBounds
      */
     private static array $meshRadii = [];
 
+    /**
+     * The same radius for meshes registered packed: [registry version, radius].
+     * Version-keyed so it holds no mesh bytes alive, and measured on the packed
+     * positions so asking never unpacks the mesh.
+     *
+     * @var array<string, array{0: int, 1: float}>
+     */
+    private static array $packedRadii = [];
+
     private static ?self $unbounded = null;
 
     public function __construct(
@@ -84,6 +93,16 @@ final class BatchBounds
      */
     public static function meshRadius(string $meshId): ?float
     {
+        $packed = MeshRegistry::packed($meshId);
+        if ($packed !== null) {
+            $version = MeshRegistry::version($meshId);
+            $hit = self::$packedRadii[$meshId] ?? null;
+            if ($hit === null || $hit[0] !== $version) {
+                $hit = self::$packedRadii[$meshId] = [$version, $packed->originRadius()];
+            }
+
+            return $hit[1];
+        }
         $mesh = MeshRegistry::get($meshId);
         if ($mesh === null) {
             return null;
@@ -111,6 +130,13 @@ final class BatchBounds
     public static function clearCache(): void
     {
         self::$meshRadii = [];
+        self::$packedRadii = [];
+    }
+
+    /** Forget the cached radius of one mesh id (it was unregistered). */
+    public static function forgetMesh(string $meshId): void
+    {
+        unset(self::$meshRadii[$meshId], self::$packedRadii[$meshId]);
     }
 
     /**

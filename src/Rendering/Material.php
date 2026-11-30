@@ -542,6 +542,22 @@ class Material
          * (creases darkened, dirt streaks down walls, worn edges). The effective amount is this times SetGrime's.
          */
         public readonly float $grime = 0.0,
+        /**
+         * Per-quad window variation by an instance id: the lit/dark and tone choice of every window cell is seeded by one
+         * float the DRAW carries instead of by the world position of the cell ({@see $windowVary}), which assumes that one
+         * UV unit is one metre. That breaks on a flat pane card whose UVs run 0..1 and whose size comes from its scale (or
+         * whose grid is coarse): the 10 cm quantisation of the world position then flips inside one cell and the pane
+         * turns to noise. With an id every cell of a card keeps a stable value, cards with different ids differ, and cells
+         * inside one card (a metric UV) still differ from each other.
+         *
+         * -1 = off (the default; $windowVary decides), 0 / 1 / 2 = read the id from component x / y / z of
+         * `v_instance_params`: pass it as {@see \PHPolygon\Rendering\Command\DrawMesh::$params} (a single draw),
+         * {@see \PHPolygon\Rendering\InstanceParams} (an instanced batch, one id per instance) or MeshRenderer::$shaderParams.
+         * Needs {@see \PHPolygon\Rendering\ProcModeShaderRegistry::enableInstanceParams()} before the first compile; without
+         * it the material falls back to $windowVary's world-position seed. Channels in use elsewhere: x (particle tint) and
+         * y (particle life) only matter for particle materials, so 2 is the free choice for a pane.
+         */
+        public readonly int $windowVaryId = -1,
     ) {}
 
     /**
@@ -714,6 +730,16 @@ class Material
         return $this->copy(grime: $amount);
     }
 
+    /**
+     * This material with window variation seeded by a per-draw instance id, see {@see $windowVaryId}.
+     *
+     * @param int $component 0 / 1 / 2: x / y / z of `v_instance_params` carries the id; -1 turns it off
+     */
+    public function withWindowVaryId(int $component = 2): self
+    {
+        return $this->copy(windowVaryId: max(-1, min(2, $component)));
+    }
+
     /** This material with interior mapping behind its window cells, see {@see $windowRoom}. */
     public function withWindowRoom(bool $on = true): self
     {
@@ -855,6 +881,7 @@ class Material
         ?bool $windowRoom = null,
         ?float $glassReflection = null,
         ?float $grime = null,
+        ?int $windowVaryId = null,
     ): self {
         return new self(
             albedo: $albedo ?? $this->albedo,
@@ -952,6 +979,7 @@ class Material
             windowRoom: $windowRoom ?? $this->windowRoom,
             glassReflection: $glassReflection ?? $this->glassReflection,
             grime: $grime ?? $this->grime,
+            windowVaryId: $windowVaryId ?? $this->windowVaryId,
         );
     }
 

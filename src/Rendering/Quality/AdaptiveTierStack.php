@@ -100,7 +100,12 @@ final class AdaptiveTierStack
         return self::$shadingRateAvailable;
     }
 
-    public static function downgrade(GraphicsSettings $current): ?GraphicsSettings
+    /**
+     * The next cheaper variant of $current, or null at the bottom. With a $floor the steps that would cross it
+     * (a render scale below its minimum, Unlit shading when not allowed) are skipped, and the search goes on
+     * with the next cost item, so the result is the cheapest profile that still respects the floor.
+     */
+    public static function downgrade(GraphicsSettings $current, ?CalibrationFloor $floor = null): ?GraphicsSettings
     {
         $step = self::stepDown($current, AdaptiveSlot::First);
         if ($step !== null) {
@@ -140,7 +145,8 @@ final class AdaptiveTierStack
 
         // 4. RenderScale
         $idx = self::indexFloat(self::RENDER_SCALE_LEVELS, $current->renderScale);
-        if ($idx !== null && $idx + 1 < count(self::RENDER_SCALE_LEVELS)) {
+        if ($idx !== null && $idx + 1 < count(self::RENDER_SCALE_LEVELS)
+            && ($floor === null || $floor->allowsRenderScale(self::RENDER_SCALE_LEVELS[$idx + 1]))) {
             return $current->with(renderScale: self::RENDER_SCALE_LEVELS[$idx + 1]);
         }
 
@@ -230,7 +236,7 @@ final class AdaptiveTierStack
         }
 
         // 10. ShaderQuality
-        if ($current->shaderQuality === ShaderQuality::Full) {
+        if ($current->shaderQuality === ShaderQuality::Full && ($floor === null || $floor->allowUnlit)) {
             return $current->with(shaderQuality: ShaderQuality::Unlit);
         }
 

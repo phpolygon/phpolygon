@@ -46,6 +46,13 @@ class WeatherSystem extends AbstractSystem
 
         $weather->stateTimer += $dt;
 
+        // Scripted weather: the game owns the values, only the bookkeeping runs.
+        if ($weather->forced) {
+            $weather->lightningFlash *= max(0.0, 1.0 - 8.0 * $realDt);
+            self::updateStateLabel($weather);
+            return;
+        }
+
         // --- Temperature from season + time-of-day ---
         $baseTemp = $season ? $season->baseTemperature : 22.0;
         $timeOfDay = $dayNight ? $dayNight->timeOfDay : 0.5;
@@ -145,6 +152,11 @@ class WeatherSystem extends AbstractSystem
         if ($weather->sandstormIntensity < 0.01) $weather->sandstormIntensity = 0.0;
 
         // --- Update state label ---
+        self::updateStateLabel($weather);
+    }
+
+    private static function updateStateLabel(Weather $weather): void
+    {
         if ($weather->stormIntensity > 0.3) {
             $weather->state = WeatherState::Storm;
         } elseif ($weather->snowIntensity > 0.1) {

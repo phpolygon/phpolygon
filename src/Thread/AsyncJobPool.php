@@ -84,7 +84,11 @@ final class AsyncJobPool
     /** @var list<AsyncJobResult> */
     private array $ready = [];
 
+    /** Floor of every lane ({@see cancelOlderThan()} without a handler). */
     private int $epochFloor = PHP_INT_MIN;
+
+    /** @var array<string, int> floor per lane (handler name), raised by {@see cancelOlderThan()} with a handler */
+    private array $laneFloors = [];
 
     private int $nextId = 0;
 
@@ -165,15 +169,15 @@ final class AsyncJobPool
         if ($callable === null) {
             throw new \InvalidArgumentException("AsyncJobPool: no handler registered as '{$handler}'.");
         }
-        if ($epoch < $this->epochFloor) {
+        if ($epoch < $this->epochFloor($handler)) {
             return false;
         }
-        $slot = AsyncJob::slotOf($key, $lod, $epoch);
+        $slot = AsyncJob::slotOf($key, $lod, $epoch, $handler);
         if (isset($this->index[$slot])) {
             return false;
         }
         $id = $this->nextId++;
-        $this->pending[$id] = new AsyncJob($id, $key, $lod, $epoch, $callable, $payload, $priority, $this->nextSeq++, hrtime(true));
+        $this->pending[$id] = new AsyncJob($id, $key, $lod, $epoch, $callable, $payload, $priority, $this->nextSeq++, hrtime(true), $handler);
         $this->index[$slot] = $id;
         $this->pendingSorted = false;
         $this->stats['submitted']++;
@@ -186,10 +190,12 @@ final class AsyncJobPool
      * workers and notices hung ones, so call it every frame (the work it does
      * when nothing finished is a few boolean reads).
      *
-     * @param int $max most results to return this call
+     * @param int         $max     most results to return this call
+     * @param string|null $handler only the results of this lane (handler name); the others stay queued for their own
+     *                             collector. Null takes everything, as a pool with one user always did.
      * @return list<AsyncJobResult>
      */
-    public function collect(int $max = PHP_INT_MAX): array
+    public function collect(int $max = PHP_INT_MAX, ?string $handler = null): array
     {
         if ($this->inline) {
             $this->runInline();
@@ -197,7 +203,7 @@ final class AsyncJobPool
             $this->pump();
         }
 
-        return $this->takeReady($max);
+        return $this->takeReady($max, $handler);
     }
 
     /**
@@ -227,18 +233,34 @@ final class AsyncJobPool
      * many were cancelled (pending + in flight; results already collected are
      * the caller's to judge by their epoch).
      */
-    public function cancelOlderThan(int $epoch): int
+    public function cancelOlderThan(int $epoch, ?string $handler = null): int
     {
-        $this->epochFloor = max($this->epochFloor, $epoch);
+        if ($handler === null) {
+            $this->epochFloor = max($this->epochFloor, $epoch);
+        } else {
+            $this->laneFloors[$handler] = max($this->laneFloors[$handler] ?? PHP_INT_MIN, $epoch);
+        }
         $floor = $this->epochFloor;
+        $lanes = $this->laneFloors;
 
-        return $this->cancelWhere(static fn (AsyncJob $job): bool => $job->epoch < $floor);
+        return $this->cancelWhere(static fn (AsyncJob $job): bool => $job->epoch < max($floor, $lanes[$job->handlerName] ?? PHP_INT_MIN)
+            && ($handler === null || $job->handlerName === $handler));
     }
 
-    /** Cancel the jobs of one key (every lod, or just $lod). */
-    public function cancel(string $key, ?int $lod = null): int
+    /**
+     * The epoch below which this lane refuses jobs: a streamer that starts on a pool whose floor was already raised
+     * must start above it, or every submit is a silent no-op.
+     */
+    public function epochFloor(?string $handler = null): int
     {
-        return $this->cancelWhere(static fn (AsyncJob $job): bool => $job->key === $key && ($lod === null || $job->lod === $lod));
+        return max($this->epochFloor, $handler === null ? PHP_INT_MIN : ($this->laneFloors[$handler] ?? PHP_INT_MIN));
+    }
+
+    /** Cancel the jobs of one key (every lod, or just $lod), of every lane or only of $handler's. */
+    public function cancel(string $key, ?int $lod = null, ?string $handler = null): int
+    {
+        return $this->cancelWhere(static fn (AsyncJob $job): bool => $job->key === $key && ($lod === null || $job->lod === $lod)
+            && ($handler === null || $job->handlerName === $handler));
     }
 
     public function pendingCount(): int
@@ -335,9 +357,12 @@ final class AsyncJobPool
                 if (!$future->cancel()) {
                     $job->cancelled = true;
                     $keep[] = $entry;
+                    // The slot is free at once: the same (key, lod, epoch) may be asked for again while the cancelled run
+                    // finishes (its result is dropped). reap() only frees a slot that still belongs to the job it reaps.
+                    $this->releaseSlot($job);
                     continue;
                 }
-                unset($this->index[$job->slot()]);
+                $this->releaseSlot($job);
             }
             // The hang timer restarts only when the head itself changed: cancelling a job queued BEHIND a hung
             // head must not give the hung one a fresh deadline.
@@ -352,19 +377,33 @@ final class AsyncJobPool
     }
 
     /** @return list<AsyncJobResult> */
-    private function takeReady(int $max): array
+    private function takeReady(int $max, ?string $handler = null): array
     {
         $out = [];
-        while ($this->ready !== [] && count($out) < $max) {
-            $r = array_shift($this->ready);
-            if ($r->epoch < $this->epochFloor) {
+        $rest = [];
+        foreach ($this->ready as $r) {
+            if (count($out) >= $max || ($handler !== null && $r->handler !== $handler)) {
+                $rest[] = $r;
+                continue;
+            }
+            if ($r->epoch < $this->epochFloor($r->handler)) {
                 $this->stats['stale']++;
                 continue;
             }
             $out[] = $r;
         }
+        $this->ready = $rest;
 
         return $out;
+    }
+
+    /** Free a job's duplicate-submit slot, unless a newer job has taken it over. */
+    private function releaseSlot(AsyncJob $job): void
+    {
+        $slot = $job->slot();
+        if (($this->index[$slot] ?? null) === $job->id) {
+            unset($this->index[$slot]);
+        }
     }
 
     private function sortPending(): void
@@ -412,6 +451,7 @@ final class AsyncJobPool
             $error,
             $workerNs,
             hrtime(true) - $job->submittedAt,
+            $job->handlerName,
         );
     }
 
@@ -435,7 +475,7 @@ final class AsyncJobPool
             if (!$future->done()) {
                 if ($now - $w->headSince > (int) ($this->hungAfterSeconds * 1e9)) {
                     array_shift($w->flight);
-                    unset($this->index[$job->slot()]);
+                    $this->releaseSlot($job);
                     $this->finish($job, AsyncJobStatus::TimedOut, null, "job exceeded {$this->hungAfterSeconds} s", 0);
                     $this->recycle($w);
                 }
@@ -444,7 +484,7 @@ final class AsyncJobPool
             }
             array_shift($w->flight);
             $w->headSince = $now;
-            unset($this->index[$job->slot()]);
+            $this->releaseSlot($job);
             if ($job->cancelled || $future->cancelled()) {
                 continue;
             }
@@ -484,12 +524,12 @@ final class AsyncJobPool
         }
         foreach ($flight as [$job]) {
             if ($job->cancelled) {
-                unset($this->index[$job->slot()]);
+                $this->releaseSlot($job);
                 continue;
             }
             $job->attempts++;
             if ($job->attempts > 1) {
-                unset($this->index[$job->slot()]);
+                $this->releaseSlot($job);
                 $this->finish($job, AsyncJobStatus::Error, null, 'worker lost twice', 0);
                 continue;
             }
@@ -594,6 +634,8 @@ final class AsyncJobPool
             }
             try {
                 $value = $handler($payload, \PHPolygon\Thread\WorkerCache::instance());
+                // Own every string: the worker's interned literals would dangle once the worker is gone (see WorkerValue).
+                $value = \PHPolygon\Thread\WorkerValue::own($value);
 
                 return [true, $value, hrtime(true) - $t];
             } catch (\Throwable $e) {

@@ -1,0 +1,95 @@
+<?php
+
+declare(strict_types=1);
+
+namespace PHPolygon\Tests\Rendering;
+
+use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RequiresPhpExtension;
+use PHPUnit\Framework\TestCase;
+use PHPolygon\Rendering\Material;
+use PHPolygon\Rendering\MaterialRegistry;
+use PHPolygon\Rendering\VioRenderer3D;
+
+/**
+ * VioRenderer3D::deferProgramRefresh(): frames between the steps of a stepped warm do not finish the rebuild.
+ * Which adapter ran is the machine's (software adapters prove the sequence, not the cost).
+ */
+#[RequiresPhpExtension('vio')]
+#[Group('native-gpu')]
+final class VioDeferProgramRefreshTest extends TestCase
+{
+    protected function setUp(): void
+    {
+        MaterialRegistry::clear();
+    }
+
+    protected function tearDown(): void
+    {
+        MaterialRegistry::clear();
+    }
+
+    /** @return \VioContext */
+    private function context(): mixed
+    {
+        $ctx = @vio_create('auto', ['width' => 32, 'height' => 32, 'headless' => true, 'vsync' => false]);
+        if ($ctx === false) {
+            $this->markTestSkipped('vio_create(headless) unavailable');
+        }
+        if (!vio_supports_feature($ctx, VIO_FEATURE_3D_PIPELINE)) {
+            vio_destroy($ctx);
+            $this->markTestSkipped('backend has no 3D pipeline');
+        }
+        return $ctx;
+    }
+
+    public function testDeferredFramesLeaveTheRebuildToTheSteppedWarm(): void
+    {
+        $ctx = $this->context();
+        try {
+            $renderer = new VioRenderer3D($ctx, 32, 32);
+            $renderer->warmShaders();
+            MaterialRegistry::register('defer_test_leaf', new Material(alphaCutoff: 0.5));
+
+            $renderer->deferProgramRefresh(true);
+            $before = count($renderer->shaderCompileTimings());
+            $renderer->beginFrame();
+            $renderer->endFrame();
+            self::assertCount($before, $renderer->shaderCompileTimings(), 'a deferred frame compiles nothing');
+
+            // The change stayed pending: the stepped warm still has the whole rebuild to do.
+            $steps = iterator_to_array($renderer->warmMaterialPrograms(), false);
+            self::assertNotSame([], $steps);
+            self::assertContains('default@+cutout', array_map(static fn($s) => $s->program, $steps));
+
+            // Nothing left afterwards, for a deferred and for a normal frame.
+            $renderer->beginFrame();
+            $renderer->endFrame();
+            $renderer->deferProgramRefresh(false);
+            $compiled = count($renderer->shaderCompileTimings());
+            $renderer->beginFrame();
+            $renderer->endFrame();
+            self::assertCount($compiled, $renderer->shaderCompileTimings());
+        } finally {
+            vio_destroy($ctx);
+        }
+    }
+
+    public function testWithoutTheOptionTheFirstFrameRebuilds(): void
+    {
+        $ctx = $this->context();
+        try {
+            $renderer = new VioRenderer3D($ctx, 32, 32);
+            $renderer->warmShaders();
+            MaterialRegistry::register('defer_test_leaf', new Material(alphaCutoff: 0.5));
+            $before = count($renderer->shaderCompileTimings());
+
+            $renderer->beginFrame();
+            $renderer->endFrame();
+
+            self::assertGreaterThan($before, count($renderer->shaderCompileTimings()), 'the default behaviour is unchanged');
+        } finally {
+            vio_destroy($ctx);
+        }
+    }
+}

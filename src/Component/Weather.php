@@ -57,12 +57,12 @@ class Weather extends AbstractComponent
 
     /**
      * How wet the ground is 0..1: soaks at once with the rain, dries over
-     * Renderer3DSystem::DRY_SECONDS after it (single writer: Renderer3DSystem).
+     * Renderer3DSystem::DRY_SECONDS after it (single writer: Renderer3DSystem, unless {@see self::$forced}).
      */
     #[Hidden]
     public float $groundWetness = 0.0;
 
-    /** Snow lying on the ground 0..1, built up and melted by Renderer3DSystem (single writer). */
+    /** Snow lying on the ground 0..1, built up and melted by Renderer3DSystem (single writer, unless {@see self::$forced}). */
     #[Hidden]
     public float $snowCover = 0.0;
 
@@ -123,6 +123,23 @@ class Weather extends AbstractComponent
     #[Property]
     public float $timeScale = 1.0;
 
+    /**
+     * How much of the rain wets walls and props 0..1 ({@see \PHPolygon\Rendering\Command\SetGroundWetness::$wallWetness}),
+     * passed through by Renderer3DSystem. 0 = only the ground, as before.
+     */
+    #[Property]
+    public float $wallWetness = 0.0;
+
+    /**
+     * Scripted weather: the game writes the values (rain, clouds, humidity, fog, storm, snow, ground wetness,
+     * snow cover) itself, from its own clock or a script. While true {@see \PHPolygon\System\WeatherSystem} does not
+     * evolve them (it still advances the timer, the lightning flash decay and the state label) and
+     * {@see \PHPolygon\System\Renderer3DSystem} neither dries the ground nor melts the snow: it passes
+     * $groundWetness, $snowCover and $wallWetness on as they are. Off = the physical model, as before.
+     */
+    #[Property]
+    public bool $forced = false;
+
     public function __construct(
         float $cloudCoverage = 0.3,
         float $humidity = 0.5,
@@ -130,7 +147,11 @@ class Weather extends AbstractComponent
         float $transitionDuration = 30.0,
         float $timeScale = 1.0,
         ?float $dryBelowY = null,
+        bool $forced = false,
+        float $wallWetness = 0.0,
     ) {
+        $this->forced = $forced;
+        $this->wallWetness = $wallWetness;
         $this->dryBelowY = $dryBelowY;
         $this->cloudCoverage = $cloudCoverage;
         $this->humidity = $humidity;

@@ -127,7 +127,8 @@ class PhysicsSubsystem implements SubsystemInterface
                 break;
             }
             /** @var array<string, mixed> $input */
-            $out->send(self::compute($input));
+            // Own every string: the worker's interned literals would dangle once the thread is gone (see WorkerValue).
+                $out->send(\PHPolygon\Thread\WorkerValue::own(self::compute($input)));
         }
     }
 

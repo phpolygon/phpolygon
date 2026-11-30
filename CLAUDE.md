@@ -792,6 +792,25 @@ water; a game's proc-mode snippet calls these functions and decides colours and 
   `PHPOLYGON_INSTANCE_PARAMS`). Such a matrix only works in an instanced draw: a single draw would multiply by it unchanged.
   Grass has its hash in `m[0].w`, its x reads 0. `MeshRenderer::$shaderParams` (not serialized) is the entity's way in, batched
   or not. Vio family only. Without it the shader and the vertex stages are the old ones and a draw pays one bool test.
+- **A 4th float per instance** (`InstanceParamsExtraTest`, `VioInstanceExtraRenderTest`): `InstanceParams::withExtra($matrix, $value)` /
+  `writeExtra($flat, $i, $value)` put `-$value` into `m[15]` (a plain matrix has w = 1, so `< 0.5` is the marker; layouts without it are
+  untouched; a bindless albedo slot, `m[15] > 1.5`, and the extra exclude one another). The fragment stage reads it as `v_instance_extra`
+  (flat float, 0 without), e.g. a tint or palette index (integers below 2^24 stay exact); mesh, G-buffer, shadow, depth-view and
+  minimap vertex stages put w back to 1, so the instance stays where its matrix puts it in every pass (pixel-identical to a plain
+  matrix, tested for colour, G-buffer and shadow) **Paths that do not know the 4th float** (do not give them such matrices):
+  tessellation (`TessellationShaderSource` reads the instance attributes unchanged), the skinned / palette draws (`VioSkinnedDraws`
+  read their own matrix records; their programs derived from mesh3d / shadow compile the block but never get `u_instance_motion`, so
+  no extrapolation), the storage-buffer and mesh-shader instance readers (they feed the mesh3d vertex body, so w is restored there, but
+  they are untested with it), the OpenGL / Vulkan renderers, and the minimap / depth-view programs (w restored, no extrapolation).
+- **Velocity extrapolation** (`InstanceParams::packVelocity($vx, $vz, $range = 8.0)`, `VioRenderer3D::setInstanceMotion($secondsSinceTick,
+  $range)`): a simulation that ticks slower than the display (a crowd at 20 Hz) packs a planar velocity into the 4th float (12 bits per
+  axis over +-range m/s, an exact float32 integer in 1 .. 2^24; 4 mm/s steps at 8 m/s) and tells the renderer once per frame how long ago
+  the tick was; the mesh, G-buffer and shadow vertex stages add `velocity * seconds` to x and z (`u_instance_motion`, set only with
+  `enableInstanceParams()`), so all three passes agree - pixel-identical to moving the matrix on the CPU (`InstanceParams::extrapolated()`
+  is that mirror). It SHARES the 4th float with a tint: while the frame extrapolates, every instanced draw's 4th float is read as a
+  velocity (index 0 and "no 4th float" stay still), so keep tinted batches out of a frame that extrapolates or give them 0. Planar only
+  (y is not moved) and no previous-frame correction for the motion vectors: a full 3D velocity or a TAA-exact one needs a wider
+  per-instance record (php-vio request: instance stride 80 B with a second vec4 attribute).
 
 **Surface cut** (`ProcModeShaderRegistry::setSurfaceCut()` / `SURFACE_CUT_VARIANT`). `discard` anywhere in a program costs early depth testing for every draw it renders, also where it is never taken: measured on a game city view (RTX 2080, D3D12, 1080p) about 1.3 ms of opaque time. So a hook puts its discards inside `#ifdef PHPOLYGON_SURFACE_CUT`; the base program is compiled without them, and a second program `default@surface_cut` (base + that define, compiled on first use) draws the opaque base draws only in frames where the game set `setSurfaceCut(true)` – e.g. while a dissolve runs. `VioSurfaceHookRenderTest::testDiscardOnlyWhileACutRuns` holds it.
 
@@ -3377,8 +3396,9 @@ Numbers below were measured 2026-11-14 on the development machine (Windows, PHP 
 | `Geometry\PackedMeshData` | `MeshData` as byte strings; `pack()` / `unpack()` cross a thread as ONE string |
 | `Thread\AsyncJobPool` (+ `AsyncJobResult`, `AsyncJobStatus`, `WorkerCache`) | non-blocking `submit(key, lod, epoch, handler, payload, priority)` / `collect()`, cancellation by epoch, per-worker `memory_limit`, hang and crash recovery |
 | `Rendering\CellInstanceBuffers` (+ `InstanceBufferSink`) | packed instance matrices per (cell, mesh, material), edit in place, bounds for culling, per-frame upload budget |
-| `Physics\CellColliderGrid` | static collider boxes per cell, only active cells are queried |
-| `Streaming\CellStreamer` (+ `CellStreamerConfig`, `StreamFrame`) | which cells to load / evict, prefetch along the movement, time and byte budgets, epochs |
+| `Physics\CellColliderGrid` | static collider boxes and triangles per cell, only active cells are queried; collider source of `Physics3DSystem` |
+| `Streaming\CellStreamer` (+ `CellStreamerConfig`, `StreamFrame`, `StreamStats`) | which cells to load / evict, prefetch along the movement, time and byte budgets, epochs, run-time control |
+| `Streaming\UnitStreamer`, `FrameBudget`, `InstallSteps` | block-level second job kind on the same pool, shared per-frame budget, installs in steps |
 
 ### PackedMeshData
 
@@ -3393,10 +3413,20 @@ Measured (289 to 40,401 vertices, 0.01 to 1.69 MB packed): `pack()` 0.08 ms and 
 per MB); `toMeshData()` 2.9 to 5.3 ms per MB; `fromMeshData()` 13.1 ms for 40,401 vertices (7.8 ms per MB, worker side);
 `gpuVertexBytes()` (interleaved position/normal/uv for `vio_mesh`) 14.1 ms for 40,401 vertices (worker side).
 
-**What the main thread cannot do:** `MeshRegistry` holds PHP float arrays, so installing a packed mesh costs `toMeshData()` plus
-the renderer's own `interleaveMeshData()` plus `vio_mesh()` parsing a PHP array. At 3 to 5 ms per MB for the first step alone,
-2 ms of glue installs about 0.4 to 0.6 MB of mesh, not 8 MB. Count mesh installs against the time budget, not the byte budget
-(`CellStreamerConfig::$frameBudgetMs` does). The real fix is in php-vio (see the requests below).
+**Packed meshes in the registry** (`MeshRegistry::registerPacked($id, PackedMeshData, ?$gpuVertexBytes)`, `packed()`, `unregister()`,
+`removalGeneration()`; `MeshRegistryPackedTest`, `VioRawMeshTest`). With php-vio's raw `vio_mesh` strings (probed once per renderer
+with a one-triangle mesh; older extensions keep the array path) `VioRenderer3D::uploadMesh()` uploads straight from the packed
+strings: no `toMeshData()`, no PHP float arrays, no PHP-side interleave when the worker handed in `gpuVertexBytes()` (dropped after the
+upload). `MeshRegistry::get()` on a packed id still works: it unpacks once, keeps the arrays and forgets the packed form
+(`materialisedCount()` counts it). The per-frame consumers never trigger that: `BatchBounds::meshRadius()`, `MeshBounds::localSphere()`
+(`PackedMeshData::originRadius()` / `localSphere()`, chunked, cached by registry version) and the renderer's `meshAabb()` (the header's
+box) read the packed form. Only the transparent-pass one-sided test and the meshlet path still call `get()`. php-vio measured the raw
+form (200k triangles, RTX 2080, 2026-11-14, owner machine loaded): `vio_mesh` 2.4-2.8 ms against about 40 ms through arrays, and 189
+bytes of PHP memory per triangle that are not held. **`MeshRegistry::unregister($id)`** drops an id in every form, bumps its version
+and the removal generation; the renderer notices once per `render()` and releases its `VioMesh` (php-vio >= this branch really returns
+the VRAM when the object dies, a frame or two later), the box, the meshlet buffers and the bound caches. The 6,000-triangle slice
+limit of a streamed cell is the game's baker setting (`StreamConfig::$maxMeshTris`), not an engine constant: raw upload removes the
+reason for it, raise it there.
 
 ### AsyncJobPool
 
@@ -3459,9 +3489,37 @@ returns `DrawMeshInstanced` commands carrying `BatchBounds`, `fits()` / the `max
   packed command costs its full byte size every frame it is drawn, changed or not. With 1,000,000 resident instances that is 61 MB
   of strings (measured) and up to that many bytes of GPU traffic per frame if every cell is visible; the visible-cell count bounds
   it, the budget does not. The persistent path is `InstanceBufferSink` (write a byte range into a GPU buffer, release it, build the
-  draw command): `ArrayInstanceBufferSink` in the tests proves the accounting (an append costs 64 bytes, not the buffer); the engine
-  ships NO php-vio sink yet because `vio_update_buffer` into a buffer a frame in flight still reads needs a ring or a fence (the
-  caveat `GpuParticleBaker` documents).
+  draw command): `ArrayInstanceBufferSink` in the tests proves the accounting (an append costs 64 bytes, not the buffer).
+  **`VioInstanceBufferSink`** (`VioRenderer3D::createInstanceBufferSink()`, null without `vio_instance_buffer`; pass it as
+  `new CellInstanceBuffers(sink: ...)`) is the php-vio one: `vio_instance_buffer` + `vio_instance_buffer_update`, whose D3D11/D3D12
+  update is ordered before the frame being recorded, so frames in flight keep their data (php-vio validated 0 wrong frames while
+  the GPU lagged by about a second). It is a `GroupedInstanceBufferSink`: ONE GPU buffer per cell (>= 256 KB by default,
+  `$minChunkBytes`), the batches of the cell laid out back to back and drawn with `first_instance` / `instance_count` (a D3D12 buffer
+  has a 64 KB placement granularity; thousands of 1-2 KB buffers waste VRAM). A batch that outgrows its slot is written whole by
+  `CellInstanceBuffers` (capacity doubles) and the sink moves it to a new slot (the old one is a hole until the cell goes); the plain
+  sink contract (grow in place, partial writes) is unchanged for other sinks. `removeCell()` releases the group, the
+  `VioInstanceBuffer` objects die and php-vio frees the GPU memory (`VioInstanceBufferSinkTest::testARemovedCellFreesItsGpuBuffer`
+  pins that no cache keeps them). The command is `DrawMeshInstanced::fromInstanceBuffer()` (`instanceBuffer`, `firstInstance`) and it
+  still carries the batch's packed bytes (the admitted snapshot, a shared string, not a copy) so culling, `TransparentDrawSorter`,
+  the meshlet and per-instance-albedo paths and the other backends keep working; only the vio draw sites (opaque, fur shells,
+  G-buffer, minimap, shadow cascades) read the buffer, through `VioRenderer3D::drawInstanced()`. A resident cell then costs no
+  per-frame instance copy (php-vio measured, RTX 2080, 2026-11-14, owner machine loaded, relative A/B: 4000 instanced shadow draws
+  3.60 -> 2.11 ms, 2300 opaque draws 4.13 -> 2.27 ms record time). Culling trade-off: the buffer is drawn whole in every pass; the cell
+  bound culls it as one unit, finer culling means smaller batches (sub-ranges of the cell buffer).
+  **Per-draw PHP work** (`benchmarks/submit-path.php`, `PHPOLYGON_PROFILE=1` sections `render3d.submit.opaque` / `render3d.shadow.draw`,
+  800 instanced draws of 4 instances, D3D12 on WARP, 2026-11-14, owner machine at 50-80 % CPU, so min of 9 frames per run, runs
+  alternating): an instrumented opaque draw cost about 1.7 us in `resolveInstanceData()` (a `WeakMap` memo per command), 1.3 us in
+  `bindMaterialTextures()`, 1.0 us in `uploadMesh()`'s version check, 0.4 us in the shading-rate check and 2.4 us in the vio call
+  (the hrtime probes add about 0.25 us each). Cut: a persistent-buffer command skips the memo, the shading-rate check returns before
+  two enum calls when neither the frame nor the material asks for a rate, and the second and later draw of a run of one material skips
+  the texture binds (the run ends wherever `lastMaterialId` is reset; per-instance textures and bindless always bind). Opaque submit per
+  draw (median over 4 runs of each run's best frame): v0.105 5.1 us, this branch with packed strings 4.2 us, persistent buffers 3.5 us -
+  about -17 % and -32 %, inside a noise of +-25 % between single runs (a second series with shadows on, at 49-82 % CPU load,
+  was too noisy to read). **Batched submit is NOT the default**: `setBatchedSubmit(true)` sends
+  the shadow cascades through one `vio_submit_batch` with records built once per frame and reused by every cascade that draws the whole list (after the merge with the cascade culling a cascade with a culled subset goes out as direct calls); shadow draw
+  min of 11 frames, 1500 draws, 4 alternating runs: direct 2.35 ms (median of runs), batched 2.02 ms, ranges overlapping, and php-vio
+  measured records rebuilt for a single use as slower (+18..35 %). Opaque records would need the whole material uniform set as record
+  deltas; not built.
 - **Commands are not static** (`isStatic: false`, explicit bounds): the renderer never caches packed batches, and a static flag would
   make `InstancedBatchCuller` (keyed sphere cache, holds the packed string) and the ray-traced scene key (`rtStaticContent`)
   keep an entry per cell that nothing releases when the cell streams out. The `staticKey` (`cell|mesh|material`) stays as identity.
@@ -3479,9 +3537,16 @@ ahead, `remove($cell)` drops a cell. It needs no cell size: each cell measures i
 bucket grid narrows the candidates (boxes over 16 buckets go on a per-cell list). Measured: index build 0.34 ms for 500 boxes,
 1.4 ms for 2000, 3.2 ms for 5000 (about 0.65 microseconds per box: `prepare()` a big cell inside the streaming budget); a 1 x 2 x 1 m
 query over 9 active cells of 2000 boxes 0.004 ms against 1.26 ms for a linear scan of the same 18,000 boxes in a PHP list;
-`setActive()` 0.001 ms. **Not wired into any engine system**: `RigidBody3DSystem::resolveStaticCollisions()` still scans every
-static `BoxCollider3D` of the world per body. `SpatialIndex` (visibility spheres by handle) and `SpatialHash3D` (per-frame pairs) do not
-fit this job, see the class doc.
+`setActive()` 0.001 ms. `RigidBody3DSystem::resolveStaticCollisions()` does NOT use it (it still scans every static `BoxCollider3D`
+of the world per body); the character controller does, see "Streamed worlds in the character controller" below. `SpatialIndex`
+(visibility spheres by handle) and `SpatialHash3D` (per-frame pairs) do not fit this job, see the class doc.
+
+**Triangles (2026-11-14)**: a cell can also hold collider triangles, packed `n * 36` bytes (nine f32 per triangle, no ids,
+`packTriangles()` / `addTriangles($cell, $packed)`), sharing the cell's name and active flag with its boxes (`remove()` drops both).
+`queryTriangles(aabb)` (coarse: bounding boxes), `queryTriangleObjects()` (`Triangle` objects for a `BVH`), `triangleHeight(x, z, maxY)`
+(highest surface at or below, triangles read as height fields), `raycast()` (nearest of boxes and two-sided triangles),
+`sweepCapsule(from, to, radius, height)` (the candidate boxes and triangles of the swept volume, 1 cm skin below the feet),
+`queryBoxes()` (the boxes themselves, not only ids), `revision()` (changes with every add, remove and activation change).
 
 ### CellStreamer
 
@@ -3489,9 +3554,13 @@ fit this job, see the class doc.
 `StreamFrame` (requested, applied, evicted, droppedStale, failed, appliedBytes, elapsedNs, outstanding). The game supplies three
 closures: `payload(cx, cz, lod, epoch)` builds the job input, `apply(cx, cz, lod, value, epoch)` installs a result on the main
 thread (register meshes, `CellInstanceBuffers::set()`, `CellColliderGrid::add()`), `evict(cx, cz)` releases a cell. Optional
-`sizeOf` (bytes a result costs the upload budget, default: the string length, or the summed string lengths of an array result) and
-`clock` (tests inject a fake one). **One pool per streamer**: `invalidate()` raises the pool's epoch floor and the streamer cancels
-by cell key across every handler, so another user of the same pool would lose its jobs too.
+`sizeOf` (bytes a result costs the upload budget, default `CellStreamer::defaultSize()`: the summed string lengths of the value
+at ANY nesting depth, so a bake package of arrays of arrays of strings is charged), `clock` (tests inject a fake one) and a shared
+`FrameBudget`. **Pool sharing (2026-11-14)**: the lane of a job is its handler NAME. A streamer collects, cancels and floors only
+its own handler's jobs (`AsyncJobPool::collect($max, $handler)`, `cancel($key, $lod, $handler)`, `cancelOlderThan($epoch, $handler)`),
+so a second streamer, a `UnitStreamer` or a game's own jobs can share the pool under other handler names; calls without a handler
+keep the old pool-wide meaning. A streamer starts above the lane's floor (`epochFloor($handler)`), so a second streamer made on a
+pool whose floor was raised by the first one does not have every submit refused.
 
 - **Wanted set**: every cell within `loadRadius` rings (Chebyshev) of the focus cell plus `prefetchRadius` rings around the cell
   `prefetchDistance` cells ahead along the smoothed movement direction; LOD per ring (`lodByRing`, 0 = finest); priority = distance
@@ -3512,9 +3581,34 @@ by cell key across every handler, so another user of the same pool would lose it
   but uninstalled results and re-requests every wanted cell at the new epoch; resident cells keep drawing their old content until
   the replacement installs (`invalidate(true)` evicts them at once). Resident cells are only ever upgraded to a finer LOD, never
   downgraded; they leave through eviction.
+- **Run-time control (2026-11-14, `CellStreamerRuntimeTest`)**: `reconfigure($config->with(loadRadius: 1, ...))` swaps the tuning
+  without reloading (returns the names of the settings that changed; cell size, origin and grid extent cannot change): the wanted set
+  is recomputed, cells beyond the new unload ring leave as the focus moves, jobs that fell out are cancelled, a finer LOD upgrades in
+  place, a coarser one leaves resident cells alone. `degrade($rings)` / `restoreRadius()` are the one-ring convenience (the hysteresis
+  gap is kept). `forget($cx, $cz)` evicts a cell the game removed behind the streamer's back and lets it be requested again;
+  `invalidateCell($cx, $cz, $drop)` replaces one cell at the CURRENT epoch (the old content draws until the new one installs);
+  `resetTracking()` after a teleport so the jump is not read as a movement direction (no look-ahead cell across the map).
+- **Installs in steps**: `apply` may return a `\Generator`; every `yield` is a point the frame budget may stop at (a yielded int is
+  charged as bytes). The cell is resident only when the generator ends; a half-installed cell that is evicted, forgotten, cleared,
+  invalidated or leaves the kept rings is aborted: the generator is destroyed (its `finally` runs) and `evict` is called for it, so
+  `evict` must cope with a half-installed cell. The first step of a frame always runs; later ones while the budget has time.
+- **Budget and stats**: `FrameBudget(ms, bytes)` is the per-frame install budget; give one to several streamers (`CellStreamer`,
+  `UnitStreamer`), call `begin()` once per frame, and each sees what the others used (`allows($bytes)`: always for the first install
+  of the frame, else within bytes and time; `usedBytes()`, `remainingBytes()`, `remainingNs()`). A streamer without one owns a private
+  budget made from the config. `stats()` returns a `StreamStats` (wanted, resident, residentBytes, inFlight, ready, installing, totals,
+  last frame ns and bytes, `line()` for a HUD); `residentBytes` is an ESTIMATE: what `sizeOf` charged at install, not process memory.
+- **`UnitStreamer`** is the second job kind next to the cell jobs: the game says which finer units it wants now
+  (`setWanted(key => priority | [priority, variant], $kept)`), `update()` submits, collects ITS lane only (`resultsPerFrame`), installs,
+  releases units outside wanted and kept, replaces a resident unit when another variant (a kit LOD) is wanted, denies failed units for
+  `denyFrames`, vetoes a result through `accept($key)` (its cell is gone), and supports `forget`, `invalidate`, stepped installs and a
+  shared `FrameBudget`. It holds no game names; a game's block streamer is a thin wrapper that computes the wanted set.
 - Measured glue (trivial handler and install, inline pool, 100 u cells, 1500 frames at 10 u per frame): `update()` median
   0.023 ms and worst 0.75 ms with `loadRadius` 2, median 0.051 ms and worst 0.41 ms with `loadRadius` 4; settled and standing still
-  0.007 ms and 0.017 ms. That is the streamer's own bookkeeping; the real cost of a frame is whatever `apply` does.
+  0.007 ms and 0.017 ms. That is the streamer's own bookkeeping; the real cost of a frame is whatever `apply` does. Re-measured
+  2026-11-14 late (owner's machine busy, so noisy; release v0.105.0 measured back to back: 0.024 to 0.029 / 0.059 to 0.064 walking,
+  0.007 to 0.015 / 0.018 standing) with this branch: 0.028 to 0.043 / 0.066 to 0.069 ms walking at radius 2 / 4, 0.015 to 0.017 /
+  0.035 ms settled and standing still. Walking is within the noise; the settled radius-4 figure is about twice as high as v0.105.0's and
+  was not chased.
 
 ### What a game must adapt
 
@@ -3523,18 +3617,70 @@ by cell key across every handler, so another user of the same pool would lose it
 - Count installs against time: mesh install is 3 to 5 ms per MB (see above), collider index build 0.65 microseconds per box,
   `set()` without worker extents 0.7 microseconds per instance.
 - Put `Streaming` / `Thread` classes it needs in handlers as static methods of autoloadable classes; set `memory_limit` on the pool.
-- Wire `CellColliderGrid` queries into its own collision code; the engine's ECS physics does not use it.
+- Hand the grid to the character controller (`Physics3DSystem::setColliderSource()`) instead of a private walker; the rigid-body
+  system still ignores it.
 
-### Requests for php-vio
+### Streamed worlds in the character controller (2026-11-14)
 
-1. `vio_mesh()` accepting `'vertices'` as a raw float32 string already interleaved per `layout` and `'indices'` as a raw u16/u32 string
-   (with `'index_type'`), the way `vio_draw_instanced()` already takes a matrix string. Today `ext/php_vio.c` requires PHP arrays
-   (`vio_mesh requires 'vertices' array`), so every streamed mesh pays unpack, interleave and array parsing on the main thread.
-   `PackedMeshData::gpuVertexBytes()` / `gpuIndexBytes()` already produce exactly these bytes.
-2. A persistent instance buffer that an instanced draw can reference across frames and update in ranges safely while earlier frames
-   are in flight (a ring inside php-vio, or a documented fence), so `InstanceBufferSink` can be implemented without every game
-   re-deriving the hazard; `vio_storage_buffer` + `vio_update_buffer($buf, $data, $offset)` + `vio_draw_instanced_from_buffer`
-   cover the pieces, not the synchronisation.
+`Physics3DSystem::setColliderSource($grid, $margin = 6.0, $verticalMargin = 12.0)` lets `CharacterController3D` characters collide
+with the boxes and triangles of a `CellColliderGrid` next to the ECS colliders, with everything the controller does for entities
+(step-up on boxes and triangle edges, ramps, stairs, snap-down, swept landing). Each tick the grid is queried for one region around the
+physics-driven characters (boxes as AABBs, triangles as one `BVH`), reused until a character leaves it or `revision()` changes; several
+characters share the union of their boxes, so it is for the player(s) of one area. Triangles must be wound with the normal toward the
+free side (like a mesh collider). Grid colliders are ground under negative entity ids (`GRID_BOX_ENTITY_BASE - boxId`,
+`GRID_TRIANGLES_ENTITY`), so `GroundProbe` answers null for them. Without a source nothing changes.
+
+- **Void guard** `setVoidGuard(true)`: a character with nothing below it (no box, triangle, mesh or heightmap within 600 m under the
+  feet: its cell has not streamed in) is held instead of falling out of the world; `CharacterController3D::$voidTicks` counts, it
+  resumes when a support appears, a jump is never held. The ground plane (`groundPlaneY`) does NOT count as support for the check
+  (the guard wins over a plane that lies above the void). Off by default.
+- **Push-out after a teleport**: `$controller->teleportTo($transform, $pos, $ticks = 240)` places the character (velocity, step debt,
+  grounded and settled position reset) and arms `requestPushOut($ticks)`. For that many ticks, BEFORE the regular resolution, a
+  character whose body overlaps a solid box (a box it could step onto does not count) is moved to the nearest free standing spot (rings
+  of 0.5 m, 16 directions, up to 24 m, support = the highest surface at or below the feet plus the step height). The overlap is judged
+  at `settledPosition` (where the physics last left the character; the transform right after a teleport), NOT at the transform:
+  game code has already added the frame's wanted move to it, and a walk into a wall would otherwise read as "trapped" and pop the
+  character 0.5 m or more sideways (28 pops in 2 s before this was fixed, `testWalkingIntoAWallDuringThePushOutWindow...`). It runs every
+  tick because the regular box resolution would shove a character a building appears around DOWN into the floor (measured while
+  writing the tests). New fields on the component: `pushOutTicks`, `pushedOut`, `voidTicks` (all `#[Hidden]`). Boxes only: a character
+  inside a mesh wall is not detected.
+- **Differences from a private walker that moves at full speed**: the controller's collision against triangles takes part of a
+  horizontal move on a slope. Measured 2026-11-14 (`dbg`: 5 m/s wanted for 2 s on a grid triangle ramp): 100 % of the wanted distance
+  on flat ground, 99 % at 10 degrees, 94 % at 20, 81 % at 30, 56 % at 40. A held (void) character skips the resolution entirely, so the
+  game's horizontal move of that frame still goes through walls while it is held; zero the move while `voidTicks > 0` if that matters.
+- **Cost** (`benchmarks/physics-grid-source.php`, 2026-11-14, 3 runs, owner's machine in use so noisy): nine active cells of 256 m, each
+  5,400 terrain triangles and 138 boxes (the largest package measured in a real city), a player walking 5 m/s at 60 Hz. `update()`:
+  ECS only 19 to 28 us median; grid source with the region cached 274 to 311 us median (p99 5.5 to 6.6 ms, max 8 to 9 ms: the index of
+  a cell built lazily on the first query that reaches it, about 3.5 ms for a 5,400-triangle cell); the same with every cell
+  `prepare()`d up front 207 to 230 us median, p99 1.9 to 2.2 ms; with a grid revision bump EVERY tick (region and BVH rebuilt each tick)
+  818 to 845 us median, i.e. a rebuild costs about 0.55 ms. `prepare()` each cell in the streaming budget after `add()` / `addTriangles()`.
+- `Physics\GroundQuery` is the stateless question set behind both (`highest()`, `overlapsSolid()`, `pushOut()`), usable on its own.
+- Pinned by `Physics3DColliderSourceTest` (box ledges, box and triangle stairs, ramps, a 13.9 m climb across three cells, steep ramp as
+  a wall, snap-down, no tunnelling at 33 to 125 ms frames, void guard, push-out) and `GroundQueryTest`.
+
+### ext-parallel returns worker strings by pointer (2026-11-14)
+
+ext-parallel 1.2.13 (PHP 8.5.5 ZTS, Windows) hands a worker's request-interned strings (compile-time literals of every file the
+worker loaded: array keys such as `'mat'`, ids, class constants) to the receiving thread BY POINTER into the worker's own interned
+table, which is freed with the worker. After `Runtime::close()`, a kill or a recycle the receiver holds dangling strings: they read as
+whatever reuses the page (measured: a `'ns_glass_blue_literal'` read back as `zzzz...33599`), and a static cache keyed by one crashed
+the process at exit with 0xC0000005 inside `zend_array_destroy` (the headless smoke run with `Camera3DSystem` + `Renderer3DSystem` +
+workers, where `ProcModeRegistry::$cache` kept a material id; every run crashed before, 3 of 3 exited 0 after, and a unit test fails
+before the fix). `AsyncJobPool` now rebuilds every handler result in the worker with `Thread\WorkerValue::own()` (every string and string key
+copied unless it is 64 KB or longer; a list of numbers is returned as it is) before it crosses. The channel path has the same hazard
+(a toy that sends literals through a `Channel` and reads them after `Runtime::close()` read garbage and then crashed at exit), so
+every `$out->send(...)` of `Thread\Subsystem\*` and `Simulation\FarSimulationSubsystem` goes through `WorkerValue::own()` too, and
+`RuntimePool::map()` copies each `Future::value()` on the calling thread (the worker is still alive there). Any new code that
+returns data from a `parallel` worker must do the same. Cost, measured in the workers of a headless run of a real city (tier
+`high`, 77 cell packages, 2026-11-14): `own()` median 0.28 ms, worst 6.7 ms, against a bake of 379 ms median (worst 4.75 s); the
+largest packages held 138 boxes, 5,392 terrain triangles, 115 meshes, 101 instance batches.
+
+### Requests for php-vio (both delivered)
+
+1. Raw `vio_mesh()` strings (`'vertices'` float32 interleaved, `'indices'` u16/u32, `'index_type'`): delivered, used by
+   `VioRenderer3D::uploadMesh()` for `MeshRegistry::registerPacked()` meshes (see above).
+2. A persistent instance buffer with safe range updates (`vio_instance_buffer`, `_update`, `_info`, `vio_draw_instanced_buffer`):
+   delivered, `VioInstanceBufferSink` (see `CellInstanceBuffers`).
 
 ## Start language — Steam, then the system
 
@@ -4046,6 +4192,95 @@ Materials registered **after** `warmShaders()` (a game's `onInit`) change the au
     `warmShaders()` racing on the same cache keys). Peak working set about 370 MB per D3D12 worker.
 - Tests: `MaterialWarmStepTest` (no GPU), `VioMaterialWarmTest` (`native-gpu`; adapter in CI/this host: WARP).
 
+### Game hooks round (branch `feat/game-hooks`, 2026-11-14)
+
+Hooks a game needs to run its own weather, sky, boot and calibration without fighting engine systems. All opt-in; with
+none of them used, behaviour is as before. Tests are listed per item; no GPU benchmark was run for any of it.
+
+- **Forced weather** (`Weather::$forced`, `Weather::$wallWetness`): while `forced`, `WeatherSystem` leaves rain, snow,
+  clouds, humidity, fog, storm, sandstorm and temperature alone (it still advances `stateTimer`, decays the lightning
+  flash and sets the state label) and `Renderer3DSystem` neither dries `groundWetness` nor melts `snowCover`: it passes
+  the game's `groundWetness` (not the rain-derived minimum), `snowCover` and `wallWetness` on. `wallWetness` always goes
+  into `SetGroundWetness::$wallWetness`. Test `WeatherForcedTest`.
+- **Late render-command hooks** (`RenderCommandList::addLateHook($hook, $order)`, `Engine::onLateRenderCommands()`): hooks
+  `fn(RenderCommandList, World)` run at the end of `Renderer3DSystem::render()`, after everything the engine emitted and
+  before the transparent sort and the hand-over, ordered by `$order` then registration. What they add comes last. The
+  renderer takes the LAST command of `SetSky`, `SetFog`, `SetSkybox`, `SetImageLook`, `SetAmbientLight`, `SetGroundWetness`,
+  `SetSnowCover`, `SetSandstorm`, `SetWind`, `SetWaveAnimation`, `SetSeasonGrade`, `SetFieldtracing`, `SetShaderParameter`
+  (per name); lights (`SetDirectionalLight`, `Add*Light`) accumulate, so a hook cannot replace those by adding. Limit:
+  `VisibilityService` has read camera, fog and sun before the hooks run, so a late `SetFog` does not change that frame's
+  culling. Test `Renderer3DSystemLateHookTest`.
+- **`Material::$windowVaryId`** (`withWindowVaryId($component = 2)`): the lit-window cells are seeded by an id the draw
+  carries in `v_instance_params` (x / y / z = component 0 / 1 / 2) instead of the world position of the cell, which assumes
+  one UV unit is one metre and flips per pixel on a scaled flat card with 0..1 UVs. The id comes from
+  `DrawMesh::$params`, `MeshRenderer::$shaderParams` or `InstanceParams` (batch). Needs
+  `ProcModeShaderRegistry::enableInstanceParams()` before the first compile, else the material uses the world seed. Uniform
+  `u_window_vary`: 0 off, 1 world, 2/3/4 id in x/y/z. Tests `MaterialWindowVaryIdTest`, `WindowVaryIdShaderTest` (GL
+  harness: same id = same cells, 8 ids give differing cells, fallback without instance params).
+- **`SetSky::$cityGlowColor` / `$cityGlowIntensity` / `$cityGlowHeight`**: scattered ground light added to the sky gradient,
+  strongest at the horizon, falling as `exp(-sin(elevation) / height)`, fading out below the horizon; intensity 0 (default)
+  skips the shader branch. Part of `VioEnvironmentCubemap::skyHash()`. `SetSkyAmbient`'s three-colour mode reads only the
+  gradient colours, so it does not see the glow (only the cube-based SH mode does). Tests `SkyCityGlowTest`,
+  `SkyCityGlowShaderTest`.
+- **`Engine::onPausedFrame($cb)`**: `fn(Engine, float $realDt)` once per RENDERED frame while `isPaused()`, at the start of
+  the frame (before frame open and before the input edges are cleared, also while minimised). `onUpdate` still does not run
+  while paused. Once per frame, not per tick: a fixed timestep can deliver 0 or several ticks per frame. Call `resume()`
+  from it. Tests `PausedFrameHookTest`, `EngineMaterialHookTest`.
+- **Graphics calibration** (cause of the missing `graphics.json`: `recalibrate()` wrote through `update()`, which returns
+  early when the settings are equal, so a first tier that met the target never saved and the calibration ran at every
+  start). Now: the tuner only previews its tiers (`GraphicsSettingsManager::previewSettings()`), `recalibrate()` settles and
+  saves ONCE; the settings path is made absolute at construction; `QualityMode::Off` needs no calibration
+  (`needsCalibration()`); a failed run is rolled back and saved.
+  - `EngineConfig::$calibrationFloor` (`Quality\CalibrationFloor(minRenderScale, allowUnlit)`): `AdaptiveTierStack::downgrade($s, $floor)`
+    skips the steps that would cross it and goes on with the next cost item. Only the automatic choice is limited; user
+    `update()` calls are never clamped. Default null = the whole stack.
+  - `EngineConfig::$calibrationMaxLoad` (default 0.6, a chosen value) with `$calibrationLoadProbe` (`SystemLoadProbe`,
+    default `HostLoadProbe`: Windows CPU via PowerShell/WMI about 2 s, elsewhere load average per core, GPU via `nvidia-smi`
+    when present, AMD / Intel not read; the POSIX average has this process's own core taken off; the tuner waits
+    `SystemLoadProbe::settleSeconds()` (1.1 s for the host probe: nvidia-smi's sample period is 1/6 to 1 s) before the
+    after-read so the benchmark's own GPU frames are not counted; a one-minute load average still lags; the Windows
+    probe spawns PowerShell, which may flash a console in a packaged windowless build - untested): read before and
+    after the measurement; above the limit the run is discarded
+    (`BenchmarkResult::$discardedForLoad`), the settings stay as they were, `graphics.json` gets
+    `calibration: {status: discarded, discarded: n}` and the engine tries again at the next start, at most
+    `GraphicsSettingsManager::MAX_DISCARDED_CALIBRATIONS` (3) times. 0 disables; a headless engine gets no probe.
+  - `EngineConfig::$deferCalibration` + `Engine::isCalibrationPending()` / `runPendingCalibration()`: the game starts the
+    calibration when it chooses (between frames, e.g. from `onUpdate`). `firstLaunchCalibration: false` still skips it.
+  - Not done: a `graphics.json` written before the calibration (the throttle ceiling, `applyInitialCeiling()`) still counts
+    as "calibrated". Tests `CalibrationPersistenceTest` (reproduced before the fix), `CalibrationPolicyTest`.
+- **No program refresh / materials before the warm**: `VioRenderer3D::deferProgramRefresh(bool)` /
+  `Engine::deferProgramRefresh()`: `beginFrame()` skips `refreshAutoOmissions(true)` (nothing is consumed: registry changes
+  stay pending for `warmMaterialPrograms()` or the first normal frame). While set, frames must not draw 3D meshes.
+  `Engine::onRegisterMaterials($cb)` runs once after the renderer exists and before the first `warmShaders()` (splash and
+  no-splash path), before `onInit`; materials registered there are in the omission set from the first compile, which avoids
+  the discarded double warm (about 3 s D3D12/DXC, measured 2026-11-14, see above; not re-measured here). Tests
+  `VioDeferProgramRefreshTest` (`native-gpu`, WARP: 2 passed, 290 s), `EngineMaterialHookTest`.
+- **`Rendering\ShaderCacheWarmer`**: the game-agnostic shader cache warm-up child process.
+  - Child script of the game: `exit(ShaderCacheWarmer::runChild($argv, fn(): EngineConfig => Game::engineConfig(worker: true), fn(Engine $e) => GameSystems::bootMaterials()));`.
+    The config must set `skipSplash`, `offscreen` and no `firstLaunchCalibration` (checked). The child registers the
+    materials in `onRegisterMaterials`, warms with per-program progress, writes the marker and the progress file.
+  - Parent (boot): `$marker = ShaderCacheWarmer::markerFile($cacheDir, ShaderCacheWarmer::key($backend, $sm, $gamePaths, $graphicsJson), 'mygame-warm')`;
+    `if (!ShaderCacheWarmer::isWarm($marker)) { $w = new ShaderCacheWarmer($workerScript, $dir, $marker); if ($w->start()) { ... $w->poll() once per boot frame: state running|done|failed, done/total/program; $w->kill() on timeout } }`.
+    Killed on shutdown; the child exits when the parent's heartbeat (microtime in a file) is older than `$heartbeatStale`
+    (20 s default). Exactly one worker per cache directory.
+  - The cache only helps when the main process compiles the same programs: register the same materials in
+    `Engine::onRegisterMaterials()`, then `warmShaders()` / `warmMaterialPrograms()` read the cache. `key()` hashes the
+    graphics settings by CONTENT (not the file's mtime, fingerprint, thermal hint or calibration record), plus backend, shader
+    model, PHP and php-vio version, engine renderer and shader sources, and the game paths (name, size, mtime).
+  - Progress writes retry the rename (Windows refuses it while the parent reads the file). Test `ShaderCacheWarmerTest`
+    (stand-in child + the real `runChild` on a headless engine; no GPU).
+  - **Order trap for a game that adopts `onRegisterMaterials`:** the splash compiles `warmShaders()` right after the hook,
+    in-process. If the worker only starts later (a boot state after the splash), the game's material programs are compiled
+    cold in the main process, which the worker exists to avoid. Either keep today's order (worker after the splash, materials
+    registered afterwards, double warm stays), or start the worker INSIDE the hook: register the materials, and if
+    `!isWarm($marker)` `start()` the warmer and loop `poll()` + `$engine->setSplashProgress()` until done or timeout, then
+    return, so the splash warm reads a warm cache. The child's `$materialBoot` must be plain registration, never the hook that
+    starts a worker.
+  - `Material::$windowVaryId` needs `ProcModeShaderRegistry::enableInstanceParams()`, which changes every mesh program: one
+    cache miss. `key()` notices only when the file that calls it is in `$gamePaths`.
+  - `GraphicsSettingsChanged` listeners (vsync, fps cap, texture settings, fieldtracing) do not read anything the tier stack
+    changes, so the calibration's preview tiers (no event) are fully applied; the one event per run is sent at the end.
+
 ### Studio splash (optional)
 
 Pass a `StudioSplashInterface` implementation via `EngineConfig::$studioSplash`
@@ -4349,6 +4584,10 @@ acts where its feature was already switched on.
   readback). `VioSkyAmbientTest`.
 - `Rendering\EmissiveLights::fromDraws($commands, $gain, $reach, $threshold, $minRadius, $max)`: point lights at the centres of emissive `DrawMesh` (neon tubes, signs),
   colour of the emission, sized by the bounding sphere, strongest first; the caller adds them to the frame. An approximation of an area light.
+  Emissive `DrawMeshInstanced` batches (lit windows, signs, lamps in a kit batch) can light too: up to `$maxPerBatch` instances
+  per batch, evenly spread (not the first N), each moved and scaled by its matrix; OFF by default (`$maxPerBatch = 0`, so existing callers get the lights they always got), opt in with e.g. 16; a packed batch with a `staticKey` (what
+  `CellInstanceBuffers` emits) is remembered by the sampled matrices, so a resident cell re-measures nothing
+  (`EmissiveLights::clearCache()`; the memo holds lights, never batch bytes). `$max` still caps the total.
   More than 8 point lights work (24 lights light their own patches on D3D12 and D3D11: `VioManyLightsTest`; the Light Grid path).
 - **Eyes**: `Rendering\EyeShading::glsl()` is a surface-hook library (`resources/shaders/lib/eye.glsl`): `eye_surface(localPos, worldPos, cameraPos, irisColor, p, seed)`
   gives albedo, roughness and a little emission for a sphere-mesh eye (pupil axis local +Z): the iris is seen through the cornea (the view ray refracts, n 1.336, to an
@@ -4399,6 +4638,67 @@ to the v0.105.0-kit base on both backends), everything opt-in. Before/after pict
   `applyMaterialUniforms` (`u_window_room`, `u_glass_reflect`, `u_grime`), `VioImageChain::debandAmplitude()`.
 - NOT done: reflection of the street/buildings on glass (needs SSR or probes on transparents), a wall-wetness splash zone near the ground, edge wear from true convexity (the curvature test is sign-less),
   interior rooms with their own window light spilling onto the street.
+
+Merged with the persistent instance buffers (elease/v0.105.0-rc): every shadow draw tuple carries the first instance in slot 5, so cascade culling, the VAT shadow draws and the static cache draw buffer-backed batches too. Not covered yet: DrawMeshInstanced::fromInstanceBuffer() and InstanceBufferSink::drawCommand() take no shadowOnly/shadowStatic/shadowMaxDistance/shadowClass (set them via 
+ew DrawMeshInstanced(...) named arguments), and static cache or multiview together with persistent buffers has no test of its own.
+
+### Sun shadow cascades (branch `feat/shadow-cascades`, 2026-11-14): layout, per-cascade culling, caster flags, VAT, static cache, multiview
+
+`GraphicsSettings::$shadowCascades` (`Quality\ShadowCascades`, one value object, saved in `graphics.json` only when it differs from the default).
+`VioRenderer3D` only; OpenGL/NanoVG/GD ignore it. Defaults render exactly as before: 6 frames (Low and Medium, WARP D3D12) hash-identical to the
+commit before the branch (`ddeb302`). A change rebuilds the targets at the next frame boundary, never mid-frame.
+
+- **Layout:** `halfExtents` (default `[15, 50, 150]`, normalised: positive, ascending, at most **3** - the mesh and froxel shaders sample three
+  depth maps on units 6/8/9; a fourth would need array sampling, not done), `resolutions` per cascade (0 = the shadow tier; an own resolution also
+  snaps the cascade centre to its own texel grid, the rest keeps the historic 2048 grid), `honourShadowDistance`. `GraphicsSettings::$shadowDistance`
+  has always been 50 in every saved file and was never read: it caps the cascades only when `honourShadowDistance` is on (the first cascade that
+  reaches it shrinks to it, larger ones go; a larger distance changes nothing). Spare shader samplers (fewer than 3 cascades) get the dummy depth map.
+  `VisibilityService` still classifies shadow casters with the default 150 m volume (`SunCasterVolume::DEFAULT_ORTHO_SIZE`) - not wired to the layout.
+- **Per-cascade culling** (`perCascadeCulling`, default on, image unchanged): `InstancedBatchCuller::cascadeMask()` tests a batch against each
+  cascade's own light volume (`SunCasterVolume::planes()` with that cascade's snapped centre) and `collectShadowDraws()` hands each cascade only
+  its batches. `minCasterTexels` (per cascade, default off): a batch whose first instance spans fewer texels of that cascade is not drawn there.
+  Counters: `VioRenderer3D::shadowCascadeDrawStats()` (draws / instances per cascade of the last sun pass), `InstancedBatchCuller::cascadeCullStats()`.
+- **Caster flags:** `DrawMeshInstanced::$shadowOnly` - a massing proxy that only the shadow passes see; camera, G-buffer, prepass, mirrors, minimap and
+  the ray-traced scene skip it (unlike `DrawMesh::$shadowOnly`, which a mirror still draws: hidden body). `$shadowMaxDistance` (both commands, metres
+  from the shadow camera, 0 = none; whole-batch, nearest point of its sphere counts) and `$shadowClass` (int; `ShadowCascades::$classMaxDistance`
+  maps class -> metres; the stricter limit wins) replace twin commands. Sun cascades only. `$castShadows` is untouched.
+- **VAT casters** (`vatCasters`, default off): baked-crowd materials cast the shadow of the pose they are drawn in, through `shadow_vat`
+  (`shadow.vert` with `PHPOLYGON_VAT`: the frame fetch of `mesh3d.vert`, instance params from the matrix's w components, sampler-less texture on
+  `VAT_SLOT` where `vatMode()` says so). Off = old behaviour: an instanced VAT batch casts its REST-pose mesh (not "no shadow"), a single VAT
+  `DrawMesh` casts nothing. Sun cascades only (local lights keep the old behaviour).
+- **Static cache** (`staticCache`, default off; `staticCacheAngle` 1 deg, `staticCacheCell` per cascade, default a quarter of the half extent;
+  `staticCacheStagger` max cascades rendered again per frame): `DrawMesh::$shadowStatic` / `DrawMeshInstanced::$shadowStatic` casters go into a cached
+  depth map per cascade. Every frame the cascade is cleared, the cache is copied in (`shadow_copy`: fullscreen quad, `texelFetch` + `gl_FragDepth`,
+  depth test LEQUAL on a target cleared to 1.0 - php-vio has neither a depth copy nor an ALWAYS depth function, and needs neither) and only the other
+  casters, skinned and baked casters are drawn on top. While the cache is valid the cascade keeps its snapped cell centre and the sun direction it was
+  rendered for (shadows lag the sun by at most `staticCacheAngle`; the cascade covers up to half a cell less around the camera). Re-rendered when:
+  the static set changed (same arrays / same Mat4 objects / same command = unchanged; a new Mat4 object counts as a change), the camera left the cell,
+  the sun turned past the angle, `invalidateStaticShadows()`. `staticShadowCacheStats()` says what was rendered. A caster that is edited in place
+  (same objects, other values) is not seen: call `invalidateStaticShadows()`.
+- **Multiview** (`multiview`, default off, not with `staticCache`): all cascades in ONE pass per caster (`shadow_mv`: `view_count` = cascades,
+  `gl_ViewIndex` picks the matrix, layered depth target bound with `VIO_RT_ALL_LAYERS`), then each cascade copies its layer (`shadow_copy_layer`).
+  Needs `VIO_FEATURE_MULTIVIEW`, layered render targets, depth sampling, equal cascade resolutions; any failure falls back to the loop for good.
+  Every caster goes through every view on the GPU (no per-cascade culling there). `multiviewShadowActive()`.
+- **Measured** (2026-11-14, WARP D3D12 software adapter, php-vio 2.44.1 and 2.45.0-dev DLL; the machine was at ~97 % CPU load from other work, and the
+  same configuration varied about 3x between runs, so only the draw counts are robust and the times are alternating-run medians to read as ratios;
+  script outside the repo, 600 static batches x 20 instances, 78 % of them 50-150 m out, `PHPOLYGON_PROFILE=1` sections):
+  - per-cascade culling: shadow draw calls per cascade `[601,601,601]` -> `[151,297,601]` (-42 %); `shadow.draw` 5.36 -> 2.31 ms (first run) and
+    1.63 -> 0.98 ms (second run, other load), `collect` +0.8 ms (7.35 -> 8.14), `submit.shadow` 14.26 -> 11.75 ms. `minCasterTexels` 12/12/12
+    dropped nothing in that scene (every instance is larger): no benefit shown, the limit needs a scene with small props.
+  - static cache: draws `[151,297,601]` -> `[1,1,1]` (only the mover), `shadow.draw` 1.61 -> 0.20 ms, `submit.shadow` 9.58 -> 5.74 ms, `collect` 7.38 -> 4.86 ms.
+  - multiview vs the culled loop: draws 1049 -> 601 in one pass, `shadow.draw` 0.98 -> 0.64 ms but `submit.shadow` 5.85 -> 6.08 ms on 2.44.1 (no
+    win) and 5.64 -> 5.24 ms on 2.45.0; against the unculled loop 1.63 -> 0.69 ms. Nothing here says it beats culling on a CPU-bound hardware frame.
+  - VAT casters (500 / 1000 instances x 25 / 50 batches): `shadow.draw` +0.10 ms, whole `renderToImage` +6 % / +8 % (53.5 -> 56.9 ms, 91.6 -> 99.3 ms);
+    hence default off.
+  GPU time is NOT measured: WARP is a CPU rasteriser and the owner's GPU was in use.
+- **Image tests:** cache-on / multiview against the plain loop differ by 0 pixels (threshold 40 per channel) on WARP, against shadow areas of 487-700 pixels;
+  `assertSameShadows()` allows 5 % of the area and demands the area be above 300 pixels. With the copy pass disabled (`copyStaticShadow()` /
+  `copyShadowLayer()` returning at once) the same tests fail with 237-342 differing pixels: they do see a missing or misplaced copy.
+- **Default render:** a manual capture (`shadow_capture.php`, 3 frames each at Low and Medium, 160x96, WARP D3D12; files in
+  `E:\ClaudeTemp\phpolygon\shadow-baseline\`), hash-identical to `ddeb302` after items 1, 2, 4 and 6 - not a repo test, no spot/point light in it.
+- Tests: `ShadowCascadesTest`, `InstancedBatchCullerCascadeTest` (no GPU); `VioShadowCascadeConfigTest`, `VioShadowCascadeCullTest`,
+  `VioShadowCasterFlagsTest`, `VioShadowVatTest`, `VioShadowStaticCacheTest`, `VioShadowMultiviewTest` (`native-gpu`, shared harness
+  `ShadowRenderHarness`: one renderer per class, shader cache on disk so a run takes seconds instead of minutes on WARP).
 
 ### Body template building blocks (branch `feat/body-template`, 2026-11-13): subdivision, adjacency, landmark warp
 

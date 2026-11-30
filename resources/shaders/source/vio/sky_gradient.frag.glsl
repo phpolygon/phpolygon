@@ -13,6 +13,9 @@ uniform vec3 u_sun_color;
 uniform float u_high_fog;
 // Physical sky weight 0..1 (SetSky::$physicalSky).
 uniform float u_physical_sky;
+// City / horizon glow (SetSky::$cityGlow*): colour premultiplied by intensity (0 = off), e-folding height in sin(elevation).
+uniform vec3 u_city_glow;
+uniform float u_city_glow_height;
 // HDR scene path (FP16 target tonemapped on resolve). The gradient colours are
 // authored display-referred, so under HDR emit the LINEAR value that the
 // resolve's ACES+gamma maps back to them — keeping the base sky pixel-identical.
@@ -166,6 +169,12 @@ void main() {
         float belt = exp(-pow((elevation - 0.12) / 0.06, 2.0));
         color = mix(color, color * vec3(0.78, 0.82, 0.95), shadowBand * anti * 0.5 * low);
         color += vec3(0.30, 0.14, 0.18) * belt * anti * 0.5 * low;
+    }
+
+    // City glow: a band of scattered ground light, strongest at the horizon, fading upwards; it stops at the
+    // ground a little below the horizon. A branch, not a multiply by zero: a sky without glow runs unchanged code.
+    if (max(u_city_glow.r, max(u_city_glow.g, u_city_glow.b)) > 0.0) {
+        color += u_city_glow * exp(-max(elevation, 0.0) / u_city_glow_height) * smoothstep01(-0.08, 0.0, elevation);
     }
 
     // High fog: a grey stratus veil, the sky loses its depth and blue.

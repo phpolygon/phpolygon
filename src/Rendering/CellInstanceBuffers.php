@@ -210,7 +210,12 @@ final class CellInstanceBuffers
         foreach ($this->cells[$cell] ?? [] as $buf) {
             $freed += $buf->count;
             $this->bytes -= strlen($buf->data);
-            $this->sink?->release($buf->key());
+            if (!$this->sink instanceof GroupedInstanceBufferSink) {
+                $this->sink?->release($buf->key());
+            }
+        }
+        if ($this->sink instanceof GroupedInstanceBufferSink && isset($this->cells[$cell])) {
+            $this->sink->releaseGroup($cell);
         }
         $this->instances -= $freed;
         unset($this->cells[$cell]);
@@ -333,13 +338,27 @@ final class CellInstanceBuffers
             $buf->loose = 0;
         }
         if ($this->sink !== null) {
-            if ($buf->dirtyBytes() > 0) {
-                $buf->capacity = max($buf->capacity, strlen($buf->data));
+            $len = strlen($buf->data);
+            if ($this->sink instanceof GroupedInstanceBufferSink) {
+                if ($buf->capacity === 0) {
+                    $this->sink->assignGroup($buf->key(), $buf->cell);
+                    $buf->capacity = $len;
+                    $this->sink->write($buf->key(), 0, $buf->data, $buf->capacity);
+                } elseif ($len > $buf->capacity) {
+                    // Grown past its slot: the sink relocates it, so it gets every byte. Doubling
+                    // keeps a buffer that keeps appending from being rewritten every time.
+                    $buf->capacity = intdiv(max($len, $buf->capacity * 2) + self::MATRIX_BYTES - 1, self::MATRIX_BYTES) * self::MATRIX_BYTES;
+                    $this->sink->write($buf->key(), 0, $buf->data, $buf->capacity);
+                } elseif ($buf->dirtyBytes() > 0) {
+                    $this->sink->write($buf->key(), $buf->dirtyFrom, substr($buf->data, $buf->dirtyFrom, $buf->dirtyBytes()), $buf->capacity);
+                }
+            } elseif ($buf->dirtyBytes() > 0) {
+                $buf->capacity = max($buf->capacity, $len);
                 $this->sink->write($buf->key(), $buf->dirtyFrom, substr($buf->data, $buf->dirtyFrom, $buf->dirtyBytes()), $buf->capacity);
             }
-        } else {
-            $buf->admittedData = $buf->data;
         }
+        // The snapshot the packed fallback (and a sink command's string) reads; shares the live string until an edit.
+        $buf->admittedData = $buf->data;
         $buf->admittedCount = $buf->count;
         $buf->admittedExtents = $buf->extents;
         $buf->clearDirty();
@@ -353,7 +372,7 @@ final class CellInstanceBuffers
             $bounds = BatchBounds::sphereOfExtents($buf->admittedExtents, $radius);
         }
         if ($this->sink !== null) {
-            return $this->sink->drawCommand($buf->key(), $buf->meshId, $buf->materialId, $buf->admittedCount, $bounds);
+            return $this->sink->drawCommand($buf->key(), $buf->meshId, $buf->materialId, $buf->admittedCount, $bounds, $buf->admittedData ?? '');
         }
 
         // The admitted snapshot, not the live string: the live one may hold changes the budget has not let through yet.

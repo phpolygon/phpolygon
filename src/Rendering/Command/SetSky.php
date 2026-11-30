@@ -91,6 +91,20 @@ final class SetSky
          * over again, so the night keeps its designed colours.
          */
         public readonly float $physicalSky = 0.0,
+        /**
+         * City / horizon glow: light of a lit settlement (or any ground source) scattered into the low sky, a band
+         * that is strongest at the horizon and fades upwards, independent of the sun. Colour and intensity are
+         * display-referred like the gradient colours and are ADDED to the sky (intensity 0 = off, the previous
+         * look, with the shader branch skipped). Use it for the night glow of a city instead of tinting
+         * $horizonColor, which also colours the sun-lit day sky and the below-horizon blend.
+         */
+        public readonly Color $cityGlowColor = new Color(1.0, 0.55, 0.25),
+        public readonly float $cityGlowIntensity = 0.0,
+        /**
+         * Extent of the glow band as the sine of the elevation (the e-folding height): 0.25 reaches about 15 degrees
+         * up before it falls to 37 %, 0.1 hugs the horizon.
+         */
+        public readonly float $cityGlowHeight = 0.25,
     ) {}
 
     /** Cloud drift distance the renderer applies (see $cloudOffset). */

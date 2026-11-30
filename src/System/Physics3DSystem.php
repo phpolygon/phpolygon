@@ -16,7 +16,9 @@ use PHPolygon\Geometry\MeshRegistry;
 use PHPolygon\Math\Mat4;
 use PHPolygon\Math\Vec3;
 use PHPolygon\Physics\BVH;
+use PHPolygon\Physics\CellColliderGrid;
 use PHPolygon\Physics\CollisionMath;
+use PHPolygon\Physics\GroundQuery;
 use PHPolygon\Physics\OrientedBox;
 use PHPolygon\Physics\StepAssist;
 use PHPolygon\Physics\Triangle;
@@ -73,10 +75,80 @@ class Physics3DSystem extends AbstractSystem
      */
     private array $wedged = [];
 
+    /**
+     * Entity id the characters' ground/support is reported under for a box of the collider source (id n of the grid is
+     * `GRID_BOX_ENTITY_BASE - n`) and for its triangles. Negative, so it can never be an ECS entity: {@see \PHPolygon\Physics\GroundProbe}
+     * answers null for them ("solid ground, but nothing the ECS can name").
+     */
+    public const int GRID_BOX_ENTITY_BASE = -2;
+    public const int GRID_TRIANGLES_ENTITY = -1;
+
+    private ?CellColliderGrid $colliderGrid = null;
+
+    private float $gridMargin = 6.0;
+
+    private float $gridVerticalMargin = 12.0;
+
+    /**
+     * Collider region of the grid the current tick collides against, rebuilt when a character leaves it or the grid changes.
+     *
+     * @var array{rev: int, min: array{float, float, float}, max: array{float, float, float}, boxes: list<array{entityId: int, min: Vec3, max: Vec3}>, mesh: array{entityId: int, bvh: BVH}|null}|null
+     */
+    private ?array $gridRegion = null;
+
+    private bool $voidGuard = false;
+
+    /**
+     * Characters held in place this tick because nothing lies below them, by entity id.
+     *
+     * @var array<int, true>
+     */
+    private array $voided = [];
+
     public function __construct(?Vec3 $gravity = null, float $groundPlaneY = 0.0)
     {
         $this->gravity = $gravity ?? new Vec3(0.0, -9.81, 0.0);
         $this->groundPlaneY = $groundPlaneY;
+    }
+
+    /**
+     * Let the characters collide with the static boxes and triangles of a {@see CellColliderGrid} (a streamed world that does
+     * not make an entity per collider), next to the ECS colliders. The controller then does for them what it does for entities:
+     * step-up on boxes and triangle edges, ramps and stairs, snap-down, swept landing.
+     *
+     * Each tick the grid is queried once for a region around the physics-driven characters ($margin metres around them, $verticalMargin
+     * above and below) and that region (boxes as AABBs, triangles as one BVH) is reused until a character leaves it or the grid
+     * changes ({@see CellColliderGrid::revision()}), so a standing or walking character costs no query most ticks. Several
+     * characters share one region (the union of their boxes): meant for the player(s) of one area, not for a crowd spread over
+     * the world. Triangles must be wound so that their normal points to the free side (counter-clockwise seen from there), like a
+     * mesh collider. Grid colliders are reported as ground under negative entity ids ({@see GRID_BOX_ENTITY_BASE}).
+     *
+     * Pass null to go back to ECS colliders only (the default; nothing changes without a source).
+     */
+    public function setColliderSource(?CellColliderGrid $grid, float $margin = 6.0, float $verticalMargin = 12.0): void
+    {
+        $this->colliderGrid = $grid;
+        $this->gridMargin = max(1.0, $margin);
+        $this->gridVerticalMargin = max(2.0, $verticalMargin);
+        $this->gridRegion = null;
+    }
+
+    public function colliderSource(): ?CellColliderGrid
+    {
+        return $this->colliderGrid;
+    }
+
+    /**
+     * Hold a character that has NOTHING below it (no box, triangle, mesh or heightmap within 600 m under its feet, any cell it
+     * would stand on has not streamed in yet) instead of letting it fall out of the world: physics skips it, its velocity is
+     * zeroed and {@see CharacterController3D::$voidTicks} counts the ticks. It resumes by itself when a support appears below.
+     * The ground plane ({@see __construct()}'s `$groundPlaneY`) does NOT count as support for this check: it is the safety net
+     * the guard replaces, so the guard wins over a plane that lies above the void. A character moving up (a jump) is never held.
+     * Off by default: without it nothing changes.
+     */
+    public function setVoidGuard(bool $enabled): void
+    {
+        $this->voidGuard = $enabled;
     }
 
     public function setGravity(Vec3 $gravity): void
@@ -112,6 +184,20 @@ class Physics3DSystem extends AbstractSystem
             PerfProfiler::end();
         }
 
+        $this->voided = [];
+        if ($this->colliderGrid !== null || $this->voidGuard) {
+            $this->prepareStreamedCharacters($world, $dt, $staticColliders, $meshColliders, $rotatedBoxes);
+        }
+        if ($this->colliderGrid !== null) {
+            $region = $this->gridRegion($world, $dt);
+            if ($region !== null) {
+                $staticColliders = [...$staticColliders, ...$region['boxes']];
+                if ($region['mesh'] !== null) {
+                    $meshColliders[] = $region['mesh'];
+                }
+            }
+        }
+
         $assist = new StepAssist($staticColliders, $meshColliders, $rotatedBoxes);
         $walkers = $this->walkers($world, $dt);
         $this->wedged = [];
@@ -135,6 +221,158 @@ class Physics3DSystem extends AbstractSystem
         } finally {
             PerfProfiler::end();
         }
+    }
+
+    /**
+     * Push characters out of colliders they were teleported into, and mark the ones the void guard holds. Runs before the
+     * collider lists are extended with the grid region: both questions read the grid directly (a push-out reaches 24 m, a
+     * support may lie hundreds of metres below), the ECS lists are the ones of this tick.
+     *
+     * @param list<array{entityId: int, min: Vec3, max: Vec3}> $staticColliders
+     * @param list<array{entityId: int, bvh: BVH}> $meshColliders
+     * @param list<array{entityId: int, box: OrientedBox}> $rotatedBoxes
+     */
+    private function prepareStreamedCharacters(World $world, float $dt, array $staticColliders, array $meshColliders, array $rotatedBoxes): void
+    {
+        $query = null;
+        /** @var array<int, CharacterController3D> $pool */
+        $pool = $world->componentPool(CharacterController3D::class);
+        foreach ($pool as $entityId => $controller) {
+            if (!$controller->isPhysicsActive() || ($controller->pushOutTicks <= 0 && !$this->voidGuard)) {
+                continue;
+            }
+            $transform = $world->tryGetComponent($entityId, Transform3D::class);
+            if (!$transform instanceof Transform3D) {
+                continue;
+            }
+            $query ??= new GroundQuery(
+                $this->colliderGrid,
+                $staticColliders,
+                $meshColliders,
+                $rotatedBoxes,
+                fn (float $x, float $z): ?float => $this->heightmapHeight($world, $x, $z),
+            );
+            $half = $controller->height / 2.0;
+
+            if ($controller->pushOutTicks > 0) {
+                $controller->pushOutTicks--;
+                // Every tick while armed, before the regular resolution: the colliders around a teleport target stream in over
+                // several frames, and the box resolution would shove a character a building appears around DOWN into the
+                // floor (the shortest way out) before a later check could see it. The test is one box query when free; the
+                // ring search only runs when the body really overlaps a solid.
+                // Judged at where the physics last left the character, not at the transform: game code has already added this
+                // frame's wanted move to the transform, and a walk into a wall would put the body a few cm inside the box and
+                // read as "trapped". Right after a teleport there is no settled position, and the transform is the truth.
+                $at = $controller->settledPosition ?? $transform->position;
+                $free = $query->pushOut(
+                    $at->x,
+                    $at->y - $half,
+                    $at->z,
+                    $controller->radius,
+                    $controller->height,
+                    $controller->stepHeight,
+                );
+                if ($free !== null) {
+                    $transform->position = new Vec3($free[0], $free[1] + $half, $free[2]);
+                    $transform->worldMatrix = $transform->getLocalMatrix();
+                    $controller->velocity = Vec3::zero();
+                    $controller->settledPosition = $transform->position;
+                    $controller->stepDebt = null;
+                    $controller->pushedOut++;
+                }
+            }
+
+            if ($this->voidGuard) {
+                $feet = $transform->position->y - $half;
+                $support = $query->highest($transform->position->x, $transform->position->z, $controller->radius, $feet + $controller->stepHeight + 0.05);
+                if ($support === null && $controller->velocity->y <= 0.0) {
+                    $this->voided[$entityId] = true;
+                    $controller->voidTicks++;
+                    $controller->velocity = new Vec3($controller->velocity->x, 0.0, $controller->velocity->z);
+                    $controller->isGrounded = false;
+                } else {
+                    $controller->voidTicks = 0;
+                }
+            }
+        }
+    }
+
+    /** Terrain height of the populated heightmaps at (x, z), null where none covers the point. */
+    private function heightmapHeight(World $world, float $x, float $z): ?float
+    {
+        foreach ($world->query(HeightmapCollider3D::class) as $entity) {
+            $hm = $entity->get(HeightmapCollider3D::class);
+            if (!$hm->isPopulated()
+                || $x < $hm->worldMinX || $x > $hm->worldMaxX || $z < $hm->worldMinZ || $z > $hm->worldMaxZ
+            ) {
+                continue;
+            }
+
+            return $hm->getHeightAt($x, $z);
+        }
+
+        return null;
+    }
+
+    /**
+     * The grid colliders around the physics-driven characters, as the lists the controller collides with. Cached until a
+     * character leaves the region or the grid changes.
+     *
+     * @return array{boxes: list<array{entityId: int, min: Vec3, max: Vec3}>, mesh: array{entityId: int, bvh: BVH}|null}|null
+     */
+    private function gridRegion(World $world, float $dt): ?array
+    {
+        $grid = $this->colliderGrid;
+        if ($grid === null) {
+            return null;
+        }
+        $nMin = [INF, INF, INF];
+        $nMax = [-INF, -INF, -INF];
+        $any = false;
+        /** @var array<int, CharacterController3D> $pool */
+        $pool = $world->componentPool(CharacterController3D::class);
+        foreach ($pool as $entityId => $controller) {
+            if (!$controller->isPhysicsActive()) {
+                continue;
+            }
+            $transform = $world->tryGetComponent($entityId, Transform3D::class);
+            if (!$transform instanceof Transform3D) {
+                continue;
+            }
+            $any = true;
+            $p = $transform->position;
+            $half = $controller->height / 2.0;
+            // What one tick can reach: the radius, a metre of walking and the speed of the character.
+            $reach = $controller->radius + 1.0 + max(abs($controller->velocity->x), abs($controller->velocity->z)) * $dt * self::MAX_SUBSTEPS;
+            $nMin = [min($nMin[0], $p->x - $reach), min($nMin[1], $p->y - $half - 2.0 - abs($controller->velocity->y) * $dt), min($nMin[2], $p->z - $reach)];
+            $nMax = [max($nMax[0], $p->x + $reach), max($nMax[1], $p->y + $half + 2.0 + abs($controller->velocity->y) * $dt), max($nMax[2], $p->z + $reach)];
+        }
+        if (!$any) {
+            return null;
+        }
+
+        $r = $this->gridRegion;
+        if ($r === null || $r['rev'] !== $grid->revision()
+            || $nMin[0] < $r['min'][0] || $nMin[1] < $r['min'][1] || $nMin[2] < $r['min'][2]
+            || $nMax[0] > $r['max'][0] || $nMax[1] > $r['max'][1] || $nMax[2] > $r['max'][2]
+        ) {
+            $min = [$nMin[0] - $this->gridMargin, $nMin[1] - $this->gridVerticalMargin, $nMin[2] - $this->gridMargin];
+            $max = [$nMax[0] + $this->gridMargin, $nMax[1] + $this->gridVerticalMargin, $nMax[2] + $this->gridMargin];
+            $boxes = [];
+            foreach ($grid->queryBoxes($min[0], $min[1], $min[2], $max[0], $max[1], $max[2]) as $b) {
+                $boxes[] = ['entityId' => self::GRID_BOX_ENTITY_BASE - $b[0], 'min' => new Vec3($b[1], $b[2], $b[3]), 'max' => new Vec3($b[4], $b[5], $b[6])];
+            }
+            $triangles = $grid->queryTriangleObjects($min[0], $min[1], $min[2], $max[0], $max[1], $max[2]);
+            $this->gridRegion = $r = [
+                'rev' => $grid->revision(),
+                'min' => $min,
+                'max' => $max,
+                'boxes' => $boxes,
+                'mesh' => $triangles === [] ? null : ['entityId' => self::GRID_TRIANGLES_ENTITY, 'bvh' => BVH::build($triangles)],
+            ];
+        }
+
+        return ['boxes' => $r['boxes'], 'mesh' => $r['mesh']];
     }
 
     /**
@@ -228,6 +466,12 @@ class Physics3DSystem extends AbstractSystem
             if (!$controller->isPhysicsActive()) {
                 $this->updateNonPhysicsState($world, $controller, $transform, $dt);
                 $controller->settledPosition = null;
+                continue;
+            }
+
+            // Nothing below (a streamed cell has not arrived): held in place, see setVoidGuard().
+            if (isset($this->voided[$entity->id])) {
+                $controller->settledPosition = $transform->position;
                 continue;
             }
 

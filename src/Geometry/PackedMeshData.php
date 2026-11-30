@@ -268,6 +268,54 @@ final class PackedMeshData
     }
 
     /**
+     * Largest distance of a vertex from the local origin (what a batch bound adds
+     * around each instance), measured on the packed positions in chunks: no
+     * float array of the whole mesh is built.
+     */
+    public function originRadius(): float
+    {
+        return $this->maxDistanceFrom(0.0, 0.0, 0.0);
+    }
+
+    /**
+     * Tightest sphere around the centre of the bounding box, the same sphere
+     * {@see \PHPolygon\Rendering\MeshBounds::localSphere()} builds from arrays.
+     *
+     * @return array{cx: float, cy: float, cz: float, radius: float}
+     */
+    public function localSphere(): array
+    {
+        if ($this->vertexCount === 0) {
+            return ['cx' => 0.0, 'cy' => 0.0, 'cz' => 0.0, 'radius' => 0.0];
+        }
+        $cx = ($this->bounds[0] + $this->bounds[3]) * 0.5;
+        $cy = ($this->bounds[1] + $this->bounds[4]) * 0.5;
+        $cz = ($this->bounds[2] + $this->bounds[5]) * 0.5;
+
+        return ['cx' => $cx, 'cy' => $cy, 'cz' => $cz, 'radius' => $this->maxDistanceFrom($cx, $cy, $cz)];
+    }
+
+    private function maxDistanceFrom(float $cx, float $cy, float $cz): float
+    {
+        $rSq = 0.0;
+        $chunk = 4096;
+        for ($start = 0; $start < $this->vertexCount; $start += $chunk) {
+            $p = self::sliceFloats($this->positions, $start * 3, min($chunk, $this->vertexCount - $start) * 3);
+            for ($i = 0, $n = count($p); $i + 2 < $n; $i += 3) {
+                $dx = $p[$i] - $cx;
+                $dy = $p[$i + 1] - $cy;
+                $dz = $p[$i + 2] - $cz;
+                $d = $dx * $dx + $dy * $dy + $dz * $dz;
+                if ($d > $rSq) {
+                    $rSq = $d;
+                }
+            }
+        }
+
+        return sqrt($rSq);
+    }
+
+    /**
      * Position, normal and uv interleaved per vertex as float32 (32 bytes per
      * vertex): the layout the renderer builds for `vio_mesh()`. A PHP loop,
      * built for a worker; zero normals / uvs stand in for missing streams.

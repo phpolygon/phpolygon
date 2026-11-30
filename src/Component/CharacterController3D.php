@@ -73,6 +73,24 @@ class CharacterController3D extends AbstractComponent
     #[Hidden]
     public ?Vec3 $stepDebt = null;
 
+    /**
+     * Physics ticks left in which a character that stands inside a solid box is moved to the nearest free standing spot
+     * ({@see requestPushOut()}). Counts down by itself; 0 = no check.
+     */
+    #[Hidden]
+    public int $pushOutTicks = 0;
+
+    /** Push-outs done so far (tools, tests). */
+    #[Hidden]
+    public int $pushedOut = 0;
+
+    /**
+     * Ticks in a row the character was held by the void guard ({@see \PHPolygon\System\Physics3DSystem::setVoidGuard()}): there
+     * was nothing below it. 0 while it has support.
+     */
+    #[Hidden]
+    public int $voidTicks = 0;
+
     // --- State & coupling ---
 
     #[Hidden]
@@ -144,6 +162,36 @@ class CharacterController3D extends AbstractComponent
         $this->velocity = Vec3::zero();
         $this->isGrounded = false;
         $this->groundEntityId = null;
+    }
+
+    /**
+     * Ask the physics to check, for the next `$ticks` physics ticks (one per `update()`), whether
+     * the character stands inside a solid box and to move it to the nearest free standing spot if so. For a teleport into a
+     * streamed world: the colliders around the target arrive over several frames, so one check at the moment of the jump would
+     * see nothing. Needs the physics system to know the colliders (ECS boxes, or a
+     * {@see \PHPolygon\System\Physics3DSystem::setColliderSource() collider source}).
+     */
+    public function requestPushOut(int $ticks = 240): void
+    {
+        $this->pushOutTicks = max(0, $ticks);
+    }
+
+    /**
+     * Place the character at a new position as a teleport: the transform is set, the velocity and any pending step debt are
+     * cleared, the character is not grounded until the physics lands it, the void count restarts, and
+     * {@see requestPushOut()} is armed.
+     */
+    public function teleportTo(Transform3D $transform, Vec3 $position, int $pushOutTicks = 240): void
+    {
+        $transform->position = $position;
+        $transform->worldMatrix = $transform->getLocalMatrix();
+        $this->velocity = Vec3::zero();
+        $this->isGrounded = false;
+        $this->groundEntityId = null;
+        $this->settledPosition = null;
+        $this->stepDebt = null;
+        $this->voidTicks = 0;
+        $this->requestPushOut($pushOutTicks);
     }
 
     /**

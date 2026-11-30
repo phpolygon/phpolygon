@@ -126,7 +126,8 @@ final class RuntimePool
 
             $results = [];
             foreach ($futures as $future) {
-                $results[] = $future?->value();
+                // The worker is alive here: copy its strings out before they can dangle (see WorkerValue).
+                $results[] = WorkerValue::own($future?->value());
             }
 
             return $results;

@@ -12,6 +12,7 @@ use PHPolygon\Rendering\Effect2D\EffectRenderer2DInterface;
 use PHPolygon\Rendering\Effects\EffectRegistry;
 use PHPolygon\Rendering\Quality\BenchmarkResult;
 use PHPolygon\Rendering\Quality\GraphicsAutoTuner;
+use PHPolygon\Rendering\Quality\HostLoadProbe;
 use PHPolygon\Rendering\Quality\QualityMode;
 use PHPolygon\Rendering\Quality\TourBenchmark;
 use PHPolygon\Log\Log;
@@ -52,11 +53,20 @@ class GraphicsSettingsManager
      */
     private ?string $thermalHint = null;
 
+    /** Calibration runs that were discarded for system load before the engine stops asking at start-up. */
+    public const MAX_DISCARDED_CALIBRATIONS = 3;
+
+    /** 'ok' | 'discarded' (measured under load, settings unchanged) | null (no calibration recorded). Persisted under "calibration". */
+    private ?string $calibrationStatus = null;
+    private int $discardedCalibrations = 0;
+
     public function __construct(
         string $path = 'saves/graphics.json',
         ?GraphicsSettings $defaults = null,
     ) {
-        $this->path = $path;
+        // A relative path is fixed against the working directory NOW (the config docblock always said so): a game that
+        // changes its directory later must still find, and write, the same file.
+        $this->path = self::absolute($path);
         $this->settings = $defaults ?? new GraphicsSettings();
         $this->hardwareFingerprint = self::computeHardwareFingerprint();
         $this->load();
@@ -270,10 +280,83 @@ class GraphicsSettingsManager
         if ($this->engine === null) {
             throw new \RuntimeException('GraphicsSettingsManager::recalibrate requires bindEngine() first');
         }
-        $tuner = new GraphicsAutoTuner($this->engine, $this);
+        $config = $this->engine->getConfig();
+        $tuner = new GraphicsAutoTuner(
+            $this->engine,
+            $this,
+            $config->calibrationFloor,
+            // A headless engine measures a synthetic estimate: no load check unless a probe was given on purpose.
+            $config->calibrationMaxLoad > 0.0 ? ($config->calibrationLoadProbe ?? ($config->headless ? null : new HostLoadProbe())) : null,
+            $config->calibrationMaxLoad,
+        );
+        $before = $this->settings;
         $result = $tuner->calibrate($this->settings->targetFps, $custom);
-        $this->update(fn(): GraphicsSettings => $result->finalSettings);
+
+        // The tuner only previewed its tiers. Settle on the outcome and write the file ONCE, also when nothing
+        // differs from the defaults (the first tier met the target): update() would skip that and no file appeared.
+        if ($result->finalSettings !== $this->settings) {
+            $this->previewSettings($result->finalSettings);
+        }
+        if ($result->discardedForLoad) {
+            $this->calibrationStatus = 'discarded';
+            $this->discardedCalibrations++;
+        } else {
+            $this->calibrationStatus = 'ok';
+            $this->discardedCalibrations = 0;
+        }
+        $this->save();
+        if (!self::settingsEqual($before, $this->settings)) {
+            $this->events?->dispatch(new GraphicsSettingsChanged(previous: $before, current: $this->settings));
+        }
+
         return $result;
+    }
+
+    /**
+     * Apply $next to the settings and the renderer without writing graphics.json: for trial settings (the calibration's
+     * tiers) and anything else that must not become the player's saved choice. Emits no event; the one that decides
+     * the outcome persists with {@see save()}.
+     */
+    public function previewSettings(GraphicsSettings $next): void
+    {
+        if (self::settingsEqual($this->settings, $next)) {
+            return;
+        }
+        $this->settings = $next;
+        $this->applyToRenderer();
+    }
+
+    /**
+     * Whether the engine should run the first-launch calibration now: no graphics.json yet, or the last calibration was
+     * discarded because the machine was busy (up to {@see MAX_DISCARDED_CALIBRATIONS} times, then the settings stand).
+     */
+    public function needsCalibration(): bool
+    {
+        // QualityMode::Off: "no automatic adjustments, no first-launch calibration".
+        if ($this->settings->mode === QualityMode::Off) {
+            return false;
+        }
+        if (!file_exists($this->path)) {
+            return true;
+        }
+
+        return $this->calibrationStatus === 'discarded' && $this->discardedCalibrations < self::MAX_DISCARDED_CALIBRATIONS;
+    }
+
+    /** 'ok', 'discarded' or null (never calibrated through the engine, or an older save). */
+    public function calibrationStatus(): ?string
+    {
+        return $this->calibrationStatus;
+    }
+
+    private static function absolute(string $path): string
+    {
+        if ($path === '' || preg_match('~^([A-Za-z]:)?[\\\\/]~', $path) === 1) {
+            return $path;
+        }
+        $cwd = getcwd();
+
+        return $cwd === false ? $path : $cwd . DIRECTORY_SEPARATOR . $path;
     }
 
     /**
@@ -307,6 +390,14 @@ class GraphicsSettingsManager
         if (is_string($hint) && $hint !== '') {
             $this->thermalHint = $hint;
         }
+
+        $calibration = $decoded['calibration'] ?? null;
+        if (is_array($calibration)) {
+            $status = $calibration['status'] ?? null;
+            $this->calibrationStatus = $status === 'ok' || $status === 'discarded' ? $status : null;
+            $discarded = $calibration['discarded'] ?? 0;
+            $this->discardedCalibrations = is_int($discarded) ? max(0, $discarded) : 0;
+        }
     }
 
     public function save(): void
@@ -318,6 +409,9 @@ class GraphicsSettingsManager
         ];
         if ($this->thermalHint !== null) {
             $payload['thermalHint'] = $this->thermalHint;
+        }
+        if ($this->calibrationStatus !== null) {
+            $payload['calibration'] = ['status' => $this->calibrationStatus, 'discarded' => $this->discardedCalibrations];
         }
         $dir = dirname($this->path);
         if (!is_dir($dir)) {

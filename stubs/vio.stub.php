@@ -9,6 +9,7 @@ class VioShader {}
 class VioPipeline {}
 class VioMesh {}
 class VioBuffer {}
+class VioInstanceBuffer {}
 class VioTexture {}
 class VioFont {}
 class VioFontFace {}
@@ -856,3 +857,12 @@ const VIO_FEATURE_SHADING_RATE_IMAGE = 53;
 const VIO_FEATURE_DEPTH_MIPMAPS = 63;
 const VIO_DEPTH_REDUCE_MAX = 0;
 const VIO_FEATURE_WORK_GRAPHS = 58;
+
+/** Persistent instance buffer (php-vio with vio_instance_buffer): packed mat4 instances that live on the GPU. */
+function vio_instance_buffer(VioContext $context, string $data, int $capacity = 0): VioInstanceBuffer|false {}
+function vio_instance_buffer_update(VioInstanceBuffer $buffer, string $data, int $offset = 0): bool {}
+/** @return array{bytes: int, instances: int, native: bool} */
+function vio_instance_buffer_info(VioInstanceBuffer $buffer): array {}
+function vio_draw_instanced_buffer(VioContext $context, VioMesh $mesh, VioInstanceBuffer $buffer, int $instanceCount, int $firstInstance = 0): void {}
+const VIO_INDEX_UINT16 = 2;
+const VIO_INDEX_UINT32 = 4;

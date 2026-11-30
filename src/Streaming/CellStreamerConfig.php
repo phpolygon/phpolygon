@@ -78,6 +78,65 @@ final readonly class CellStreamerConfig
         $this->lodByRing = $lodByRing;
     }
 
+    /**
+     * A copy with some tuning replaced (for {@see CellStreamer::reconfigure()}). Changing `loadRadius` without `unloadRadius`
+     * keeps the hysteresis gap the config had. Cell size, origin and grid extent cannot change this way: they define what a
+     * cell key means.
+     *
+     * @param list<int>|null $lodByRing
+     */
+    public function with(
+        ?int $loadRadius = null,
+        ?int $unloadRadius = null,
+        ?array $lodByRing = null,
+        ?int $prefetchRadius = null,
+        ?float $prefetchDistance = null,
+        ?float $prefetchPenalty = null,
+        ?int $maxInFlight = null,
+        ?int $maxRequestsPerFrame = null,
+        ?int $uploadBudgetBytes = null,
+        ?float $frameBudgetMs = null,
+        ?int $maxRetries = null,
+    ): self {
+        $load = $loadRadius ?? $this->loadRadius;
+
+        return new self(
+            $this->cellSize,
+            $load,
+            $unloadRadius ?? $load + ($this->unloadRadius - $this->loadRadius),
+            $lodByRing ?? $this->lodByRing,
+            $prefetchRadius ?? $this->prefetchRadius,
+            $prefetchDistance ?? $this->prefetchDistance,
+            $prefetchPenalty ?? $this->prefetchPenalty,
+            $maxInFlight ?? $this->maxInFlight,
+            $maxRequestsPerFrame ?? $this->maxRequestsPerFrame,
+            $uploadBudgetBytes ?? $this->uploadBudgetBytes,
+            $frameBudgetMs ?? $this->frameBudgetMs,
+            $maxRetries ?? $this->maxRetries,
+            $this->gridWidth,
+            $this->gridHeight,
+            $this->originX,
+            $this->originZ,
+        );
+    }
+
+    /**
+     * Names of the settings that differ from $other (same names as the constructor arguments).
+     *
+     * @return list<string>
+     */
+    public function diff(self $other): array
+    {
+        $out = [];
+        foreach (get_object_vars($this) as $name => $value) {
+            if ($other->{$name} !== $value) {
+                $out[] = $name;
+            }
+        }
+
+        return $out;
+    }
+
     public function lodForRing(int $ring): int
     {
         return $this->lodByRing[min($ring, count($this->lodByRing) - 1)];

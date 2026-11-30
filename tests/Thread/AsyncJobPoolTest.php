@@ -45,7 +45,7 @@ class AsyncJobPoolTest extends TestCase
 
     private function registerAll(AsyncJobPool $pool): void
     {
-        foreach (['echo', 'square', 'boom', 'spin', 'alloc', 'memoryLimit', 'cacheProbe', 'packFloats'] as $name) {
+        foreach (['echo', 'square', 'boom', 'spin', 'alloc', 'memoryLimit', 'cacheProbe', 'packFloats', 'literals'] as $name) {
             $pool->register($name, StreamingTestJobs::class . '::' . $name);
         }
     }
@@ -359,6 +359,108 @@ class AsyncJobPoolTest extends TestCase
         $this->assertIsString($r->value);
         $this->assertSame(1_000_000, strlen($r->value));
         $this->assertSame([0.0, 0.5, 1.0], array_values(unpack('g3', $r->value)));
+    }
+
+    /**
+     * ext-parallel returns a worker's compile-time literal strings (values and array keys) by pointer into the worker's own
+     * interned table, which is freed with the worker: after shutdown() or a recycle they read as whatever reuses the page
+     * (and a static cache keyed by one crashes the process at exit, 0xC0000005). The pool hands out owned copies.
+     */
+    public function testResultStringsOutliveTheirWorker(): void
+    {
+        $pool = $this->threaded(1);
+        $pool->submit('lit', 0, 1, 'literals', 20);
+        $r = $pool->drain(20.0)[0];
+        $pool->shutdown();
+
+        // Churn the heap so freed worker pages are reused.
+        $junk = [];
+        for ($i = 0; $i < 150_000; $i++) {
+            $junk[] = str_repeat('z', 64) . $i;
+        }
+
+        $this->assertIsArray($r->value);
+        $this->assertCount(20, $r->value);
+        foreach ($r->value as $i => $entry) {
+            $this->assertSame(['mat', 'tag', 'nested', 'n'], array_keys($entry));
+            $this->assertSame('ns_glass_blue_literal', $entry['mat']);
+            $this->assertSame('plain_literal', $entry['tag']);
+            $this->assertSame(['inner_key' => 'inner_literal_value'], $entry['nested']);
+            $this->assertSame($i, $entry['n']);
+        }
+        $this->assertCount(150_000, $junk);
+    }
+
+    // ---- lanes (the handler name) --------------------------------------
+
+    public function testCollectOfOneLaneLeavesTheOthersResultsForTheirOwnCollector(): void
+    {
+        $pool = $this->inline();
+        $pool->submit('a', 0, 1, 'square', 3);
+        $pool->submit('b', 0, 1, 'echo', 'x');
+
+        $squares = $pool->collect(PHP_INT_MAX, 'square');
+        $this->assertCount(1, $squares);
+        $this->assertSame('square', $squares[0]->handler);
+        $this->assertSame(9, $squares[0]->value);
+
+        $rest = $pool->collect();
+        $this->assertCount(1, $rest);
+        $this->assertSame('echo', $rest[0]->handler);
+        $this->assertSame('x', $rest[0]->value);
+    }
+
+    public function testALaneFloorCancelsAndRefusesOnlyThatLane(): void
+    {
+        $pool = $this->inline(0);
+        $pool->submit('a', 0, 1, 'square', 2);
+        $pool->submit('b', 0, 1, 'echo', 'kept');
+
+        $this->assertSame(1, $pool->cancelOlderThan(5, 'square'));
+        $this->assertSame(5, $pool->epochFloor('square'));
+        $this->assertLessThan(5, $pool->epochFloor('echo'));
+        $this->assertFalse($pool->submit('a2', 0, 4, 'square', 2), 'below the lane floor');
+        $this->assertTrue($pool->submit('b2', 0, 1, 'echo', 'still fine'), 'another lane is unaffected');
+        $this->assertSame(2, $pool->pendingCount());
+    }
+
+    public function testTheSameKeyInTwoLanesIsNotADuplicate(): void
+    {
+        $pool = $this->inline();
+
+        $this->assertTrue($pool->submit('cell', 0, 1, 'square', 2));
+        $this->assertTrue($pool->submit('cell', 0, 1, 'echo', 2));
+        $this->assertFalse($pool->submit('cell', 0, 1, 'echo', 2));
+    }
+
+    public function testAGlobalFloorStillAppliesToEveryLane(): void
+    {
+        $pool = $this->inline(0);
+        $pool->submit('a', 0, 1, 'square', 2);
+        $pool->submit('b', 0, 1, 'echo', 2);
+
+        $this->assertSame(2, $pool->cancelOlderThan(3));
+        $this->assertSame(3, $pool->epochFloor('echo'));
+        $this->assertFalse($pool->submit('c', 0, 2, 'square', 2));
+    }
+
+    public function testACancelledRunningJobFreesItsSlotSoTheSameJobCanBeAskedForAgain(): void
+    {
+        $pool = $this->threaded(1, '512M', 30.0, 1);
+        $pool->submit('cell', 0, 1, 'spin', 400);
+        $pool->collect();
+        $deadline = hrtime(true) + 50_000_000;
+        while (hrtime(true) < $deadline) {
+        }
+
+        $this->assertSame(1, $pool->cancel('cell', null, 'spin'));
+        $this->assertTrue($pool->submit('cell', 0, 1, 'echo', 'second'), 'the slot of the cancelled running job is free');
+        $this->assertTrue($pool->submit('cell', 0, 1, 'spin', 1), 'and so is the same lane again');
+
+        $results = $pool->drain(20.0);
+        $values = array_map(static fn (AsyncJobResult $r): mixed => $r->value, $results);
+        sort($values);
+        $this->assertSame([1, 'second'], $values, 'the cancelled job delivers nothing, its replacement does');
     }
 
     public function testShutdownIsIdempotentAndStopsWorkers(): void

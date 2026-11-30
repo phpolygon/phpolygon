@@ -39,6 +39,7 @@ use PHPolygon\Rendering\PostProcess\VioNativeUpscalerPass;
 use PHPolygon\Rendering\PostProcess\VioShadowDebugPass;
 use PHPolygon\Rendering\PostProcess\VioTaaPass;
 use PHPolygon\Rendering\Quality\AntiAliasing;
+use PHPolygon\Rendering\Quality\ShadowCascades;
 use PHPolygon\Rendering\Quality\UpscalerDispatch;
 use VioContext;
 use VioCubemap;
@@ -119,7 +120,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
      * Instance data resolved during the current render(): one command is read
      * by up to three passes (shadow, G-buffer, colour) and is packed once.
      *
-     * @var \WeakMap<DrawMeshInstanced, array{0: string, 1: int}>|null
+     * @var \WeakMap<DrawMeshInstanced, array{0: string|\VioInstanceBuffer, 1: int, 2: int}>|null
      */
     private ?\WeakMap $frameInstanceData = null;
 
@@ -492,6 +493,22 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
     private const SHADOW_MAP_RESOLUTION = 2048;
 
     /**
+     * Half extents of the cascades in use: {@see CASCADE_ORTHO_SIZES} unless
+     * GraphicsSettings::$shadowCascades says otherwise. Follows the settings at
+     * the next frame boundary (with the targets), never mid-frame.
+     *
+     * @var list<float>
+     */
+    private array $cascadeSizes = self::CASCADE_ORTHO_SIZES;
+
+    /**
+     * Texel grid each cascade's centre snaps to (see cascadeSnapResolution()).
+     *
+     * @var list<int>
+     */
+    private array $cascadeSnapRes = [self::SHADOW_MAP_RESOLUTION, self::SHADOW_MAP_RESOLUTION, self::SHADOW_MAP_RESOLUTION];
+
+    /**
      * Spot shadow: ONE depth map, from the first shadow-casting spot among the
      * four lit ones, read through the fourth comparison sampler (the cascades take
      * the other three) on unit 4.
@@ -517,7 +534,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
     private int $spotShadowIndex = -1;
     /** @var list<float> */
     private array $spotShadowMatrix = [];
-    /** @var list<array{0: \VioMesh, 1: string, 2: int, 3?: bool}>|null Local-light shadow draws of this frame. */
+    /** @var list<array{0: \VioMesh, 1: string|\VioInstanceBuffer, 2: int, 3?: bool, 4?: float, 5?: int}>|null Local-light shadow draws of this frame. */
     private ?array $frameLocalShadowDraws = null;
     private const SHADOW_ORTHO_SIZE = 60.0;
 
@@ -543,6 +560,84 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
      * @var list<array{0: float, 1: float, 2: float, 3: float}>|null
      */
     private ?array $sunCasterPlanes = null;
+
+    /**
+     * Side planes of every cascade's own light volume this frame (null = per-cascade
+     * tests off), and the world size of one texel in each cascade.
+     *
+     * @var list<list<array{0: float, 1: float, 2: float, 3: float}>>|null
+     */
+    private ?array $cascadePlaneSets = null;
+
+    /** @var list<float> */
+    private array $cascadeTexelSizes = [];
+
+    /**
+     * Cascades each draw of the sun's caster list goes into (bit c = cascade c,
+     * -1 = all), parallel to the list collectShadowDraws() returned for the sun.
+     *
+     * @var list<int>
+     */
+    private array $shadowDrawMasks = [];
+
+    /** The shadow camera (the viewer) of the sun pass: where "cast only within X m" measures from. */
+    private ?Vec3 $shadowCasterOrigin = null;
+
+    /**
+     * Baked (VAT) casters of this frame's sun pass: mesh, packed matrices, count,
+     * material, cascade mask (-1 = all); empty unless animated shadows are on.
+     *
+     * @var list<array{0: \VioMesh, 1: string|\VioInstanceBuffer, 2: int, 3: Material, 4: int, 5: int}>
+     */
+    private array $shadowVatDraws = [];
+    private bool $vatShadowsActive = false;
+    private bool $shadowVatFailed = false;
+
+    /** The layered depth target of the multiview shadow pass (key: resolution x layers) and whether this frame used it. */
+    private ?\VioRenderTarget $shadowArrayTarget = null;
+    private string $shadowArrayKey = '';
+    private bool $multiviewFrame = false;
+    private bool $multiviewFailed = false;
+
+    /** Whether the sun pass of this frame keeps shadowStatic casters in cached maps. */
+    private bool $staticCacheFrame = false;
+    private bool $staticCacheFailed = false;
+
+    /** Set by groupedCasterDraws(): the packed matrices of the caster set were reused. */
+    private bool $packReused = false;
+
+    /**
+     * Cached static shadow map per cascade: its depth target and resolution, the sun
+     * direction and snapped centre it was rendered for, whether it holds a render
+     * (`filled`) and whether the static casters changed since (`dirty`).
+     *
+     * @var array<int, array{target: \VioRenderTarget, res: int, dir: Vec3, centre: ?Vec3, dirty: bool, filled: bool}>
+     */
+    private array $staticShadow = [];
+
+    /**
+     * Static casters of last frame's sun pass, to see whether they changed.
+     *
+     * @var list<DrawMeshInstanced>
+     */
+    private array $staticInstancedPrev = [];
+
+    /**
+     * This frame's static casters: grouped DrawMesh draws, instanced batches (resolved on
+     * first use into 'resolved' = [draws, masks]) and whether there are none.
+     *
+     * @var array{groups: list<array{0: \VioMesh, 1: string|\VioInstanceBuffer, 2: int, 3?: bool, 4?: float, 5?: int}>, instanced: list<array{0: DrawMeshInstanced, 1: Material, 2: int}>, empty: bool, resolved: array{0: list<array{0: \VioMesh, 1: string|\VioInstanceBuffer, 2: int, 3?: bool, 4?: float, 5?: int}>, 1: list<int>}|null}|null
+     */
+    private ?array $staticFrame = null;
+
+    /** Cascades that may still be rendered again this frame (staticCacheStagger). */
+    private int $staticBudget = PHP_INT_MAX;
+
+    /** @var array{active: bool, rendered: array<int, bool>} */
+    private array $staticShadowStats = ['active' => false, 'rendered' => []];
+
+    /** @var array{draws: list<int>, instances: list<int>} */
+    private array $cascadeDrawStats = ['draws' => [], 'instances' => []];
 
     /**
      * Range spheres (x, y, z, radius) of the local lights that may render a
@@ -766,9 +861,34 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         // splash) so construction is cheap and the first splash frame appears
         // immediately. The other inits below allocate GPU resources but do not
         // read the shader cache, so they are safe to run before compilation.
+        $this->adoptCascadeLayout();
         $this->initShadowMap();
         $this->initSkyboxMesh();
         $this->initPostProcess();
+    }
+
+    /**
+     * The cascade half extents a settings object asks for.
+     *
+     * @return list<float>
+     */
+    private function configuredCascadeSizes(GraphicsSettings $settings): array
+    {
+        return $settings->shadowCascades->extents($settings->shadowDistance);
+    }
+
+    /** Take count, extents and snap grids of the cascades from the current settings. */
+    private function adoptCascadeLayout(): void
+    {
+        $this->cascadeSizes = $this->configuredCascadeSizes($this->settings);
+        $snap = [];
+        $cascades = $this->settings->shadowCascades;
+        foreach ($this->cascadeSizes as $i => $_size) {
+            $snap[] = $cascades->hasOwnResolution($i)
+                ? $cascades->resolutionOf($i, self::SHADOW_MAP_RESOLUTION)
+                : self::SHADOW_MAP_RESOLUTION;
+        }
+        $this->cascadeSnapRes = $snap;
     }
 
     /**
@@ -829,6 +949,11 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
 
         // Shadow-map tier change → rebuild the shadow targets next beginFrame().
         if ($previous->shadowQuality !== $settings->shadowQuality) {
+            $this->shadowDirty = true;
+        }
+        // Cascade count, extents or resolution: same deferred rebuild.
+        if ($previous->shadowCascades->resolutions !== $settings->shadowCascades->resolutions
+            || $this->cascadeSizes !== $this->configuredCascadeSizes($settings)) {
             $this->shadowDirty = true;
         }
 
@@ -1640,6 +1765,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             // = []) and allocates new ones at the current tier — or clears them when
             // the tier is Off. Doing it here (not lazily inside renderShadowPass)
             // keeps the free off the open command list.
+            $this->adoptCascadeLayout();
             $this->initShadowMap();
         }
 
@@ -2635,9 +2761,11 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
     {
         $has = $this->cascadeShadowTargets !== [] && $this->cascadeLightSpaceMatrices !== [];
         vio_set_uniform($this->ctx, 'u_has_shadow_map', $has ? 1 : 0);
-        vio_set_uniform($this->ctx, 'u_csm_count', count(self::CASCADE_ORTHO_SIZES));
+        vio_set_uniform($this->ctx, 'u_csm_count', count($this->cascadeSizes));
         $flipY = $this->conventions()->flipRenderTargetClipY();
-        foreach (self::CASCADE_ORTHO_SIZES as $cIdx => $orthoSize) {
+        // All three samplers are bound; cascades beyond the configured count get the dummy depth map.
+        for ($cIdx = 0; $cIdx < ShadowCascades::MAX_CASCADES; $cIdx++) {
+            $orthoSize = $this->cascadeSizes[$cIdx] ?? 0.0;
             $target = $this->cascadeShadowTargets[$cIdx] ?? null;
             $matrix = $this->cascadeLightSpaceMatrices[$cIdx] ?? null;
             if ($target === null || $matrix === null) {
@@ -2995,6 +3123,9 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             if (!($cmd instanceof DrawMesh) && !($cmd instanceof DrawMeshInstanced)) {
                 continue;
             }
+            if ($cmd instanceof DrawMeshInstanced && $cmd->shadowOnly) {
+                continue;
+            }
             $material = MaterialRegistry::get($cmd->materialId);
             if ($material === null || $material->alpha < 0.9 || ($cmd instanceof DrawMeshInstanced && $cmd->storageBuffer !== null)) {
                 continue;
@@ -3010,10 +3141,10 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
                 vio_set_uniform($this->ctx, 'u_model', $cmd->modelMatrix->toArray());
                 vio_draw($this->ctx, $mesh);
             } else {
-                [$packed, $count] = $this->resolveInstanceData($cmd->meshId, $material, $cmd);
+                [$packed, $count, $first] = $this->resolveInstanceData($cmd->meshId, $material, $cmd);
                 if ($count > 0) {
                     vio_set_uniform($this->ctx, 'u_use_instancing', 1);
-                    vio_draw_instanced($this->ctx, $mesh, $packed, $count);
+                    $this->drawInstanced($mesh, $packed, $count, $first);
                 }
             }
         }
@@ -4002,10 +4133,26 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         }
     }
 
+    /**
+     * Keep beginFrame() from finishing a material-driven program rebuild: with true the frame opens without
+     * touching the programs, so a game can paint frames (a boot screen) between the steps of
+     * {@see warmMaterialPrograms()}. Nothing is lost: the registry changes stay pending and the stepped warm (or
+     * the first frame after setting this back to false) does the rebuild. While it is set, frames must not draw 3D
+     * meshes: their programs may be missing or dropped mid-rebuild. Default false = the previous behaviour.
+     */
+    public function deferProgramRefresh(bool $defer): void
+    {
+        $this->programRefreshDeferred = $defer;
+    }
+
+    private bool $programRefreshDeferred = false;
+
     public function beginFrame(): void
     {
         // Program (re)builds before the frame opens, not between two draws.
-        $this->refreshAutoOmissions(true);
+        if (!$this->programRefreshDeferred) {
+            $this->refreshAutoOmissions(true);
+        }
         $this->bakedLightActiveThisFrame = false;
         $this->updateRayTracedScene();
         $this->updateRayTracedProbes();
@@ -4337,8 +4484,12 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         // a one-time hitch on this frame). No-op once warmed.
         $this->warmShaders();
         $this->frameInstanceData = new \WeakMap();
+        $this->sweepUnregisteredMeshes();
 
-        $commands = $commandList->getCommands();
+        // Instanced shadow proxies (DrawMeshInstanced::$shadowOnly) exist for the
+        // shadow passes alone: collectShadowDraws() reads $commandList itself, every
+        // other pass below reads this list.
+        $commands = self::withoutInstancedShadowOnly($commandList->getCommands());
 
         if (getenv('VIO_DEBUG') === '1') {
             $cmdTypes = [];
@@ -5978,7 +6129,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         return $source;
     }
 
-    private function compileShader(string $id, string $vertSrc, string $fragSrc): void
+    private function compileShader(string $id, string $vertSrc, string $fragSrc, int $viewCount = 0): void
     {
         // VIO_SHADER_GLSL_RAW = OpenGL passthrough only. On Metal/Vulkan, vio
         // must transpile GLSL → SPIR-V → MSL, which is what VIO_SHADER_GLSL
@@ -5987,11 +6138,16 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         $format = $this->conventions()->shaderSourceFormat();
 
         $compileStart = hrtime(true);
-        $shader = vio_shader($this->ctx, [
+        $config = [
             'vertex' => $vertSrc,
             'fragment' => $fragSrc,
             'format' => $format,
-        ]);
+        ];
+        if ($viewCount > 0) {
+            // A multiview program: every draw runs once per view (VIO_FEATURE_MULTIVIEW).
+            $config['view_count'] = $viewCount;
+        }
+        $shader = vio_shader($this->ctx, $config);
         FrameSpikeRecorder::note(FrameSpikeRecorder::NOTE_SHADER, 1, hrtime(true) - $compileStart);
         $this->noteCompile($id, hrtime(true) - $compileStart);
 
@@ -6795,6 +6951,9 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
 
     private function initShadowMap(): void
     {
+        // The cached static maps belong to the old layout and resolution.
+        $this->staticShadow = [];
+        $this->staticInstancedPrev = [];
         if ($this->settings->shadowQuality === \PHPolygon\Rendering\Quality\ShadowQuality::Off) {
             $this->shadowTarget = null;
             $this->cascadeShadowTargets = [];
@@ -6806,10 +6965,11 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         }
 
         $this->cascadeShadowTargets = [];
-        foreach (self::CASCADE_ORTHO_SIZES as $cIdx => $_size) {
+        foreach ($this->cascadeSizes as $cIdx => $_size) {
+            $cascadeRes = $this->settings->shadowCascades->resolutionOf($cIdx, $resolution);
             $target = vio_render_target($this->ctx, [
-                'width'  => $resolution,
-                'height' => $resolution,
+                'width'  => $cascadeRes,
+                'height' => $cascadeRes,
                 'depth_only' => true,
             ]);
             if ($target === false) {
@@ -6879,6 +7039,55 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
     }
 
     /**
+     * Drops every instanced batch flagged {@see DrawMeshInstanced::$shadowOnly}.
+     * Returns the list itself when nothing is flagged (the usual frame pays one scan).
+     *
+     * @param list<object> $commands
+     * @return list<object>
+     */
+    private static function withoutInstancedShadowOnly(array $commands): array
+    {
+        foreach ($commands as $cmd) {
+            if ($cmd instanceof DrawMeshInstanced && $cmd->shadowOnly) {
+                $out = [];
+                foreach ($commands as $c) {
+                    if (!($c instanceof DrawMeshInstanced && $c->shadowOnly)) {
+                        $out[] = $c;
+                    }
+                }
+                return $out;
+            }
+        }
+        return $commands;
+    }
+
+    /**
+     * Whether a model's bounding sphere (origin from its matrix, mesh radius x
+     * its largest axis scale) lies beyond $limit metres of the shadow camera.
+     */
+    private function outsideShadowRange(Mat4 $model, string $meshId, float $limit): bool
+    {
+        $eye = $this->shadowCasterOrigin;
+        $radius = BatchBounds::meshRadius($meshId);
+        if ($eye === null || $radius === null) {
+            return false;
+        }
+        $m = $model->toArray();
+        $scale = sqrt(max(
+            $m[0] * $m[0] + $m[1] * $m[1] + $m[2] * $m[2],
+            $m[4] * $m[4] + $m[5] * $m[5] + $m[6] * $m[6],
+            $m[8] * $m[8] + $m[9] * $m[9] + $m[10] * $m[10],
+        ));
+        $dx = $m[12] - $eye->x;
+        $dy = $m[13] - $eye->y;
+        $dz = $m[14] - $eye->z;
+        $reach = $limit + $radius * $scale;
+
+        // Written so that a NaN keeps the caster.
+        return $dx * $dx + $dy * $dy + $dz * $dz > $reach * $reach;
+    }
+
+    /**
      * The volume an instanced batch must touch to cast a sun shadow: the four
      * side planes of the largest cascade's light volume, a prism along the
      * light direction. Every cascade is centred on the same point (up to the
@@ -6891,7 +7100,18 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
      */
     private function sunCasterVolume(Vec3 $lightDir, ?Vec3 $shadowCenter): ?array
     {
-        return SunCasterVolume::planes($lightDir, $shadowCenter, max(self::CASCADE_ORTHO_SIZES), self::SHADOW_MAP_RESOLUTION);
+        $last = count($this->cascadeSizes) - 1;
+
+        return SunCasterVolume::planes($lightDir, $shadowCenter, $this->cascadeSizes[$last], $this->cascadeSnapResolution($last));
+    }
+
+    /**
+     * Texel grid a cascade's centre snaps to: the historic 2048 unless the
+     * cascade has a resolution of its own (then its real texels).
+     */
+    private function cascadeSnapResolution(int $cIdx): int
+    {
+        return $this->cascadeSnapRes[$cIdx] ?? self::SHADOW_MAP_RESOLUTION;
     }
 
     /**
@@ -6911,7 +7131,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
      * The shadow casters of a frame, resolved to depth-only instanced draws (mesh,
      * packed matrices, count). Shared by the sun cascades and the spot shadow.
      *
-     * @return list<array{0: \VioMesh, 1: string, 2: int, 3?: bool}>
+     * @return list<array{0: \VioMesh, 1: string|\VioInstanceBuffer, 2: int, 3?: bool, 4?: float, 5?: int}>
      */
     private function collectShadowDraws(RenderCommandList $commandList, bool $local = false): array
     {
@@ -6921,15 +7141,45 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         PerfProfiler::begin('render3d.shadow.collect');
         /** @var list<DrawMesh> $casters */
         $casters = [];
-        /** @var list<array{0: DrawMeshInstanced, 1: Material}> $instancedCasters */
+        /** @var list<array{0: DrawMesh|DrawMeshInstanced, 1: Material, 2: int}> $vatCasters baked-animation casters (sun only), mask as below */
+        $vatCasters = [];
+        /** @var list<array{0: DrawMeshInstanced, 1: Material, 2: int}> $instancedCasters mask: cascades it is drawn into (-1 = all) */
         $instancedCasters = [];
+        // With the static shadow cache on, casters flagged shadowStatic are set apart (sun only):
+        // they are drawn into the cached maps, not into the cascades every frame.
+        $staticSplit = !$local && $this->staticCacheFrame;
+        /** @var list<DrawMesh> $staticCasters */
+        $staticCasters = [];
+        /** @var list<array{0: DrawMeshInstanced, 1: Material, 2: int}> $staticInstanced */
+        $staticInstanced = [];
         foreach ($commandList->getCommands() as $cmd) {
             if ($cmd instanceof DrawMesh) {
                 if (!$cmd->castShadows) {
                     continue;
                 }
                 $mat = MaterialRegistry::get($cmd->materialId);
-                if ($mat === null || $mat->alpha < 0.9 || $mat->vatTexture !== null || !$this->castsShadow($cmd->materialId) || ($local && self::emitsLight($mat))) {
+                if ($mat === null || $mat->alpha < 0.9 || !$this->castsShadow($cmd->materialId) || ($local && self::emitsLight($mat))) {
+                    continue;
+                }
+                // A baked (VAT) figure casts only through the animated shadow program, in the sun's cascades.
+                if ($mat->vatTexture !== null && ($local || !$this->vatShadowsActive)) {
+                    continue;
+                }
+                // "Cast only within X m" (the draw's own limit or its class's) is settled
+                // here, before the casters are grouped, so the packed-matrix reuse below
+                // compares the list that is really drawn.
+                if (!$local && ($cmd->shadowMaxDistance > 0.0 || $cmd->shadowClass !== 0)) {
+                    $limit = $this->settings->shadowCascades->maxDistanceOf($cmd->shadowMaxDistance, $cmd->shadowClass);
+                    if ($limit > 0.0 && $this->outsideShadowRange($cmd->modelMatrix, $cmd->meshId, $limit)) {
+                        continue;
+                    }
+                }
+                if ($mat->vatTexture !== null) {
+                    $vatCasters[] = [$cmd, $mat, -1];
+                    continue;
+                }
+                if ($staticSplit && $cmd->shadowStatic) {
+                    $staticCasters[] = $cmd;
                     continue;
                 }
                 $casters[] = $cmd;
@@ -6944,18 +7194,59 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
                 if ($mat === null || $mat->alpha < 0.9 || !$this->castsShadow($cmd->materialId) || ($local && self::emitsLight($mat))) {
                     continue;
                 }
+                if (!$local && ($cmd->shadowMaxDistance > 0.0 || $cmd->shadowClass !== 0)) {
+                    $limit = $this->settings->shadowCascades->maxDistanceOf($cmd->shadowMaxDistance, $cmd->shadowClass);
+                    $sphere = $limit > 0.0 ? $this->batchCuller->sphereOf($cmd) : null;
+                    if ($sphere !== null && $this->shadowCasterOrigin !== null) {
+                        $dx = $sphere[0] - $this->shadowCasterOrigin->x;
+                        $dy = $sphere[1] - $this->shadowCasterOrigin->y;
+                        $dz = $sphere[2] - $this->shadowCasterOrigin->z;
+                        $reach = $limit + $sphere[3];
+                        // Written so that a NaN keeps the batch.
+                        if ($dx * $dx + $dy * $dy + $dz * $dz > $reach * $reach) {
+                            continue;
+                        }
+                    }
+                }
                 // A batch that cannot reach a shadow map of this caster set is
                 // dropped before its instance data is resolved. The test is the
                 // light's volume, never the camera's: a batch out of view still
                 // shadows what is in view.
-                if ($local
-                    ? !$this->batchCuller->reachesSpheres($cmd, $this->localCasterSpheres)
-                    : $this->sunCasterPlanes !== null && !$this->batchCuller->reachesPlanes($cmd, $this->sunCasterPlanes, self::SHADOW_CASTER_MARGIN)
-                ) {
+                $mask = -1;
+                if ($local) {
+                    if (!$this->batchCuller->reachesSpheres($cmd, $this->localCasterSpheres)) {
+                        continue;
+                    }
+                } elseif ($this->cascadePlaneSets !== null) {
+                    // Each cascade's own light volume (and, when set, the size one instance
+                    // has in its texels): the batch goes into the cascades it can reach.
+                    $mask = $this->batchCuller->cascadeMask(
+                        $cmd,
+                        $this->cascadePlaneSets,
+                        self::SHADOW_CASTER_MARGIN,
+                        $this->cascadeTexelSizes,
+                        $this->settings->shadowCascades->minCasterTexels,
+                    );
+                    if ($mask === 0) {
+                        continue;
+                    }
+                } elseif ($this->sunCasterPlanes !== null && !$this->batchCuller->reachesPlanes($cmd, $this->sunCasterPlanes, self::SHADOW_CASTER_MARGIN)) {
                     continue;
                 }
-                $instancedCasters[] = [$cmd, $mat];
+                if ($mat->vatTexture !== null && !$local && $this->vatShadowsActive) {
+                    $vatCasters[] = [$cmd, $mat, $mask];
+                    continue;
+                }
+                if ($staticSplit && $cmd->shadowStatic) {
+                    $staticInstanced[] = [$cmd, $mat, $mask];
+                    continue;
+                }
+                $instancedCasters[] = [$cmd, $mat, $mask];
             }
+        }
+
+        if ($staticSplit) {
+            $this->collectStaticCasters($staticCasters, $staticInstanced);
         }
 
         if ($this->flashDbgEnabled()) {
@@ -6983,12 +7274,43 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             $this->flashDbgCasters = $n;
         }
 
-        // Depth-only shadows ignore material, so group the individual (non-
-        // instanced) casters by mesh and draw each group as ONE instanced draw per
-        // cascade — e.g. 78 'box' casters collapse from 78 draws to 1. Matrices are
-        // packed once here and reused for every cascade.
-        // The same casters with the same (immutable) matrix objects as last frame
-        // pack to the same bytes: reuse them. A built world's casters are static.
+        // Resolve every shadow draw once per frame, not once per cascade.
+        /** @var list<int> $masks cascades each draw goes into, parallel to $shadowDraws (-1 = all) */
+        $masks = [];
+        $shadowDraws = $this->groupedCasterDraws($casters, $k, $masks);
+        foreach ($instancedCasters as [$cmd, $mat, $mask]) {
+            $mesh = $this->uploadMesh($cmd->meshId);
+            if ($mesh === null) {
+                continue;
+            }
+            [$flatMatrices, $instanceCount, $firstInstance] = $this->resolveInstanceData($cmd->meshId, $mat, $cmd);
+            $shadowDraws[] = [$mesh, $flatMatrices, $instanceCount, $mat->foliageWind, max(0.0, min(1.0, $mat->shadowDapple)), $firstInstance];
+            $masks[] = $mask;
+        }
+        if (!$local) {
+            $this->shadowDrawMasks = $masks;
+            $this->shadowVatDraws = $this->resolveVatShadowDraws($vatCasters);
+        }
+
+        PerfProfiler::end();
+
+        return $shadowDraws;
+    }
+
+    /**
+     * The individual (DrawMesh) casters grouped by mesh into one instanced draw per
+     * group. Depth-only shadows ignore material, so e.g. 78 'box' casters collapse from
+     * 78 draws to 1; the matrices are packed once and reused for every cascade. The same
+     * casters with the same (immutable) matrix objects as last frame pack to the same
+     * bytes: they are reused - a built world's casters are static. $k picks the caster
+     * set (0 sun, 1 local lights, 2 the sun's static casters). Sets $packReused.
+     *
+     * @param list<DrawMesh> $casters
+     * @param list<int> $masks one -1 (every cascade) is appended per returned draw
+     * @return list<array{0: \VioMesh, 1: string|\VioInstanceBuffer, 2: int, 3?: bool, 4?: float, 5?: int}>
+     */
+    private function groupedCasterDraws(array $casters, int $k, array &$masks): array
+    {
         $reusePacked = count($casters) === count($this->shadowCasterMatrices[$k]);
         if ($reusePacked) {
             foreach ($casters as $i => $cmd) {
@@ -6998,6 +7320,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
                 }
             }
         }
+        $this->packReused = $reusePacked;
         if (!$reusePacked) {
             $shadowGroups = [];
             $groupMeta = [];
@@ -7024,27 +7347,607 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             }
         }
 
-        // Resolve every shadow draw once per frame, not once per cascade.
-        /** @var list<array{0: \VioMesh, 1: string, 2: int, 3?: bool, 4?: float}> $shadowDraws */
-        $shadowDraws = [];
+        $draws = [];
         foreach ($this->shadowPackedCache[$k] as [$buf, $cnt, $meshId, $sway, $dapple]) {
             $mesh = $this->uploadMesh($meshId);
             if ($mesh !== null) {
-                $shadowDraws[] = [$mesh, $buf, $cnt, $sway, $dapple];
+                $draws[] = [$mesh, $buf, $cnt, $sway, $dapple];
+                $masks[] = -1;
             }
         }
-        foreach ($instancedCasters as [$cmd, $mat]) {
+
+        return $draws;
+    }
+
+    /**
+     * Take in this frame's static casters (the shadow cache is on): the DrawMesh ones are
+     * grouped like any other, the instanced ones are kept as commands - their instance
+     * data is only resolved when a cascade's cache is rendered. Compares the set with last
+     * frame's: a change marks every cascade's cache dirty.
+     *
+     * @param list<DrawMesh> $meshes
+     * @param list<array{0: DrawMeshInstanced, 1: Material, 2: int}> $instanced
+     */
+    private function collectStaticCasters(array $meshes, array $instanced): void
+    {
+        $masks = [];
+        $groups = $this->groupedCasterDraws($meshes, 2, $masks);
+        $changed = !$this->packReused;
+        $cmds = [];
+        foreach ($instanced as [$cmd]) {
+            $cmds[] = $cmd;
+        }
+        $prev = $this->staticInstancedPrev;
+        if (count($prev) !== count($cmds)) {
+            $changed = true;
+        } else {
+            foreach ($cmds as $i => $cmd) {
+                if ($cmd !== $prev[$i] && !self::sameStaticBatch($cmd, $prev[$i])) {
+                    $changed = true;
+                    break;
+                }
+            }
+        }
+        $this->staticInstancedPrev = $cmds;
+        if ($changed) {
+            foreach ($this->staticShadow as $c => $_) {
+                $this->staticShadow[$c]['dirty'] = true;
+            }
+        }
+        $this->staticFrame = [
+            'groups' => $groups,
+            'instanced' => $instanced,
+            'empty' => $groups === [] && $instanced === [],
+            'resolved' => null,
+        ];
+    }
+
+    /** Whether a static batch is the same one as last frame's: its data is identical (the same arrays, the same Mat4 objects). */
+    private static function sameStaticBatch(DrawMeshInstanced $a, DrawMeshInstanced $b): bool
+    {
+        return $a->meshId === $b->meshId
+            && $a->materialId === $b->materialId
+            && $a->instanceCount === $b->instanceCount
+            && $a->staticKey === $b->staticKey
+            && $a->flatMatrices === $b->flatMatrices
+            && $a->packedMatrices === $b->packedMatrices
+            && $a->matrices === $b->matrices;
+    }
+
+    /**
+     * Drop every cached static shadow map: the next frame renders them again. For a
+     * static caster that changed without its matrices being replaced (the same Mat4
+     * objects edited, a Mat4 batch edited in place).
+     */
+    public function invalidateStaticShadows(): void
+    {
+        foreach ($this->staticShadow as $c => $_) {
+            $this->staticShadow[$c]['dirty'] = true;
+        }
+        $this->staticInstancedPrev = [];
+        $this->shadowCasterMatrices[2] = [];
+        $this->shadowCasterMeshIds[2] = [];
+    }
+
+    /**
+     * What the static shadow cache did in the last sun pass.
+     *
+     * @return array{active: bool, rendered: array<int, bool>}
+     */
+    public function staticShadowCacheStats(): array
+    {
+        return $this->staticShadowStats;
+    }
+
+    /** Whether the static shadow cache can run here: a depth copy program and a sampleable depth target. */
+    private function shadowCacheReady(): bool
+    {
+        if ($this->staticCacheFailed || $this->screenQuad === null) {
+            return false;
+        }
+        if (!defined('VIO_FEATURE_RENDER_TARGET_DEPTH_SAMPLE') || !vio_supports_feature($this->ctx, (int) constant('VIO_FEATURE_RENDER_TARGET_DEPTH_SAMPLE'))) {
+            return false;
+        }
+        if (isset($this->shaderCache['shadow_copy'])) {
+            return true;
+        }
+        try {
+            $this->compileShader('shadow_copy', $this->loadShader('shadow_copy.vert.glsl'), $this->loadShader('shadow_copy.frag.glsl'));
+        } catch (\RuntimeException $e) {
+            $this->staticCacheFailed = true;
+            fwrite(STDERR, "[VioRenderer3D] static shadow cache unavailable: {$e->getMessage()}\n");
+            return false;
+        }
+
+        return isset($this->shaderCache['shadow_copy']);
+    }
+
+    /**
+     * Whether the sun cascades are drawn in one multiview pass this frame: the setting is
+     * on, there are two or three cascades of one resolution, the backend has multiview and
+     * layered depth targets, and the programs and the layered target could be made. Any
+     * failure leaves the per-cascade loop in charge (and is not retried).
+     */
+    private function multiviewShadowsReady(int $tierResolution): bool
+    {
+        $cascades = $this->settings->shadowCascades;
+        $count = count($this->cascadeSizes);
+        if (!$cascades->multiview || $count < 2 || $this->multiviewFailed || $this->screenQuad === null) {
+            return false;
+        }
+        foreach ([
+            'VIO_FEATURE_MULTIVIEW', 'VIO_FEATURE_RENDER_TARGET_LAYERED', 'VIO_FEATURE_LAYERED_RENDER', 'VIO_FEATURE_RENDER_TARGET_DEPTH_SAMPLE',
+        ] as $feature) {
+            if (!defined($feature) || !vio_supports_feature($this->ctx, (int) constant($feature))) {
+                return false;
+            }
+        }
+        $res = $cascades->resolutionOf(0, $tierResolution);
+        for ($c = 1; $c < $count; $c++) {
+            if ($cascades->resolutionOf($c, $tierResolution) !== $res) {
+                return false;
+            }
+        }
+        try {
+            if (!isset($this->shaderCache['shadow_mv'])) {
+                $vert = self::withDefine($this->loadShader('shadow.vert.glsl'), 'PHPOLYGON_SHADOW_MULTIVIEW');
+                // multiview needs GL_EXT_multiview, which wants version 450.
+                $vert = (string) preg_replace('/^\s*#version[^\n]*\n/', "#version 450\n#extension GL_EXT_multiview : require\n", str_replace("\r\n", "\n", $vert), 1);
+                $this->compileShader('shadow_mv', $vert, $this->loadShader('shadow.frag.glsl'), $count);
+            }
+            if (!isset($this->shaderCache['shadow_copy_layer'])) {
+                $this->compileShader('shadow_copy_layer', $this->loadShader('shadow_copy.vert.glsl'), $this->loadShader('shadow_copy_layer.frag.glsl'));
+            }
+        } catch (\RuntimeException $e) {
+            $this->multiviewFailed = true;
+            fwrite(STDERR, "[VioRenderer3D] multiview shadows unavailable: {$e->getMessage()}\n");
+            return false;
+        }
+        $key = $res . 'x' . $count;
+        if ($this->shadowArrayTarget === null || $this->shadowArrayKey !== $key) {
+            $target = vio_render_target($this->ctx, ['width' => $res, 'height' => $res, 'depth_only' => true, 'layers' => $count]);
+            if ($target === false) {
+                $this->multiviewFailed = true;
+                return false;
+            }
+            $this->shadowArrayTarget = $target;
+            $this->shadowArrayKey = $key;
+        }
+
+        return true;
+    }
+
+    /**
+     * The multiview pass: every caster once, into every layer of the layered depth target,
+     * each layer with its cascade's light matrix. The cascades copy their layer afterwards.
+     *
+     * @param list<array{dir: Vec3, centre: ?Vec3, stale: bool}> $plans
+     * @param list<array{0: \VioMesh, 1: string|\VioInstanceBuffer, 2: int, 3?: bool, 4?: float, 5?: int}> $draws
+     */
+    private function renderMultiviewCascades(array $plans, array $draws, int $res): void
+    {
+        $target = $this->shadowArrayTarget;
+        if ($target === null) {
+            return;
+        }
+        vio_bind_render_target($this->ctx, $target, VIO_RT_ALL_LAYERS);
+        vio_viewport($this->ctx, 0, 0, $res, $res);
+        vio_clear($this->ctx, 1.0, 1.0, 1.0, 1.0);
+        $this->bindShadowPipeline('shadow_mv');
+        foreach ($this->cascadeSizes as $c => $size) {
+            [$proj, $view] = $this->computeLightProjView($plans[$c]['dir'], $plans[$c]['centre'], $size, $this->cascadeSnapResolution($c));
+            vio_set_uniform($this->ctx, "u_view_proj_{$c}", $proj->multiply($view)->toArray());
+        }
+        vio_set_uniform($this->ctx, 'u_use_instancing', 1);
+        $this->drawShadowList($draws);
+    }
+
+    /** Copy layer $layer of the multiview target into the bound cascade target (cleared to 1.0). */
+    private function copyShadowLayer(int $layer): void
+    {
+        $target = $this->shadowArrayTarget;
+        if ($target === null || $this->screenQuad === null) {
+            return;
+        }
+        $key = 'shadow_copy_layer';
+        if (!isset($this->pipelineCache[$key])) {
+            $pipeline = $this->createPipeline([
+                'shader' => $this->shaderCache['shadow_copy_layer'],
+                'depth_test' => true,
+                'depth_func' => VIO_DEPTH_LEQUAL,
+                'depth_write' => true,
+                'cull_mode' => VIO_CULL_NONE,
+                'blend' => VIO_BLEND_NONE,
+            ]);
+            if ($pipeline === false) {
+                $this->multiviewFailed = true;
+                return;
+            }
+            $this->pipelineCache[$key] = $pipeline;
+        }
+        vio_bind_pipeline($this->ctx, $this->pipelineCache[$key]);
+        vio_bind_texture($this->ctx, vio_render_target_texture($target), 0);
+        vio_set_uniform($this->ctx, 'u_src', 0);
+        vio_set_uniform($this->ctx, 'u_layer', $layer);
+        vio_draw($this->ctx, $this->screenQuad);
+    }
+
+    /** Whether the last sun shadow pass drew all its cascades in one multiview pass. */
+    public function multiviewShadowActive(): bool
+    {
+        return $this->multiviewFrame;
+    }
+
+    /**
+     * Where each cascade's light sits this frame. Without the cache: the sun's direction
+     * and the camera, as always. With it a cascade keeps the direction and centre its
+     * cache was rendered for until the camera leaves the snap cell or the sun has turned
+     * more than the configured angle; then it takes the current ones (at most
+     * `staticCacheStagger` cascades per frame).
+     *
+     * @return list<array{dir: Vec3, centre: ?Vec3, stale: bool}>
+     */
+    private function planCascades(Vec3 $lightDir, ?Vec3 $camera, bool $cacheOn, int $tierResolution): array
+    {
+        $cascades = $this->settings->shadowCascades;
+        $this->staticBudget = $cascades->staticCacheStagger > 0 ? $cascades->staticCacheStagger : PHP_INT_MAX;
+        $plans = [];
+        foreach ($this->cascadeSizes as $c => $size) {
+            if (!$cacheOn || $camera === null) {
+                $plans[] = ['dir' => $lightDir, 'centre' => $camera, 'stale' => false];
+                continue;
+            }
+            $cell = $cascades->cellOf($c, $size);
+            $want = new Vec3(
+                round($camera->x / $cell) * $cell,
+                round($camera->y / $cell) * $cell,
+                round($camera->z / $cell) * $cell,
+            );
+            $st = $this->staticShadow[$c] ?? null;
+            $res = $cascades->resolutionOf($c, $tierResolution);
+            $stale = $st === null || $st['res'] !== $res || !$st['filled'] || $st['centre'] === null
+                || $want->x !== $st['centre']->x || $want->y !== $st['centre']->y || $want->z !== $st['centre']->z
+                || self::angleBetween($lightDir, $st['dir']) > $cascades->staticCacheAngle;
+            if ($stale && $st !== null && $st['filled'] && $this->staticBudget <= 0) {
+                $stale = false;
+            }
+            if ($stale) {
+                $this->staticBudget--;
+                $plans[] = ['dir' => $lightDir, 'centre' => $want, 'stale' => true];
+            } else {
+                $plans[] = ['dir' => $st['dir'] ?? $lightDir, 'centre' => $st['centre'] ?? $want, 'stale' => false];
+            }
+        }
+
+        return $plans;
+    }
+
+    /** Angle between two directions in degrees (0 for a zero vector). */
+    private static function angleBetween(Vec3 $a, Vec3 $b): float
+    {
+        $la = sqrt($a->x * $a->x + $a->y * $a->y + $a->z * $a->z);
+        $lb = sqrt($b->x * $b->x + $b->y * $b->y + $b->z * $b->z);
+        if ($la < 1e-6 || $lb < 1e-6) {
+            return 0.0;
+        }
+        $cos = ($a->x * $b->x + $a->y * $b->y + $a->z * $b->z) / ($la * $lb);
+
+        return rad2deg(acos(max(-1.0, min(1.0, $cos))));
+    }
+
+    /**
+     * Make cascade $c's cached static map current (render it when it is stale, dirty or
+     * empty) and say whether it can be copied into the cascade this frame.
+     *
+     * @param array{dir: Vec3, centre: ?Vec3, stale: bool} $plan
+     */
+    private function refreshStaticCascade(int $c, array $plan, Mat4 $proj, Mat4 $view, int $res): bool
+    {
+        $frame = $this->staticFrame;
+        if ($frame === null || $frame['empty']) {
+            return false;
+        }
+        $st = $this->staticShadow[$c] ?? null;
+        if ($st !== null && $st['res'] !== $res) {
+            $st = null;
+        }
+        $needs = $st === null || !$st['filled'] || $plan['stale'];
+        if (!$needs && $st['dirty']) {
+            $needs = $this->staticBudget > 0;
+            if ($needs) {
+                $this->staticBudget--;
+            }
+        }
+        if (!$needs) {
+            return true;
+        }
+        if ($st === null) {
+            $target = vio_render_target($this->ctx, ['width' => $res, 'height' => $res, 'depth_only' => true]);
+            if ($target === false) {
+                $this->staticCacheFailed = true;
+                return false;
+            }
+            $st = ['target' => $target, 'res' => $res, 'dir' => $plan['dir'], 'centre' => $plan['centre'], 'dirty' => true, 'filled' => false];
+        }
+
+        $draws = $this->staticDrawsFor($c);
+        vio_bind_render_target($this->ctx, $st['target']);
+        vio_viewport($this->ctx, 0, 0, $res, $res);
+        vio_clear($this->ctx, 1.0, 1.0, 1.0, 1.0);
+        $this->bindShadowPipeline();
+        vio_set_uniform($this->ctx, 'u_view', $view->toArray());
+        vio_set_uniform($this->ctx, 'u_projection', $proj->toArray());
+        vio_set_uniform($this->ctx, 'u_use_instancing', 1);
+        $this->drawShadowList($draws);
+
+        $st['dir'] = $plan['dir'];
+        $st['centre'] = $plan['centre'];
+        $st['dirty'] = false;
+        $st['filled'] = true;
+        $this->staticShadow[$c] = $st;
+        $this->staticShadowStats['rendered'][$c] = true;
+
+        return true;
+    }
+
+    /**
+     * The static draws of one cascade: the grouped DrawMesh casters and the instanced
+     * batches that reach it, resolved on first use in a frame.
+     *
+     * @return list<array{0: \VioMesh, 1: string|\VioInstanceBuffer, 2: int, 3?: bool, 4?: float, 5?: int}>
+     */
+    private function staticDrawsFor(int $c): array
+    {
+        $frame = $this->staticFrame;
+        if ($frame === null) {
+            return [];
+        }
+        if ($frame['resolved'] === null) {
+            $draws = [];
+            $masks = [];
+            foreach ($frame['groups'] as $g) {
+                $draws[] = $g;
+                $masks[] = -1;
+            }
+            foreach ($frame['instanced'] as [$cmd, $mat, $mask]) {
+                $mesh = $this->uploadMesh($cmd->meshId);
+                if ($mesh === null) {
+                    continue;
+                }
+                [$flat, $count, $first] = $this->resolveInstanceData($cmd->meshId, $mat, $cmd);
+                $draws[] = [$mesh, $flat, $count, $mat->foliageWind, max(0.0, min(1.0, $mat->shadowDapple)), $first];
+                $masks[] = $mask;
+            }
+            $frame['resolved'] = [$draws, $masks];
+            $this->staticFrame = $frame;
+        }
+        [$draws, $masks] = $frame['resolved'];
+        $out = [];
+        foreach ($draws as $i => $draw) {
+            if ((($masks[$i] ?? -1) >> $c) & 1) {
+                $out[] = $draw;
+            }
+        }
+
+        return $out;
+    }
+
+    /** Copy cascade $c's cached static depth into the bound cascade target (cleared to 1.0). */
+    private function copyStaticShadow(int $c): void
+    {
+        $st = $this->staticShadow[$c] ?? null;
+        if ($st === null || $this->screenQuad === null) {
+            return;
+        }
+        $key = 'shadow_copy';
+        if (!isset($this->pipelineCache[$key])) {
+            $pipeline = $this->createPipeline([
+                'shader' => $this->shaderCache['shadow_copy'],
+                'depth_test' => true,
+                'depth_func' => VIO_DEPTH_LEQUAL,
+                'depth_write' => true,
+                'cull_mode' => VIO_CULL_NONE,
+                'blend' => VIO_BLEND_NONE,
+            ]);
+            if ($pipeline === false) {
+                $this->staticCacheFailed = true;
+                return;
+            }
+            $this->pipelineCache[$key] = $pipeline;
+        }
+        vio_bind_pipeline($this->ctx, $this->pipelineCache[$key]);
+        vio_bind_texture($this->ctx, vio_render_target_texture($st['target']), 0);
+        vio_set_uniform($this->ctx, 'u_src', 0);
+        vio_draw($this->ctx, $this->screenQuad);
+    }
+
+    /**
+     * Per-cascade light volumes and texel sizes for this frame's instanced-batch
+     * tests (null planes = every batch is tested once against the largest cascade,
+     * the way it was before cascades had their own test). $plans say where each
+     * cascade's light sits (see planCascades()).
+     *
+     * @param list<array{dir: Vec3, centre: ?Vec3, stale: bool}> $plans
+     */
+    private function prepareCascadeCulling(array $plans, int $tierResolution): void
+    {
+        $this->cascadePlaneSets = null;
+        $this->cascadeTexelSizes = [];
+        if (!$this->settings->shadowCascades->perCascadeCulling) {
+            return;
+        }
+        $sets = [];
+        $texels = [];
+        foreach ($this->cascadeSizes as $c => $size) {
+            $planes = SunCasterVolume::planes($plans[$c]['dir'], $plans[$c]['centre'], $size, $this->cascadeSnapResolution($c));
+            if ($planes === null) {
+                return;
+            }
+            $sets[] = $planes;
+            $texels[] = 2.0 * $size / $this->settings->shadowCascades->resolutionOf($c, $tierResolution);
+        }
+        $this->cascadePlaneSets = $sets;
+        $this->cascadeTexelSizes = $texels;
+    }
+
+    /**
+     * The sun draws each cascade renders: every draw whose mask has the cascade's
+     * bit. A frame where every draw goes everywhere hands the one list to all
+     * cascades (no copy). Also fills {@see shadowCascadeDrawStats()}.
+     *
+     * @param list<array{0: \VioMesh, 1: string|\VioInstanceBuffer, 2: int, 3?: bool, 4?: float, 5?: int}> $draws
+     * @param list<int> $masks parallel to $draws, -1 = every cascade
+     * @return list<list<array{0: \VioMesh, 1: string|\VioInstanceBuffer, 2: int, 3?: bool, 4?: float, 5?: int}>>
+     */
+    private function splitShadowDrawsByCascade(array $draws, array $masks): array
+    {
+        $count = count($this->cascadeSizes);
+        $everywhere = true;
+        foreach ($masks as $m) {
+            if ($m !== -1 && $m !== (1 << $count) - 1) {
+                $everywhere = false;
+                break;
+            }
+        }
+        $out = [];
+        for ($c = 0; $c < $count; $c++) {
+            if ($everywhere) {
+                $out[] = $draws;
+                continue;
+            }
+            $list = [];
+            foreach ($draws as $i => $draw) {
+                if ((($masks[$i] ?? -1) >> $c) & 1) {
+                    $list[] = $draw;
+                }
+            }
+            $out[] = $list;
+        }
+        $drawCounts = [];
+        $instanceCounts = [];
+        foreach ($out as $list) {
+            $drawCounts[] = count($list);
+            $n = 0;
+            foreach ($list as $draw) {
+                $n += $draw[2];
+            }
+            $instanceCounts[] = $n;
+        }
+        $this->cascadeDrawStats = ['draws' => $drawCounts, 'instances' => $instanceCounts];
+
+        return $out;
+    }
+
+    /**
+     * The shadow program that plays a baked vertex animation (shadow.vert with
+     * PHPOLYGON_VAT): compiled on first use. False when this backend cannot read the
+     * VAT or the program does not compile - baked casters then keep their old behaviour.
+     */
+    private function ensureShadowVatProgram(): bool
+    {
+        if (isset($this->shaderCache['shadow_vat'])) {
+            return true;
+        }
+        if ($this->shadowVatFailed || !isset($this->shaderCache['shadow'])) {
+            return false;
+        }
+        try {
+            $vert = $this->loadShader('shadow.vert.glsl');
+            if (ProcModeShaderRegistry::instanceParamsEnabled()) {
+                $vert = self::withDefine($vert, 'PHPOLYGON_INSTANCE_PARAMS');
+            }
+            $this->compileShader('shadow_vat', self::withVat($vert), $this->loadShader('shadow.frag.glsl'));
+        } catch (\RuntimeException $e) {
+            $this->shadowVatFailed = true;
+            fwrite(STDERR, "[VioRenderer3D] animated shadows unavailable: {$e->getMessage()}\n");
+            return false;
+        }
+
+        return isset($this->shaderCache['shadow_vat']);
+    }
+
+    /**
+     * Baked casters as depth draws: mesh, packed matrices, instance count, material
+     * and the cascades they go into. A single DrawMesh is one instance whose
+     * params ride in the matrix, as InstanceParams::matrix() puts them.
+     *
+     * @param list<array{0: DrawMesh|DrawMeshInstanced, 1: Material, 2: int}> $casters
+     * @return list<array{0: \VioMesh, 1: string|\VioInstanceBuffer, 2: int, 3: Material, 4: int, 5: int}>
+     */
+    private function resolveVatShadowDraws(array $casters): array
+    {
+        $out = [];
+        foreach ($casters as [$cmd, $mat, $mask]) {
             $mesh = $this->uploadMesh($cmd->meshId);
             if ($mesh === null) {
                 continue;
             }
-            [$flatMatrices, $instanceCount] = $this->resolveInstanceData($cmd->meshId, $mat, $cmd);
-            $shadowDraws[] = [$mesh, $flatMatrices, $instanceCount, $mat->foliageWind, max(0.0, min(1.0, $mat->shadowDapple))];
+            if ($cmd instanceof DrawMeshInstanced) {
+                [$data, $count, $first] = $this->resolveInstanceData($cmd->meshId, $mat, $cmd);
+                $out[] = [$mesh, $data, $count, $mat, $mask, $first];
+                continue;
+            }
+            $m = $cmd->modelMatrix->toArray();
+            if ($cmd->params !== null) {
+                $m[3] = $cmd->params[0] ?? 0.0;
+                $m[7] = $cmd->params[1] ?? 0.0;
+                $m[11] = $cmd->params[2] ?? 0.0;
+            }
+            $out[] = [$mesh, pack('f*', ...$m), 1, $mat, $mask, 0];
         }
 
-        PerfProfiler::end();
+        return $out;
+    }
 
-        return $shadowDraws;
+    /**
+     * Draw the baked casters into the bound cascade with the animated shadow program.
+     * Material uniforms and the VAT texture are set when the material changes.
+     */
+    private function drawVatShadowList(Mat4 $lightView, Mat4 $lightProj, int $cascade): void
+    {
+        $this->bindShadowPipeline('shadow_vat');
+        vio_set_uniform($this->ctx, 'u_view', $lightView->toArray());
+        vio_set_uniform($this->ctx, 'u_projection', $lightProj->toArray());
+        vio_set_uniform($this->ctx, 'u_use_instancing', 1);
+        vio_set_uniform($this->ctx, 'u_time', $this->globalTime);
+        vio_set_uniform($this->ctx, 'u_foliage_wind', 0);
+        vio_set_uniform($this->ctx, 'u_shadow_dapple', 0.0);
+        $last = null;
+        $ready = false;
+        foreach ($this->shadowVatDraws as [$mesh, $data, $count, $mat, $mask, $first]) {
+            if ((($mask >> $cascade) & 1) === 0) {
+                continue;
+            }
+            if ($mat !== $last) {
+                $last = $mat;
+                $ready = false;
+                $info = $mat->vatInfo;
+                $vat = $mat->vatTexture !== null && count($info) >= 8 ? $this->resolveTexture($mat->vatTexture) : null;
+                if ($vat !== null) {
+                    vio_set_uniform($this->ctx, 'u_vat', [$info[0], $info[1], 1.0 + (($info[9] ?? 0.0) > 0.5 ? 1.0 : 0.0), (float) ($info[8] ?? 0.0)]);
+                    vio_set_uniform($this->ctx, 'u_vat_min', [$info[2], $info[3], $info[4]]);
+                    vio_set_uniform($this->ctx, 'u_vat_extent', [$info[5], $info[6], $info[7]]);
+                    vio_set_uniform($this->ctx, 'u_vat_tex', self::VAT_SLOT);
+                    vio_bind_texture($this->ctx, $vat, self::VAT_SLOT);
+                    $ready = true;
+                }
+            }
+            if ($ready) {
+                $this->drawInstanced($mesh, $data, $count, $first);
+            }
+        }
+    }
+
+    /**
+     * What the last sun shadow pass drew per cascade (index = cascade): instanced
+     * draw calls and instances. Skinned characters and the local-light passes are
+     * not counted. Empty before the first shadow pass.
+     *
+     * @return array{draws: list<int>, instances: list<int>}
+     */
+    public function shadowCascadeDrawStats(): array
+    {
+        return $this->cascadeDrawStats;
     }
 
     /**
@@ -7100,21 +8003,52 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         // batch outside it clips away in all cascades, so it is neither resolved
         // nor drawn.
         $this->sunCasterPlanes = $this->sunCasterVolume($lightDir, $shadowCenter);
+        $this->shadowCasterOrigin = $shadowCenter;
+        $this->shadowVatDraws = [];
+        $this->vatShadowsActive = $this->settings->shadowCascades->vatCasters && self::vatMode() > 0 && $this->ensureShadowVatProgram();
+        $this->staticFrame = null;
+        $this->staticCacheFrame = $this->settings->shadowCascades->staticCache && $this->shadowCacheReady();
+        $notRendered = [];
+        foreach ($this->cascadeSizes as $_size) {
+            $notRendered[] = false;
+        }
+        $this->staticShadowStats = ['active' => $this->staticCacheFrame, 'rendered' => $notRendered];
+        $plans = $this->planCascades($lightDir, $shadowCenter, $this->staticCacheFrame, $shadowRes);
+        $this->prepareCascadeCulling($plans, $shadowRes);
         $shadowDraws = $this->collectShadowDraws($commandList);
+        $cascadeDraws = $this->splitShadowDrawsByCascade($shadowDraws, $this->shadowDrawMasks);
 
         PerfProfiler::begin('render3d.shadow.draw');
+        // One layered pass for every cascade (the draws it holds are the union of the cascades').
+        $this->multiviewFrame = !$this->staticCacheFrame && $this->multiviewShadowsReady($shadowRes);
+        if ($this->multiviewFrame) {
+            $this->renderMultiviewCascades($plans, $shadowDraws, $this->settings->shadowCascades->resolutionOf(0, $shadowRes));
+            $this->cascadeDrawStats = ['draws' => [count($shadowDraws), 0, 0], 'instances' => [array_sum(array_column($shadowDraws, 2)), 0, 0]];
+        }
         $this->cascadeLightSpaceMatrices = [];
-        foreach (self::CASCADE_ORTHO_SIZES as $cIdx => $orthoSize) {
+        // The batch records are built once for the union list and reused by every cascade that
+        // draws all of it (the common case); a cascade with a culled subset goes out unbatched.
+        $shadowRecords = $this->shadowBatchRecords($shadowDraws);
+        foreach ($this->cascadeSizes as $cIdx => $orthoSize) {
             $target = $this->cascadeShadowTargets[$cIdx] ?? null;
             if ($target === null) continue;
 
-            [$lightProj, $lightView] = $this->computeLightProjView($lightDir, $shadowCenter, $orthoSize);
+            [$lightProj, $lightView] = $this->computeLightProjView($plans[$cIdx]['dir'], $plans[$cIdx]['centre'], $orthoSize, $this->cascadeSnapResolution($cIdx));
             // Sampling reconstructs depth from the combined matrix in mesh3d.frag.
             $this->cascadeLightSpaceMatrices[$cIdx] = $lightProj->multiply($lightView);
 
+            $cascadeRes = $this->settings->shadowCascades->resolutionOf($cIdx, $shadowRes);
+            // The cached static casters of this cascade, brought up to date and copied in below.
+            $cached = $this->staticCacheFrame && $this->refreshStaticCascade($cIdx, $plans[$cIdx], $lightProj, $lightView, $cascadeRes);
             vio_bind_render_target($this->ctx, $target);
-            vio_viewport($this->ctx, 0, 0, $shadowRes, $shadowRes);
+            vio_viewport($this->ctx, 0, 0, $cascadeRes, $cascadeRes);
             vio_clear($this->ctx, 1.0, 1.0, 1.0, 1.0);
+            if ($cached) {
+                $this->copyStaticShadow($cIdx);
+            }
+            if ($this->multiviewFrame) {
+                $this->copyShadowLayer($cIdx);
+            }
 
             $this->bindShadowPipeline();
             // Submit projection + view separately (not the combined matrix with
@@ -7127,8 +8061,13 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             // Every shadow draw is instanced: the flag is set once per cascade
             // (uniforms are sticky until the next pipeline bind).
             vio_set_uniform($this->ctx, 'u_use_instancing', 1);
-            $this->drawShadowList($shadowDraws);
+            if (!$this->multiviewFrame) {
+                $this->drawShadowList($cascadeDraws[$cIdx], count($cascadeDraws[$cIdx]) === count($shadowDraws) ? $shadowRecords : null);
+            }
             $this->drawSkinnedShadows($lightView, $lightProj);
+            if ($this->shadowVatDraws !== []) {
+                $this->drawVatShadowList($lightView, $lightProj, $cIdx);
+            }
         }
 
         PerfProfiler::end();
@@ -7247,6 +8186,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         vio_set_uniform($this->ctx, 'u_view', $viewMatrix->toArray());
         vio_set_uniform($this->ctx, 'u_projection', $projMatrix->toArray());
         vio_set_uniform($this->ctx, 'u_time', $this->globalTime);
+        $this->uploadInstanceMotion();
         // Frame-global vertex-animation state (water swell + wind). These come
         // from the SetWaveAnimation / SetWind commands, not per-material — set
         // them ONCE so the G-buffer water surface deforms exactly like the
@@ -7723,8 +8663,8 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         $this->applyGbufferVertexAnim($material, $cmd->materialId);
         $this->bindMeshAabb($cmd->meshId);
         vio_set_uniform($this->ctx, 'u_use_instancing', 1);
-        [$packed, $count] = $this->resolveInstanceData($cmd->meshId, $material, $cmd);
-        vio_draw_instanced($this->ctx, $mesh, $packed, $count);
+        [$packed, $count, $first] = $this->resolveInstanceData($cmd->meshId, $material, $cmd);
+        $this->drawInstanced($mesh, $packed, $count, $first);
         vio_set_uniform($this->ctx, 'u_use_instancing', 0);
     }
 
@@ -7846,7 +8786,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
      *
      * @return array{0: Mat4, 1: Mat4} [projection, view]
      */
-    private function computeLightProjView(Vec3 $sunDirection, ?Vec3 $cameraTarget = null, ?float $orthoSize = null): array
+    private function computeLightProjView(Vec3 $sunDirection, ?Vec3 $cameraTarget = null, ?float $orthoSize = null, ?int $snapResolution = null): array
     {
         $len = sqrt($sunDirection->x ** 2 + $sunDirection->y ** 2 + $sunDirection->z ** 2);
         if ($len < 0.001) {
@@ -7860,7 +8800,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         $s = $orthoSize ?? self::SHADOW_ORTHO_SIZE;
 
         if ($cameraTarget !== null) {
-            $resolution = self::SHADOW_MAP_RESOLUTION;
+            $resolution = $snapResolution ?? self::SHADOW_MAP_RESOLUTION;
             $worldUnitsPerTexel = (2.0 * $s) / $resolution;
             $center = new Vec3(
                 round($center->x / $worldUnitsPerTexel) * $worldUnitsPerTexel,
@@ -7904,7 +8844,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
     private function uploadShadowUniforms(bool $hasShadowMap, array $dirLights): void
     {
         vio_set_uniform($this->ctx, 'u_has_shadow_map', $hasShadowMap ? 1 : 0);
-        vio_set_uniform($this->ctx, 'u_csm_count', count(self::CASCADE_ORTHO_SIZES));
+        vio_set_uniform($this->ctx, 'u_csm_count', count($this->cascadeSizes));
         $this->uploadSpotShadowUniforms();
         $this->uploadPointShadowUniforms();
 
@@ -7941,14 +8881,21 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         // u_shadow_map sharing cascade 0's texture unit; see the cIdx===0 block.)
         $flipY = $this->conventions()->flipRenderTargetClipY();
 
-        // Texture units chosen to match the OpenGL CSM budget. Length
-        // must equal CASCADE_ORTHO_SIZES; if the cascade count is ever
-        // raised, extend this array in the same change.
+        // Texture units chosen to match the OpenGL CSM budget: one per
+        // cascade the shaders can sample (ShadowCascades::MAX_CASCADES).
         $cascadeUnits = [6, 8, 9];
-        foreach (self::CASCADE_ORTHO_SIZES as $cIdx => $orthoSize) {
+        foreach ($cascadeUnits as $cIdx => $unusedUnit) {
+            $orthoSize = $this->cascadeSizes[$cIdx] ?? 0.0;
             $target = $this->cascadeShadowTargets[$cIdx] ?? null;
             $matrix = $this->cascadeLightSpaceMatrices[$cIdx] ?? null;
             if ($target === null || $matrix === null) {
+                // Fewer cascades than samplers: the spare ones read the dummy depth map
+                // (the shader never selects them, but every sampler needs a texture).
+                $this->ensureDummyShadowTarget();
+                if ($this->dummyShadowTarget !== null) {
+                    vio_bind_texture($this->ctx, vio_render_target_texture($this->dummyShadowTarget), $unusedUnit);
+                    vio_set_uniform($this->ctx, "u_csm_map_{$cIdx}", $unusedUnit);
+                }
                 continue;
             }
             $tex = vio_render_target_texture($target);
@@ -8237,12 +9184,19 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
      *
      * Dappled casters (Material::$shadowDapple) punch drifting gaps into their shadow.
      *
-     * @param list<array{0: \VioMesh, 1: string, 2: int, 3?: bool, 4?: float}> $draws
+     * Element 1 is the packed matrix string or a persistent `VioInstanceBuffer`
+     * (then element 5 is the first instance of the batch in it).
+     *
+     * With $records ({@see shadowBatchRecords()}) the draws go out in ONE `vio_submit_batch` crossing.
+     *
+     * @param list<array{0: \VioMesh, 1: string|\VioInstanceBuffer, 2: int, 3?: bool, 4?: float, 5?: int}> $draws
+     * @param list<array<string, mixed>>|null $records
      */
-    private function drawShadowList(array $draws): void
+    private function drawShadowList(array $draws, ?array $records = null): void
     {
         $camera = $this->currentViewMatrix?->inverse()->getTranslation();
         vio_set_uniform($this->ctx, 'u_time', $this->globalTime);
+        $this->uploadInstanceMotion();
         vio_set_uniform($this->ctx, 'u_wind_direction', $this->windDirection);
         vio_set_uniform($this->ctx, 'u_wind_intensity', $this->windIntensity);
         // shadow.frag (dapple) reads time and wind under its own names.
@@ -8255,6 +9209,10 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         $dapple = 0.0;
         vio_set_uniform($this->ctx, 'u_foliage_wind', 0);
         vio_set_uniform($this->ctx, 'u_shadow_dapple', 0.0);
+        if ($records !== null) {
+            vio_submit_batch($this->ctx, $records);
+            return;
+        }
         foreach ($draws as $draw) {
             $wants = ($draw[3] ?? false) === true;
             if ($wants !== $sway) {
@@ -8266,8 +9224,117 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
                 $dapple = $d;
                 vio_set_uniform($this->ctx, 'u_shadow_dapple', $dapple);
             }
-            vio_draw_instanced($this->ctx, $draw[0], $draw[1], $draw[2]);
+            if (is_string($draw[1])) {
+                vio_draw_instanced($this->ctx, $draw[0], $draw[1], $draw[2]);
+            } else {
+                vio_draw_instanced_buffer($this->ctx, $draw[0], $draw[1], $draw[2], $draw[5] ?? 0);
+            }
         }
+    }
+
+    private float $instanceMotionSeconds = 0.0;
+
+    private float $instanceMotionRange = 8.0;
+
+    /**
+     * Let the vertex stages finish the motion of instances whose simulation ticks slower than the
+     * display: every instanced draw whose matrix carries a packed velocity in its 4th float
+     * ({@see InstanceParams::packVelocity()}) is moved by `velocity * $secondsSinceTick` in x and z, in the
+     * colour, G-buffer and shadow passes alike. Call it every frame (0 = off). $velocityRange is the
+     * `$range` the velocities were packed with. Needs {@see ProcModeShaderRegistry::enableInstanceParams()};
+     * without it nothing happens.
+     */
+    public function setInstanceMotion(float $secondsSinceTick, float $velocityRange = 8.0): void
+    {
+        $this->instanceMotionSeconds = max(0.0, $secondsSinceTick);
+        $this->instanceMotionRange = max(1e-3, $velocityRange);
+    }
+
+    private function uploadInstanceMotion(): void
+    {
+        if (ProcModeShaderRegistry::instanceParamsEnabled()) {
+            vio_set_uniform($this->ctx, 'u_instance_motion', [$this->instanceMotionSeconds, $this->instanceMotionRange]);
+        }
+    }
+
+    /** Whether static draw runs go out through `vio_submit_batch` ({@see setBatchedSubmit()}). */
+    private bool $batchedSubmit = false;
+
+    /**
+     * Send the shadow cascades' draws as one `vio_submit_batch` call with records built
+     * once per frame and reused by every cascade that draws the whole list (with per-cascade culling a cascade
+     * that draws only a subset goes out unbatched, as direct calls),
+     * instead of one `vio_draw_instanced*` call per draw. Needs a php-vio whose batch takes
+     * instanced records; without it this stays off. Off by default: php-vio measured records
+     * rebuilt for every single use as slower than direct calls, see the CLAUDE.md note.
+     */
+    public function setBatchedSubmit(bool $on): void
+    {
+        $this->batchedSubmit = $on && function_exists('vio_instance_buffer') && function_exists('vio_submit_batch');
+    }
+
+    /**
+     * The `vio_submit_batch` records of a resolved shadow list, or null while batching is off.
+     * A record carries only what changes between draws (the foliage-wind and dapple uniforms,
+     * sticky like everywhere else); the preamble of {@see drawShadowList()} sets their start state.
+     *
+     * @param list<array{0: \VioMesh, 1: string|\VioInstanceBuffer, 2: int, 3?: bool, 4?: float, 5?: int}> $draws
+     * @return list<array<string, mixed>>|null
+     */
+    private function shadowBatchRecords(array $draws): ?array
+    {
+        if (!$this->batchedSubmit || $draws === []) {
+            return null;
+        }
+        $records = [];
+        $sway = false;
+        $dapple = 0.0;
+        foreach ($draws as $draw) {
+            $record = ['mesh' => $draw[0], 'instances' => $draw[1], 'instance_count' => $draw[2], 'first_instance' => $draw[5] ?? 0];
+            $uniforms = [];
+            $wants = ($draw[3] ?? false) === true;
+            if ($wants !== $sway) {
+                $sway = $wants;
+                $uniforms['u_foliage_wind'] = $sway ? 1 : 0;
+            }
+            $d = $draw[4] ?? 0.0;
+            if ($d !== $dapple) {
+                $dapple = $d;
+                $uniforms['u_shadow_dapple'] = $dapple;
+            }
+            if ($uniforms !== []) {
+                $record['uniforms'] = $uniforms;
+            }
+            $records[] = $record;
+        }
+
+        return $records;
+    }
+
+    /**
+     * One instanced draw: from a packed matrix string (copied to the GPU by this
+     * call) or from a persistent `VioInstanceBuffer` at instance $first (nothing
+     * is copied, see {@see VioInstanceBufferSink}).
+     */
+    private function drawInstanced(\VioMesh $mesh, string|\VioInstanceBuffer $data, int $count, int $first = 0): void
+    {
+        if (is_string($data)) {
+            vio_draw_instanced($this->ctx, $mesh, $data, $count);
+        } else {
+            vio_draw_instanced_buffer($this->ctx, $mesh, $data, $count, $first);
+        }
+    }
+
+    /**
+     * A persistent-instance-buffer sink for {@see CellInstanceBuffers}, or null
+     * when the loaded php-vio has none (the commands then stay packed strings,
+     * as before). Pass the result as `new CellInstanceBuffers(sink: ...)`.
+     *
+     * @param int $minChunkBytes size of a cell's first GPU buffer, see {@see VioInstanceBufferSink}
+     */
+    public function createInstanceBufferSink(int $minChunkBytes = 262144): ?InstanceBufferSink
+    {
+        return VioInstanceBufferSink::available() ? new VioInstanceBufferSink($this->ctx, $minChunkBytes) : null;
     }
 
     /** A material's dappled-shadow amount (0..1, rounded so groups stay few). */
@@ -8283,12 +9350,12 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         return MaterialRegistry::get($materialId)?->foliageWind === true;
     }
 
-    private function bindShadowPipeline(): void
+    private function bindShadowPipeline(string $program = 'shadow'): void
     {
-        $key = 'shadow:shadow';
+        $key = 'shadow:' . $program;
 
         if (!isset($this->pipelineCache[$key])) {
-            $shader = $this->shaderCache['shadow'];
+            $shader = $this->shaderCache[$program];
 
             // Use VIO_CULL_NONE, not VIO_CULL_FRONT. Front-face culling is the
             // classic "render back faces into the shadow map" peter-panning
@@ -8653,6 +9720,9 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         vio_set_uniform($this->ctx, 'u_sun_color', [$sky->sunColor->r, $sky->sunColor->g, $sky->sunColor->b]);
         vio_set_uniform($this->ctx, 'u_high_fog', $sky->highFog);
         vio_set_uniform($this->ctx, 'u_physical_sky', $sky->physicalSky);
+        $glow = max(0.0, $sky->cityGlowIntensity);
+        vio_set_uniform($this->ctx, 'u_city_glow', [$sky->cityGlowColor->r * $glow, $sky->cityGlowColor->g * $glow, $sky->cityGlowColor->b * $glow]);
+        vio_set_uniform($this->ctx, 'u_city_glow_height', max(0.01, $sky->cityGlowHeight));
         vio_draw($this->ctx, $quad);
         }
 
@@ -8885,6 +9955,68 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
     // Mesh management
     // ----------------------------------------------------------------
 
+    /** The vertex layout of every registry mesh: position, normal, uv (float32, interleaved). */
+    private const array MESH_LAYOUT = [
+        ['location' => 0, 'components' => 3],
+        ['location' => 1, 'components' => 3],
+        ['location' => 2, 'components' => 2],
+    ];
+
+    private ?bool $rawMeshes = null;
+
+    private int $meshRemovalsSeen = 0;
+
+    /**
+     * Whether `vio_mesh` takes raw float32 / index strings. Probed once per renderer with a
+     * one-triangle mesh (php-vio has no feature flag for it): an older extension answers that
+     * call with a warning or an error and the renderer keeps the array path.
+     */
+    private function rawMeshesSupported(): bool
+    {
+        if ($this->rawMeshes !== null) {
+            return $this->rawMeshes;
+        }
+        if (!defined('VIO_INDEX_UINT16')) {
+            return $this->rawMeshes = false;
+        }
+        try {
+            $probe = @vio_mesh($this->ctx, [
+                'vertices' => pack('g*', 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 1, 1, 0, 0, 1, 0, 0, 0, 1, 0, 1),
+                'indices' => pack('v*', 0, 1, 2),
+                'index_type' => VIO_INDEX_UINT16,
+                'layout' => self::MESH_LAYOUT,
+            ]);
+        } catch (\Throwable) {
+            $probe = false;
+        }
+
+        return $this->rawMeshes = $probe instanceof VioMesh;
+    }
+
+    /**
+     * Release what the renderer built for mesh ids that were unregistered from
+     * {@see MeshRegistry} since the last frame: the GPU mesh (php-vio frees its
+     * buffers when the last reference goes), the box, the meshlet buffers.
+     */
+    private function sweepUnregisteredMeshes(): void
+    {
+        $generation = MeshRegistry::removalGeneration();
+        if ($generation === $this->meshRemovalsSeen) {
+            return;
+        }
+        $this->meshRemovalsSeen = $generation;
+        foreach ([$this->meshCache, $this->meshAabbCache, $this->oneSidedFlatCache, $this->meshletMeshes] as $cache) {
+            foreach (array_keys($cache) as $key) {
+                $meshId = (string) $key;
+                if (!MeshRegistry::has($meshId)) {
+                    unset($this->meshCache[$meshId], $this->meshCacheVersions[$meshId], $this->meshAabbCache[$meshId], $this->oneSidedFlatCache[$meshId], $this->meshletMeshes[$meshId]);
+                    BatchBounds::forgetMesh($meshId);
+                    MeshBounds::forget($meshId);
+                }
+            }
+        }
+    }
+
     private function uploadMesh(string $meshId): ?VioMesh
     {
         $version = MeshRegistry::version($meshId);
@@ -8892,22 +10024,30 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             return $this->meshCache[$meshId];
         }
 
-        $meshData = MeshRegistry::get($meshId);
-        if ($meshData === null) {
-            return null;
+        $vioMesh = false;
+        $packed = MeshRegistry::packed($meshId);
+        if ($packed !== null && $this->rawMeshesSupported()) {
+            // Raw strings straight into vio_mesh: no float arrays, no PHP-side interleave of the whole mesh.
+            $vioMesh = vio_mesh($this->ctx, [
+                'vertices' => MeshRegistry::gpuVertices($meshId) ?? $packed->gpuVertexBytes(),
+                'indices' => $packed->gpuIndexBytes(),
+                'index_type' => $packed->index32 ? VIO_INDEX_UINT32 : VIO_INDEX_UINT16,
+                'layout' => self::MESH_LAYOUT,
+            ]);
+            if ($vioMesh !== false) {
+                MeshRegistry::releaseGpuVertices($meshId);
+            }
+        } else {
+            $meshData = MeshRegistry::get($meshId);
+            if ($meshData === null) {
+                return null;
+            }
+            $vioMesh = vio_mesh($this->ctx, [
+                'vertices' => $this->interleaveMeshData($meshData),
+                'indices' => $meshData->indices,
+                'layout' => self::MESH_LAYOUT,
+            ]);
         }
-
-        $interleaved = $this->interleaveMeshData($meshData);
-
-        $vioMesh = vio_mesh($this->ctx, [
-            'vertices' => $interleaved,
-            'indices' => $meshData->indices,
-            'layout' => [
-                ['location' => 0, 'components' => 3],
-                ['location' => 1, 'components' => 3],
-                ['location' => 2, 'components' => 2],
-            ],
-        ]);
 
         if ($vioMesh === false) {
             return null;
@@ -9707,14 +10847,14 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
      */
     private ?\WeakMap $drawMatrixMemo = null;
 
-    /** @var array<int, list<Mat4>> individual shadow casters of the last frame, in draw order (0 sun, 1 local lights) */
-    private array $shadowCasterMatrices = [[], []];
+    /** @var array<int, list<Mat4>> individual shadow casters of the last frame, in draw order (0 sun, 1 local lights, 2 the sun's static casters of the shadow cache) */
+    private array $shadowCasterMatrices = [[], [], []];
 
     /** @var array<int, list<string>> */
-    private array $shadowCasterMeshIds = [[], []];
+    private array $shadowCasterMeshIds = [[], [], []];
 
     /** @var array<int, array<string, array{0: string, 1: int, 2: string, 3: bool, 4: float}>> packed matrices per caster group (mesh, sway, dapple) */
-    private array $shadowPackedCache = [[], []];
+    private array $shadowPackedCache = [[], [], []];
 
     /** A surface that glows is a light source itself: it casts no shadow for local lights. */
     private static function emitsLight(Material $mat): bool
@@ -9745,6 +10885,9 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
     {
         $frame = $this->settings->shadingRate;
         $own = $material->shadingRate;
+        if ($own === null && $frame === $this->armedShadingRate) {
+            return;
+        }
         $this->applyShadingRate($own !== null && $own->pixelWorkFraction() < $frame->pixelWorkFraction() ? $own : $frame);
     }
 
@@ -9832,14 +10975,21 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         }
 
         // Sticky-uniform dedup (shared trackers with drawMeshCommand — same
-        // shader cbuffer). Texture binding always issued. u_use_instancing is
+        // shader cbuffer). Textures are bound again unless this draw continues a
+        // run of one material (below). u_use_instancing is
         // sticky too: a run of instanced draws sets it once, and the next
         // non-instanced draw (drawMeshCommand) sets it back to 0.
-        if ($cmd->materialId !== $this->lastMaterialId) {
+        // Textures too, for the second and later draw of a run of one material: the
+        // slots still hold what bindMaterialTextures() bound for it (every reset of
+        // the sticky state nulls lastMaterialId, which ends the run).
+        $continuesRun = $cmd->materialId === $this->lastMaterialId;
+        if (!$continuesRun) {
             $this->applyMaterialUniforms($material, $cmd->materialId);
             $this->lastMaterialId = $cmd->materialId;
         }
-        $this->bindMaterialTextures($material);
+        if (!$continuesRun || $this->boundTexturesFor !== $material || $cmd->albedoTextures !== []) {
+            $this->bindMaterialTextures($material);
+        }
         if (($material->cloth || $material->foliageWind) && $cmd->meshId !== $this->lastMeshId) {
             $this->bindMeshAabb($cmd->meshId);
             $this->lastMeshId = $cmd->meshId;
@@ -9853,14 +11003,15 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         }
         $this->applyGbufferWrite(1);
 
-        [$packed, $count] = $this->resolveInstanceData($cmd->meshId, $material, $cmd);
+        [$packed, $count, $first] = $this->resolveInstanceData($cmd->meshId, $material, $cmd);
         if ($cmd->albedoTextures !== []) {
-            $this->drawTexturedInstances($cmd, $material, $mesh, $packed, $count);
+            // Per-instance slots are rewritten into the bytes: this path needs the string.
+            $this->drawTexturedInstances($cmd, $material, $mesh, is_string($packed) ? $packed : $cmd->packedMatrices, $count);
             return;
         }
-        vio_draw_instanced($this->ctx, $mesh, $packed, $count);
+        $this->drawInstanced($mesh, $packed, $count, $first);
         if ($material->furLength > 0.0) {
-            $this->drawFurShells($material, fn () => vio_draw_instanced($this->ctx, $mesh, $packed, $count));
+            $this->drawFurShells($material, fn () => $this->drawInstanced($mesh, $packed, $count, $first));
         }
     }
 
@@ -9873,10 +11024,18 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
      * A command is resolved once per render(): the shadow, G-buffer and colour
      * passes that draw it again reuse the result.
      *
-     * @return array{0: string, 1: int}
+     * Slot 0 is a persistent `VioInstanceBuffer` for a buffer-mode command (slot
+     * 2 is then the batch's first instance in it), the packed string otherwise.
+     *
+     * @return array{0: string|\VioInstanceBuffer, 1: int, 2: int}
      */
     private function resolveInstanceData(string $meshId, Material $material, DrawMeshInstanced $cmd): array
     {
+        // A persistent buffer needs no resolving or memo: the answer is in the command.
+        if ($cmd->instanceBuffer instanceof \VioInstanceBuffer) {
+            return [$cmd->instanceBuffer, $cmd->instanceCount >= 0 ? $cmd->instanceCount : 0, $cmd->firstInstance];
+        }
+
         // Keyed static flat batch re-sent with the very same float array: the
         // packed buffer cached under its key is the answer. Checked before the
         // per-frame WeakMap - a room of ~250 such batches otherwise paid the
@@ -9885,7 +11044,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         if ($key !== null && $cmd->isStatic) {
             $hit = $this->staticFlatHits[$key] ?? null;
             if ($hit !== null && $hit[0] === $cmd->flatMatrices && $hit[2] === $cmd->instanceCount) {
-                return $hit[1];
+                return [$hit[1][0], $hit[1][1], 0];
             }
         }
 
@@ -9896,8 +11055,8 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
 
         $resolved = $this->frameInstanceData[$cmd] = $this->resolveInstanceDataOnce($meshId, $material, $cmd);
         if ($key !== null && $cmd->isStatic) {
-            if ($cmd->flatMatrices !== [] && $cmd->packedMatrices === '') {
-                $this->staticFlatHits[$key] = [$cmd->flatMatrices, $resolved, $cmd->instanceCount];
+            if ($cmd->flatMatrices !== [] && $cmd->packedMatrices === '' && is_string($resolved[0])) {
+                $this->staticFlatHits[$key] = [$cmd->flatMatrices, [$resolved[0], $resolved[1]], $cmd->instanceCount];
             } else {
                 unset($this->staticFlatHits[$key]);
             }
@@ -9914,9 +11073,13 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
      */
     private array $staticFlatHits = [];
 
-    /** @return array{0: string, 1: int} */
+    /** @return array{0: string|\VioInstanceBuffer, 1: int, 2: int} */
     private function resolveInstanceDataOnce(string $meshId, Material $material, DrawMeshInstanced $cmd): array
     {
+        // Persistent buffer: nothing to pack, the GPU already holds the bytes.
+        if ($cmd->instanceBuffer instanceof \VioInstanceBuffer) {
+            return [$cmd->instanceBuffer, max(0, $cmd->instanceCount), $cmd->firstInstance];
+        }
         $isStatic = $cmd->isStatic && $cmd->packedMatrices === '';
         $cacheKey = '';
         $fingerprint = '';
@@ -9942,7 +11105,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
                     && $this->staticInstanceCountCache[$cacheKey] === $count
                     && $this->staticFlatCache[$cacheKey] === $cmd->flatMatrices
                 ) {
-                    return [$this->staticMatrixCache[$cacheKey], $count];
+                    return [$this->staticMatrixCache[$cacheKey], $count, 0];
                 }
             } else {
                 // Same count and the same first/last Mat4 objects as the cached
@@ -9953,13 +11116,13 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
                         && $matrices[array_key_first($matrices)] === $first
                         && $matrices[array_key_last($matrices)] === $last
                     ) {
-                        return [$this->staticMatrixCache[$cacheKey], $this->staticInstanceCountCache[$cacheKey]];
+                        return [$this->staticMatrixCache[$cacheKey], $this->staticInstanceCountCache[$cacheKey], 0];
                     }
                 }
                 $fingerprint = self::instanceFingerprint($cmd);
                 if ($cached && ($this->staticFingerprintCache[$cacheKey] ?? null) === $fingerprint) {
                     $this->rememberStaticIdentity($cacheKey, $identityMode ? $matrices : []);
-                    return [$this->staticMatrixCache[$cacheKey], $this->staticInstanceCountCache[$cacheKey]];
+                    return [$this->staticMatrixCache[$cacheKey], $this->staticInstanceCountCache[$cacheKey], 0];
                 }
             }
         }
@@ -9971,7 +11134,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         // they never hit the cache above.
         if ($cmd->packedMatrices !== '') {
             $count = $cmd->instanceCount >= 0 ? $cmd->instanceCount : 0;
-            return [$cmd->packedMatrices, $count];
+            return [$cmd->packedMatrices, $count, 0];
         }
 
         if ($cmd->flatMatrices !== []) {
@@ -10001,7 +11164,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             $this->rememberStaticIdentity($cacheKey, $identityMode ? $matrices : []);
         }
 
-        return [$packed, $count];
+        return [$packed, $count, 0];
     }
 
     /**
@@ -10109,6 +11272,14 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
     {
         if (isset($this->meshAabbCache[$meshId])) {
             return $this->meshAabbCache[$meshId];
+        }
+        $packed = MeshRegistry::packed($meshId);
+        if ($packed !== null) {
+            // The header holds the exact box: no unpacking for a cloth / foliage anchor.
+            return $this->meshAabbCache[$meshId] = [
+                'min' => [$packed->bounds[0], $packed->bounds[1], $packed->bounds[2]],
+                'max' => [$packed->bounds[3], $packed->bounds[4], $packed->bounds[5]],
+            ];
         }
         $mesh = MeshRegistry::get($meshId);
         if ($mesh === null) {
@@ -10276,7 +11447,8 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             'u_weathering'          => $material->weathering,
             'u_glass'               => [$material->glass, $material->glassDirt],
             'u_emissive_look'       => [$material->windowLights, $material->neonTube ? 1.0 : 0.0, $material->windowUv ? 1.0 : 0.0],
-            'u_window_vary'         => $material->windowVary ? 1.0 : 0.0,
+            // 0 off, 1 seed by world position, 2 / 3 / 4 seed by the instance id in component x / y / z of v_instance_params.
+            'u_window_vary'         => $material->windowVaryId >= 0 ? 2.0 + $material->windowVaryId : ($material->windowVary ? 1.0 : 0.0),
             'u_window_grid'         => [
                 max(1.0e-3, $material->windowCell[0]), max(1.0e-3, $material->windowCell[1]),
                 $material->windowOffset[0], $material->windowOffset[1],
@@ -10372,8 +11544,12 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
      * slot 0 correct regardless of what a prior material bound. The two
      * uniforms are cbuffer values and follow the sticky dedup.
      */
+    /** The material whose textures the slots hold after the last {@see bindMaterialTextures()} (null: unknown, per-instance textures, bindless). */
+    private ?Material $boundTexturesFor = null;
+
     private function bindMaterialTextures(Material $material, bool $instanceTextures = false): void
     {
+        $this->boundTexturesFor = $instanceTextures || $this->bindlessBuilt ? null : $material;
         $hasTexture = false;
         if ($material->oceanTexture !== null && (ProcModeShaderRegistry::textureUnits() ?? 0) > self::OCEAN_SLOT) {
             $ocean = $this->resolveTexture($material->oceanTexture);
@@ -11134,7 +12310,11 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         $this->applyGbufferWrite(1);
 
         [$packed, $count] = $this->resolveInstanceData($cmd->meshId, $material, $cmd);
-        if ($count <= 0) {
+        if (!is_string($packed)) {
+            // A persistent instance buffer: the storage path hashes and uploads bytes, the command carries them.
+            $packed = $cmd->packedMatrices;
+        }
+        if ($count <= 0 || $packed === '') {
             return;
         }
         if ($cmd->albedoTextures !== []) {
@@ -11602,6 +12782,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         $time = $this->programTime($this->globalTime);
         vio_set_uniform($this->ctx, 'u_time', $time);
         vio_set_uniform($this->ctx, 'u_frag_time', $time);
+        $this->uploadInstanceMotion();
         // Wind for fragment looks (lawn waves, shader plan 6.1): xz direction, intensity.
         vio_set_uniform($this->ctx, 'u_frag_wind', $this->fragWind());
         vio_set_uniform($this->ctx, 'u_ao_strength', $this->settings->ambientOcclusion->strength());

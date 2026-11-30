@@ -50,6 +50,29 @@ final class StreamingTestJobs
         return (string) ini_get('memory_limit');
     }
 
+    /** Always throws, whatever the payload. */
+    public static function fail(mixed $payload, WorkerCache $cache): never
+    {
+        throw new \RuntimeException('job failed on purpose');
+    }
+
+    /**
+     * Returns compile-time literal strings (values and array keys) of THIS file: the worker's request-interned strings,
+     * which ext-parallel hands to the caller by pointer and which dangle once the worker is gone
+     * ({@see \PHPolygon\Thread\WorkerValue}).
+     *
+     * @return list<array<string, mixed>>
+     */
+    public static function literals(mixed $payload, WorkerCache $cache): array
+    {
+        $out = [];
+        for ($i = 0; $i < (int) $payload; $i++) {
+            $out[] = ['mat' => 'ns_glass_blue_literal', 'tag' => 'plain_literal', 'nested' => ['inner_key' => 'inner_literal_value'], 'n' => $i];
+        }
+
+        return $out;
+    }
+
     /** @return array{token: string, hits: int, misses: int} */
     public static function cacheProbe(mixed $payload, WorkerCache $cache): array
     {

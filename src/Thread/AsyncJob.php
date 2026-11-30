@@ -29,16 +29,18 @@ final class AsyncJob
         public readonly int $priority,
         public readonly int $seq,
         public readonly int $submittedAt,
+        /** The name the handler was registered under: the job's lane (see {@see AsyncJobPool}). */
+        public readonly string $handlerName = '',
     ) {}
 
     /** Identity used to refuse a duplicate submit. */
     public function slot(): string
     {
-        return self::slotOf($this->key, $this->lod, $this->epoch);
+        return self::slotOf($this->key, $this->lod, $this->epoch, $this->handlerName);
     }
 
-    public static function slotOf(string $key, int $lod, int $epoch): string
+    public static function slotOf(string $key, int $lod, int $epoch, string $handlerName = ''): string
     {
-        return $key . "\0" . $lod . "\0" . $epoch;
+        return $handlerName . "\0" . $key . "\0" . $lod . "\0" . $epoch;
     }
 }
