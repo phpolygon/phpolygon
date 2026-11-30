@@ -1213,6 +1213,12 @@ class Engine
         // Now that game systems are registered, push the persisted Fieldtracing tier and
         // light budget into any Renderer3DSystem (runtime changes are handled by the listener).
         $this->syncSettingsToSystems($this->graphics->settings());
+        // A render system the game adds later (in a boot sequence, with a scene) takes them too.
+        $this->world->onSystemAdded(function (\PHPolygon\ECS\SystemInterface $system): void {
+            if ($system instanceof \PHPolygon\System\Renderer3DSystem) {
+                $system->applyGraphicsSettings($this->graphics->settings());
+            }
+        });
 
         // Hardware-aware targetFps ceiling: on known throttle-prone Macs
         // (e.g. 2018/2019 15" MBP i9) lower the calibration target so the
@@ -1930,7 +1936,7 @@ class Engine
      * backends are the authority and read GraphicsSettings::$fieldtracing directly too) and the
      * per-kind local-light budget (GraphicsSettings::$pointLightBudget and its siblings, which only
      * the system can apply). A no-op for 2D-only games (no Renderer3DSystem present). A system
-     * added after startup takes the settings with the next change.
+     * added after startup takes the settings when it is added, see run().
      */
     private function syncSettingsToSystems(\PHPolygon\Rendering\GraphicsSettings $settings): void
     {

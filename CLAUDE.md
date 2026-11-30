@@ -704,7 +704,7 @@ the base material the frame's base program), and a rebuild of the mesh programs 
 **Local light budget** (`GraphicsSettings::$pointLightBudget`, `$spotLightBudget`, `$rectLightBudget`, `Rendering\Lighting\LocalLightBudget`, `Renderer3DSystemLightBudgetTest`).
 Per kind, `Renderer3DSystem` keeps at most that many of the lights that reach the view: the nearest by the distance to the light's sphere, a light that was in last frame keeps its
 slot against a challenger less than 6 m nearer. 0 (default, and what an old save loads) = no budget of its own: point lights up to the renderer's limit (512 with the grid), spot 8, rect 4.
-The Engine pushes the settings into every `Renderer3DSystem` at start and on a change (`applyGraphicsSettings()`; a system added later takes them with the next change). A game's lowest
+The Engine pushes the settings into every `Renderer3DSystem` at start and on a change (`applyGraphicsSettings()`; a system added after start takes them when it is added, through `World::onSystemAdded()`, `Renderer3DSystemLateAddTest`). Lights a game adds to the command list itself, late hooks included (`EmissiveLights`), are not counted against the budget. A game's lowest
 tier sets 8 / 4 / 4: that also keeps every frame under the light grid gate above. No options-panel entry; see `docs/graphics-settings.md`.
 **Snippet uniforms and samplers** (`SnippetUniformRegistryTest`, `VioSnippetUniformTest`). `ProcModeShaderRegistry::declareUniform('u_fx_level', 'float')`
 and `declareSampler('u_fx_map', $programs)` add file-scope declarations at `// PHPOLYGON:SNIPPET_UNIFORMS` (both `mesh3d.frag` copies)
