@@ -403,6 +403,10 @@ trait VioSkinnedDraws
             : ProcModeShaderRegistry::variantOf(ProcModeRegistry::resolve($materialId));
         if ($variant === ProcModeShaderRegistry::BASE_VARIANT) {
             $variant = $this->frameBaseVariant;
+        } elseif ($this->gridlessFrame) {
+            $variant .= self::NOGRID_SUFFIX;
+        } elseif ($this->gridSuffixFrame) {
+            $variant .= self::GRID_SUFFIX;
         }
         if (self::needsCutout($material)) {
             $variant .= self::CUTOUT_SUFFIX;
@@ -505,7 +509,12 @@ trait VioSkinnedDraws
             }
             $variant = $this->skinVariantOf($d['material'], $d['cmd']->materialId);
             if (!$this->ensureSkinVariant($variant)) {
-                $variant = ProcModeShaderRegistry::BASE_VARIANT;
+                // As selectVariant(): the program with the other grid choice before plain PBR.
+                $other = self::withGrid($variant);
+                if ($other === $variant) {
+                    $other = self::withoutGrid($variant);
+                }
+                $variant = $other !== $variant && $this->ensureSkinVariant($other) ? $other : ProcModeShaderRegistry::BASE_VARIANT;
             }
             $groups[$variant][] = $d;
         }

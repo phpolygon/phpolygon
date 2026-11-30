@@ -697,6 +697,10 @@ bindless on), `new VioRenderer3D` + first frame, single runs 2026-11-27: UHD 630
 and 1.5 -> 2.6 s. The cache persists, so it is a first-start cost; a **point light budget of 1..8** (`GraphicsSettings::$pointLightBudget`) takes that cost away: the mesh programs are then built WITHOUT the grid (`gridSkipMode()`, no twins, nothing with the grid compiled behind the splash), and a frame that still carries more than eight point lights (lights a game puts into the command list itself) compiles `tier:grid` / `tier:grid_cut` / `<name>+grid` at the start of the first such frame. Same cold cache and game program set, budget 8, 2026-11-27, single runs: UHD 630 120.4 s (without twins 121.5 s, with twins 188.5 s), warm 4.0 s; RTX 2080 100.5 s (99.6 s / 181.6 s), warm 1.5 s. A changed budget rebuilds the mesh programs at the next frame; no budget, a budget above 8, `PHPOLYGON_LIGHT_GRID_GATE=0` and registered shader profiles keep the twin scheme above.
 RTX 2080 is not fill bound in the synthetic scene: opaque 0.49 ms with and without the gate at 6, 12 and 24 lights (3 runs).
 
+Skinned draws follow the frame's grid choice like other draws (a game variant takes its `+nogrid` / `+grid` twin,
+the base material the frame's base program), and a rebuild of the mesh programs builds the skinned programs again
+(`VioSkinnedVariantTest`).
+
 **Local light budget** (`GraphicsSettings::$pointLightBudget`, `$spotLightBudget`, `$rectLightBudget`, `Rendering\Lighting\LocalLightBudget`, `Renderer3DSystemLightBudgetTest`).
 Per kind, `Renderer3DSystem` keeps at most that many of the lights that reach the view: the nearest by the distance to the light's sphere, a light that was in last frame keeps its
 slot against a challenger less than 6 m nearer. 0 (default, and what an old save loads) = no budget of its own: point lights up to the renderer's limit (512 with the grid), spot 8, rect 4.

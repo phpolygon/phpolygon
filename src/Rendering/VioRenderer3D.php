@@ -1808,6 +1808,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             $this->variantUniformsUploaded = [];
             $this->failedVariants = [];
             $this->meshletFailed = [];
+            $this->skinningReady = null;
             $this->shadersWarmed = false;
             $this->resetDrawStateCache();
             $this->warmShaders();
@@ -6176,6 +6177,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         $this->tessFailed = [];
         $this->variantUniformsUploaded = [];
         $this->storageInstancingReady = null;
+        $this->skinningReady = null;
         return [$mrt, $motion];
     }
 
