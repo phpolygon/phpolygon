@@ -32,6 +32,7 @@ use PHPolygon\Math\Vec3;
 #[Category('Motion')]
 class SignalSpin extends AbstractComponent
 {
+    /** Entity holding the {@see Signals}; null = this entity, or its nearest ancestor that has them. */
     #[Property]
     public ?int $source = null;
 

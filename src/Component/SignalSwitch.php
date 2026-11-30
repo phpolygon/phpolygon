@@ -27,6 +27,7 @@ use PHPolygon\ECS\Attribute\Serializable;
 #[Category('Motion')]
 class SignalSwitch extends AbstractComponent
 {
+    /** Entity holding the {@see Signals}; null = this entity, or its nearest ancestor that has them. */
     #[Property]
     public ?int $source = null;
 

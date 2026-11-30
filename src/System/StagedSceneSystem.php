@@ -25,6 +25,7 @@ use PHPolygon\Event\StagedProgressReverted;
 use PHPolygon\Math\Quaternion;
 use PHPolygon\Math\Vec3;
 use PHPolygon\Motion\MotionTime;
+use PHPolygon\Motion\SignalSource;
 use PHPolygon\Staging\StagedDriver;
 use PHPolygon\Staging\StagedMoverRef;
 use PHPolygon\Staging\StagedPartRef;
@@ -852,7 +853,7 @@ class StagedSceneSystem extends AbstractSystem
     private function applySignals(World $world): void
     {
         foreach ($this->signals as [$id, $signal]) {
-            $world->tryGetComponent($signal->source ?? $id, Signals::class)?->set(
+            $world->tryGetComponent(SignalSource::of($world, $id, $signal->source), Signals::class)?->set(
                 $signal->channel,
                 isset($this->settled[$signal->key]) || $this->demoKey === $signal->key,
             );
