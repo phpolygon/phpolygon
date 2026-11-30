@@ -45,7 +45,6 @@ final class GpuChoiceTest extends TestCase
     }
 
     #[RequiresPhpExtension('vio')]
-    #[Group('gpu')]
     public function testTheMenuListsHardwareGpusOnly(): void
     {
         $list = GpuAdapters::available();
@@ -61,6 +60,7 @@ final class GpuChoiceTest extends TestCase
     }
 
     #[RequiresPhpExtension('vio')]
+    #[Group('gpu')]
     public function testTheChosenGpuRendersAndAMissingOneFallsBack(): void
     {
         if (PHP_OS_FAMILY !== 'Windows' || !in_array('d3d12', vio_backends(), true)) {
