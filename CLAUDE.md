@@ -657,7 +657,7 @@ without a definition the program is the v0.92.0 shader (the test pins its hash w
 A lit tier between `Full` and `Unlit`. It is the base program compiled as the variant `ProcModeShaderRegistry::LITE_VARIANT`
 (`PHPOLYGON_LITE`), not a shader override: instancing, the proc-mode ladder, the surface hook, MRT/motion twins and cut-outs keep working,
 and a game selects it with `with(shaderQuality: ShaderQuality::Lite)` (no `Shader::use`; a game's own override still wins). It keeps albedo,
-emission, distance fog, a hemispherical ambient term, the sun as Lambert plus a Blinn-Phong highlight with one shadow tap (hard cascade
+emission, distance fog, a hemispherical ambient term (or the sky ambient of `SetSkyAmbient`; point and spot lights follow `SetLightFalloff`), the sun as Lambert plus a Blinn-Phong highlight with one shadow tap (hard cascade
 switch), up to 8 point / 4 spot / 2 sun lights without shadows or specular, and the three accumulators of the shared tail. It drops IBL,
 clearcoat, area lights, curvature AO, micro shadows, probes, ray queries, cloud shadows, height fog/rain/sand, decals, rain, the world
 drift of albedo and `ShaderPath::liteOmissions()` (normal and surface patterns, wetness, weathering, subsurface, material and figure
@@ -5000,7 +5000,8 @@ none of them used, behaviour is as before. Tests are listed per item; no GPU ben
   start). Now: the tuner only previews its tiers (`GraphicsSettingsManager::previewSettings()`), `recalibrate()` settles and
   saves ONCE; the settings path is made absolute at construction; `QualityMode::Off` needs no calibration
   (`needsCalibration()`); a failed run is rolled back and saved.
-  - `EngineConfig::$calibrationFloor` (`Quality\CalibrationFloor(minRenderScale, allowUnlit)`): `AdaptiveTierStack::downgrade($s, $floor)`
+  - `EngineConfig::$calibrationFloor` (`Quality\CalibrationFloor(minRenderScale, allowUnlit, allowLite)`; `allowLite` null
+    follows `allowUnlit`, so a floor that rules out Unlit keeps the Full shader tier unless it allows Lite): `AdaptiveTierStack::downgrade($s, $floor)`
     skips the steps that would cross it and goes on with the next cost item. Only the automatic choice is limited; user
     `update()` calls are never clamped. Default null = the whole stack.
   - `EngineConfig::$calibrationMaxLoad` (default 0.6, a chosen value) with `$calibrationLoadProbe` (`SystemLoadProbe`,

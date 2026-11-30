@@ -109,6 +109,30 @@ final class CalibrationPolicyTest extends TestCase
         $this->assertSame(ShaderQuality::Unlit, $last->shaderQuality);
     }
 
+    /** @return iterable<string, array{CalibrationFloor, list<ShaderQuality>}> */
+    public static function shaderFloors(): iterable
+    {
+        yield 'no unlit, Lite follows' => [new CalibrationFloor(allowUnlit: false), []];
+        yield 'no unlit, Lite allowed' => [new CalibrationFloor(allowUnlit: false, allowLite: true), [ShaderQuality::Lite]];
+        yield 'no Lite' => [new CalibrationFloor(allowLite: false), [ShaderQuality::Unlit]];
+        yield 'everything' => [new CalibrationFloor(), [ShaderQuality::Lite, ShaderQuality::Unlit]];
+    }
+
+    /** @param list<ShaderQuality> $expected the tiers below Full the stack passes through */
+    #[\PHPUnit\Framework\Attributes\DataProvider('shaderFloors')]
+    public function testTheFloorDecidesWhichShaderTiersTheStackMayReach(CalibrationFloor $floor, array $expected): void
+    {
+        $s = new GraphicsSettings();
+        $seen = [];
+        for ($i = 0; $i < 200 && ($s = AdaptiveTierStack::downgrade($s, $floor)) !== null; $i++) {
+            if ($s->shaderQuality !== ShaderQuality::Full && !in_array($s->shaderQuality, $seen, true)) {
+                $seen[] = $s->shaderQuality;
+            }
+        }
+
+        $this->assertSame($expected, $seen);
+    }
+
     public function testCalibrationRespectsTheConfiguredFloor(): void
     {
         $engine = $this->engine($this->config(floor: new CalibrationFloor(0.75, false)));

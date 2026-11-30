@@ -236,10 +236,12 @@ final class AdaptiveTierStack
         }
 
         // 10. ShaderQuality
-        if ($current->shaderQuality === ShaderQuality::Full) {
+        // Full -> Lite -> Unlit, as far as the floor allows; without Lite, Full goes to Unlit at once.
+        $lite = $floor === null || $floor->allowLite;
+        if ($current->shaderQuality === ShaderQuality::Full && $lite) {
             return $current->with(shaderQuality: ShaderQuality::Lite);
         }
-        if ($current->shaderQuality === ShaderQuality::Lite && ($floor === null || $floor->allowUnlit)) {
+        if ($current->shaderQuality !== ShaderQuality::Unlit && ($floor === null || $floor->allowUnlit)) {
             return $current->with(shaderQuality: ShaderQuality::Unlit);
         }
 

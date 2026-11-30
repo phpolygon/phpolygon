@@ -14,12 +14,22 @@ namespace PHPolygon\Rendering\Quality;
  */
 final readonly class CalibrationFloor
 {
+    /** False = the search never switches ShaderQuality to Lite. */
+    public bool $allowLite;
+
     public function __construct(
         /** Lowest render scale the search may pick (0 = no limit; the stack's levels are 1.0 ... 0.5 in 0.1 steps). */
         public float $minRenderScale = 0.0,
         /** False = the search never switches ShaderQuality to Unlit. */
         public bool $allowUnlit = true,
-    ) {}
+        /**
+         * Whether the search may switch to the Lite tier. null (default) follows $allowUnlit: a floor
+         * that rules out the reduced lighting of Unlit keeps the full one.
+         */
+        ?bool $allowLite = null,
+    ) {
+        $this->allowLite = $allowLite ?? $allowUnlit;
+    }
 
     public static function none(): self
     {
