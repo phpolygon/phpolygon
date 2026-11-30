@@ -26,10 +26,12 @@ use PHPolygon\Motion\TrackEnd;
  *   {@see $haltChannel} is off ('' = never halts), at {@see $speed} metres per second
  *   times the number channel {@see $speedChannel} ('' = 1), easing in over
  *   {@see $rampUp} and out over {@see $rampDown} seconds.
- * - Items keep {@see $spacing} apart and never pass each other. At the end they queue
- *   or are recycled ({@see $end}); every arrival adds 1 to the number channel
+ * - Items keep {@see $spacing} apart and never pass each other. At the end they queue,
+ *   are recycled or go round again ({@see $end}); every arrival adds 1 to the number channel
  *   {@see $arrivedChannel}. The bool channel {@see $fullChannel} is on while a pulse
  *   waits and no item is free (a full buffer).
+ * - {@see $startDistances} puts the first items of the pool on the track before it ever
+ *   runs, e.g. a loaded circuit that stands still.
  *
  * Points are in the items' parent space: give the items the same parent as the track
  * (or none, then world space). Item positions are written to their Transform3D;
@@ -94,6 +96,13 @@ class SignalTrack extends AbstractComponent
 
     #[Property]
     public bool $alignToPath = false;
+
+    /**
+     * @var list<float> distances along the track for the first items of the pool, put there on the first
+     *                  update (and again after {@see clearItems()}); items already placed keep their place
+     */
+    #[Property]
+    public array $startDistances = [];
 
     #[Property]
     public ?string $effect = null;
@@ -266,7 +275,7 @@ class SignalTrack extends AbstractComponent
         return $this->positions[$item] ?? null;
     }
 
-    /** Take every item off the track (hidden by the next update) and forget arrivals. */
+    /** Take every item off the track (hidden by the next update, or back to its start place) and forget arrivals. */
     public function clearItems(): void
     {
         $this->positions = [];

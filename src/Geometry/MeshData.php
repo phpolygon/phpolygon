@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace PHPolygon\Geometry;
 
+use PHPolygon\Math\Vec3;
+
 readonly class MeshData
 {
     /**
@@ -287,6 +289,53 @@ readonly class MeshData
             $this->uvs,
             $this->indices,
             $this->tangents === null ? null : self::permuteComponents($this->tangents, 4, $k),
+        );
+    }
+
+    /**
+     * The mesh with two vertices no triangle uses at $min and $max appended, so that
+     * everything that measures a mesh over its vertex array (bounding spheres,
+     * screen-size LOD) sees at least that box. Two uses: a composed mesh of thin
+     * parts that must not be dropped as too small at a distance, and a mesh that is
+     * re-registered under one id with changing content - {@see \PHPolygon\Rendering\MeshBounds}
+     * keeps the first sphere per id, so give every version the same box, large
+     * enough for all of them. Nothing is drawn for the two points. Undo with
+     * {@see withoutUnusedTail()}.
+     */
+    public function withBoundsPoints(Vec3 $min, Vec3 $max): self
+    {
+        $vertices = $this->vertices;
+        array_push($vertices, $min->x, $min->y, $min->z, $max->x, $max->y, $max->z);
+        $normals = $this->normals;
+        array_push($normals, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0);
+        $uvs = $this->uvs;
+        array_push($uvs, 0.0, 0.0, 0.0, 0.0);
+        $tangents = $this->tangents;
+        if ($tangents !== null) {
+            array_push($tangents, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0);
+        }
+
+        return new self($vertices, $normals, $uvs, $this->indices, $tangents);
+    }
+
+    /**
+     * The mesh without the vertices behind the last one any triangle uses: strips
+     * the {@see withBoundsPoints()} of a part before it is merged into a larger
+     * mesh. A mesh without triangles comes back empty.
+     */
+    public function withoutUnusedTail(): self
+    {
+        $used = $this->indices === [] ? 0 : max($this->indices) + 1;
+        if ($used >= $this->vertexCount()) {
+            return $this;
+        }
+
+        return new self(
+            array_slice($this->vertices, 0, 3 * $used),
+            array_slice($this->normals, 0, 3 * $used),
+            array_slice($this->uvs, 0, 2 * $used),
+            $this->indices,
+            $this->tangents === null ? null : array_slice($this->tangents, 0, 4 * $used),
         );
     }
 

@@ -1869,6 +1869,9 @@ $signals->pulse('spawn', 4.0);                                       // one more
   `$rampDown`. Items keep spacing and never pass; `TrackEnd::Queue` stops them at the end, `Recycle`
   returns them to the pool; arrivals add to number `$arrivedChannel`, bool `$fullChannel` = a pulse waits
   and no item is free. `$travel` is the total surface travel. `$alignToPath` turns item +Z along the path.
+  `TrackEnd::Loop` makes the track a circuit (items wrap, all move alike, each wrap is an arrival; close
+  the polyline). `$startDistances` seats the first items before the track ever runs, so a halted or
+  reduced-motion circuit shows its load.
 - `SignalSpin`: turns about a local axis on top of the rotation it had at its first update; own drive
   (the same channels and ramps, radians per second) or `$followTrack` + `$radius` (angle = track travel /
   radius: rollers turn exactly with the belt, ramps and halts included).
@@ -1944,6 +1947,12 @@ $builder->entity('Hall_Stage')->with(new StagedDemonstration('hall.bridge', anch
   entities — declare it for meshes baked in world space around an identity transform.
 - **`StagedDriver`** (named by `driver` on parts and movers; `tag` is free data for it): `duration()`,
   `repeatDuration()`, `shown()`, `pose()`, `bind()`; null = as declared. Asked every update.
+- **Running after the repair:** `StagedDriver::runs($key)` = the key keeps moving once settled; its parts
+  and movers are asked with `StagedPhase::Running` and a clock from zero (stands still while `paused` and
+  beyond `farDistance`, anew after lost or restored progress; reduced motion keeps `Settled`);
+  `runningSeconds($key)`. `StagedSignal(key, channel, source)` sets a `Signals` bool channel every update:
+  on from the start of the demonstration, so `SignalTrack` / `SignalSpin` run from the repair on. Their
+  reduced motion and pause stay `SignalMotionSystem`'s business (effect register, `$timeScale`).
 - **Events:** `StagedDemonstrationStarted(key, duration)`, then exactly one of
   `StagedDemonstrationFinished(key, cut)` or `StagedProgressReverted(key)`; `Reverted` also for a settled
   key that is lost. Silent settles emit nothing. Dispatched at the end of the update.
@@ -1993,6 +2002,26 @@ $agent->setDestination($goal, faceTarget: $door);                             //
   it the position is written directly, height included (the old behaviour).
 - All of it is opt-in; an agent that uses none of it moves exactly as before (`NavigationSystemTest`).
   Tests: `tests/Navigation/NavMeshAgentPathTest.php`.
+
+For flat maps built from boxes, `Navigation\NavGrid` is the small alternative to a navigation
+mesh: `new NavGrid($minX, $minZ, $maxX, $maxZ, $cellSize)`, `blockColliders($world,
+$agentRadius)`, `findPath($from, $to)` → waypoints for `followPath()`. A* with line-of-walk
+smoothing, deterministic, no slopes or overlapping floors. Tests: `tests/Navigation/NavGridTest.php`.
+
+### Shooter combat — intent, line of sight, malfunctions, melee
+
+All opt-in, fixed 60 Hz ticks. Tests: `tests/System/ShooterCombatTest.php`.
+
+- `ShooterIntent` on a first-person `ShooterController`: the controller system reads that data
+  instead of input devices (local input system, bot, or a host applying client commands).
+- `Weapon::$requiresLineOfSight`: hitscan shots and projectiles stop at solid colliders
+  (needs `Physics3DSystem`). `Weapon::$shotsFired` / `$lastShotEnd` for rules and tracers.
+- `WeaponReliability`: below `reliableFrom` a shot may jam, more often when worn and hot;
+  at or above it never. Seeded rolls; the game writes `condition`.
+- `MeleeAttack` + `MeleeSystem`: wind-up that can be dodged, then damage.
+- `Perception` + `PerceptionSystem`: alerted by sight, proximity, damage, opposing shots
+  (`Weapon::$noiseRadius`) and allies' calls, which are not passed on. Behaviour stays with the
+  game. Tests: `tests/System/PerceptionSystemTest.php`.
 
 ### Pose clips — forward-kinematics figure animation (`PHPolygon\Animation` + `PosePlayer`)
 
@@ -2676,6 +2705,30 @@ Off with `enabled: false`, `MeshSetCache::disabled()`, no directory, or `PHPOLYG
 `MeshSetCache::fromEnvironment($dir)`. Measured (2026-11-23, `benchmarks/conforming-stages.php 5 3 cache`,
 5 stages, 265 658 vertices, 21 MB on disk): cold 4.79 s (includes the write), warm 0.08-0.09 s, identical checksum.
 `hits()`/`misses()` for the log. Tests: `MeshSetCacheTest`.
+
+**Composed parts — `BoxMesh::at`, `CylinderMesh::alongX`, `BeamMesh`, `ConvexSolidMesh`.** Pieces of a kit mesh
+that is merged with `MeshData::merge()`: a box by its centre, a wheel / roller lying along X
+(`alongX($radius, $length, $segments, $center)`), a square bar between two points
+(`BeamMesh::generate($from, $to, $thickness)`) and flat-shaded convex solids with zero UVs
+(`ConvexSolidMesh::prism($top, $bottom)` = two outlines with matching corners give caps + sides, a face without
+area is left out; `generate($faces, $inside)`: normals away from `$inside`). `MeshData::withBoundsPoints($min,
+$max)` appends two unreferenced vertices so bounding spheres and the screen-size LOD of `Renderer3DSystem`
+(beyond 45 m a radius below 0.004 x distance is skipped) see at least that box; `withoutUnusedTail()` strips them.
+
+**Merged static sets — `Geometry\MergedMeshRegistry`.** `register($meshId, [[partMeshId, Mat4], ...],
+?$boundsMin, ?$boundsMax): bool` merges placed parts (their unused tail stripped) into one world-space mesh
+under a fixed id; call it every frame, it only rebuilds (and bumps the `MeshRegistry` version) when ids,
+matrices, source mesh objects or bounds changed. Pass a fixed bounds box that holds every content of the id.
+OPEN engine point: `Rendering\MeshBounds` caches the sphere per id and never invalidates it, so a mesh
+re-registered with a larger extent keeps the old sphere - the bounds box is the way around it.
+
+**Pitched roofs over cell footprints — `CellRoof` + `CellRoofShape` + `CellRoofFraming`.** Shed or gable over
+any set of grid cells (L shapes, courtyards), cell by cell: `new CellRoof($cells, $shape, cellSize, pitch,
+eaveHeight, maxRise)`; `heightAt(u, v)`, `pieces()` (split at the ridge, overhang only where a closure allows),
+`edge()`, `sheet()` and `gables()` as prism bodies for `ConvexSolidMesh`, `framing()` as beams for `BeamMesh`.
+Points are `Vec3(u, height, v)` in roof space; the caller maps u / v into its world (turned or mirrored is fine).
+One instance per storey. Not covered: hip, mansard, skylights. For a rectangular roof as scene entities see
+`Prefab\Roof\RoofBuilder`.
 
 **Colour spaces — material albedo is LINEAR.** The lit shaders multiply light by
 `Material::$albedo` as a linear value and gamma-encode (ACES, then 1/2.2) at the end.
@@ -3828,6 +3881,26 @@ Effect2DRegistry::draw($renderer, 'panel_glow', $x, $y, $w, $h, ['u_glow_color' 
 
 ---
 
+## Retained widgets — `Stepper` and `Callout`
+
+- `UI\Widget\Stepper` (an `HBox`): minus button, value label, plus button. Public `value`, `min`, `max`, `step`,
+  `disableAtLimits`; the arithmetic is `Math\SteppedValue::step($current, $steps, $step, $min, $max)` (steps land
+  on multiples of the step, `max` below `min` yields `max`). A press emits `step` (±1) and, if the value moved,
+  `change`. `less()`, `display()`, `more()` are the parts (set `accessibleId` / `accessibleLabel` on them);
+  `setFormatter(fn(int): string)`. Buttons injected through the constructor (a game's own button class) are NOT
+  wired: call `nudge(±1)` from them. It implements `SelfComposedWidget`: `WidgetSerializer` stores its
+  properties only, never its children.
+- `UI\Widget\Callout`: a hint box next to an `anchor` Rect (a point = no size) inside `free`, first line a title.
+  `UI\CalloutPlacement::place($anchor, $w, $h, $free, $gapAbove, $gapBelow)` is the pure rule (centred above,
+  below when there is no room, clamped into the area). Pin it to a world position by projecting each frame
+  (`ScreenProjection::worldToScreen()`). Gaps, padding, line advance, colours, fonts and alignment are public
+  properties; `hideWhenAnchorOutside` (default true); too wide lines are set smaller; it takes no pointer input.
+
+**Picking a cell on a ground grid.** `Math\PlaneGrid($origin, $cellSize, $columns, $rows, $columnAxis, $rowAxis)`
+is a bounded, turnable grid on a horizontal plane: `cellAt($unprojector, x, y)`, `nearestCell()` (clamped, for a
+drag end), `localAt()`, `world($x, $z, $lift)`, `local($world)`. Click versus drag needs no extra helper:
+`Camera\CameraPointerControl::update()` already returns a `PointerClick` for a release that did not drag.
+
 ## Widget accessibility — keyboard focus and screen reader (`PHPolygon\UI\Widget`, `PHPolygon\UI\Accessibility`)
 
 Two independent, opt-in layers on the retained `WidgetTree`. Both are off by default: a tree that is never told
@@ -4046,6 +4119,30 @@ state is a save file rather than a world of moving entities does not need them;
 one that does takes `phpolygon/multiplayer`.
 
 ---
+
+## Game clock — in-game calendar (`PHPolygon\Simulation\GameClock`)
+
+Game time as whole ticks of a fixed length in game minutes (`minutesPerTick` must divide a day). A running
+game calls `advance($dt)` with real frame time, runs its rules once per tick that became due and calls `step()`
+after each; headless runs and tests call `step()` only. `pause()` / `resume()` / `setSpeed()` change how many
+ticks become due, never what a tick means, so results do not depend on the speed. `day()` (from 0),
+`hourOfDay()`, `minuteOfDay()`, `isFirstTickOfDay()` / `isLastTickOfDay()`; `toArray()` / `restore()` for saves.
+`advance()` is capped at `maxTicksPerAdvance` and drops the rest. Not to be confused with `Runtime\Clock`
+(wall-clock time).
+
+## Supply circuit — limited capacity that trips (`PHPolygon\Simulation\SupplyCircuit`)
+
+A supply (power, water, cooling …) with `baseCapacity` plus up to `maxModules` modules. Feed one tick of demand
+with `draw($demand)`; it returns whether the circuit supplies that tick. Demand above `capacity()` trips it for
+`outageTicks` ticks (the tripping tick included). It knows nothing about consumers: which things lose supply and
+what that costs belongs to the caller. `fail($ticks)` is a defect from outside (counted by `faults()`, not by
+`trips()`). `trips()`, `remainingOutage()`, `toArray()` / `restore()` for saves.
+
+For circuits that back each other up, call `SupplyFailover::draw($circuits, $demands)` once per tick instead of
+`draw()` on each: a circuit that is down hands its load to the working one with the most spare capacity, without
+checking for room, so a takeover can trip the receiver (a cascade). The circuits involved are then locked out
+(`lockOut()`) until their outage ends, so a recovering one does not trip again on the same takeover. The returned
+`SupplyOutcome` names the supplying circuit per load and the cascaded circuits.
 
 ## Thread scheduler — subsystems in worker threads (`PHPolygon\Thread`)
 
@@ -4859,6 +4956,26 @@ vendor/bin/phpolygon speech:design --lang=th --description="warm female voice, a
 - **Remote workers** (`ssh://…` in `workers`): SSH must log in without a prompt (key/agent). Reference WAVs travel inline (base64, once per reference and worker, cached on the host by SHA-1 in its temp dir), generated WAVs come back base64 in the result line and are written to the job's path – the rest of the pipeline sees no difference. A remote worker that drops (network, SSH end) puts its line back into the queue for the others (once per line, while another worker can take it) and, while lines are queued, reconnects: new SSH connection, the model loads anew, references go inline again. Backoff 5, 15, 45, then 120 s per attempt (the others work on meanwhile; a pending reconnect is dropped when the queue empties), at most `remoteRetries` (build.json, default 5, env `PHPOLYGON_SPEECH_REMOTE_RETRIES`; 0 = no reconnect) attempts in a row without a finished line – a finished line resets the count; exit 127 (no environment on the host) is not retried. Log: `speech: worker w2 user@host lost (exit 255) – reconnecting in 5 s (attempt 1/5)`, `… reconnected`, `… gave up after 5 attempts`. A local worker that dies fails its line (it may be the line that killed it) and is not restarted (a crash there is a bug, not a network gap). **Out of device memory** is the exception: the worker frees its cache and retries the line once, then exits with code 75 (`SpeechWorkerPool::EXIT_OUT_OF_MEMORY`) without reporting it; it also recycles itself between lines once more than 60 % of the device memory is in tensors (`RECYCLE_AT`; MPS crept to 28 GB over ~500 lines) – or, when the loaded model alone holds more, its share + 20 % (`RECYCLE_HEADROOM`; logged at start: `model holds 62% of cuda memory, recycling above 82%`). Exit 75 restarts any worker, local or remote, like a dropped remote one (backoff, `remoteRetries`), and its line goes back to the queue – before, a worker out of MPS memory failed every line it took and drained the queue. Remote errors carry `user@host`. `speech:setup [--synth=voxcpm] --remote=ssh://user@host` installs the environment on the host (uv, else Python 3.10–3.12; PyPI torch = MPS on macOS, CUDA on Linux) and prints the versions; safe to repeat.
 - Chatterbox embeds an inaudible Perth watermark in every file (`params.watermark: false` skips it – only where your own licence and AI-disclosure policy allow it). VoxCPM2 and MOSS-TTS output carries no watermark. Steam's content survey asks about AI-generated content.
 - **Licences:** Chatterbox Multilingual – MIT (Resemble AI). VoxCPM2 – code and weights Apache-2.0 (OpenBMB, commercial use allowed); its training data is not disclosed, so the provenance of what the model learned cannot be checked – clear that with the project owner before shipping its output. MOSS-TTS v1.5 and MOSS-Audio-Tokenizer – code and weights Apache-2.0 (OpenMOSS); the training data is not disclosed either, the same caveat applies. Voices from Voice Design are synthetic; describe them in neutral terms (gender, age, timbre), never as an imitation of a real person.
+
+---
+
+## Frame-budgeted background work (`FrameBudgetRunner` + `FrameBudgetSystem`)
+
+For expensive work that can be prepared ahead during play (not start-up work, see Warm-up tasks):
+`Runtime\FrameBudgetRunner(budgetNs = 3_000_000, ?resume, ?clock)` drives a plain `Fiber` that suspends itself at
+checkpoints anywhere in its call stack; the job needs no engine type. `sync($signature, $factory)` restarts on a
+changed signature (`!==`; an array compares its objects by identity) and runs nothing in that call; `advance()`
+runs at least one slice and until the budget is spent (the last may overrun); `stop()` / `pending()`. Checkpoints
+that only suspend while their driver says so need the `resume` closure, else the whole job runs in one slice.
+Abandoning drops the fiber (its `finally` blocks run; they must not suspend). A job exception drops the job and
+propagates; the same signature is not retried. `System\FrameBudgetSystem($signature, $job, $runner, $perTick)`
+runs it in `render()` (once per rendered frame) or, with `perTick`, in `update()` (once per fixed tick, so several
+budgets in a slow frame); it stops on removal and `World::clear()`.
+
+**Fixed scatter values and instance batches.** `Math\KeyedRandom::int($key, $below)` / `between($key, $from, $to)`
+(xxh64 of the key, stable across runs, never a game's RNG). `Rendering\InstanceBatcher::add($mesh, $material, x, y,
+z, yaw, pitch)` + `commands(?$staticKey, $castShadows, ?$bounds)` collects flat matrices into one
+`DrawMeshInstanced` per mesh and material without an object per instance.
 
 ---
 

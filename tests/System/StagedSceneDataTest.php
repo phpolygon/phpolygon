@@ -8,6 +8,7 @@ use PHPolygon\Component\MeshRenderer;
 use PHPolygon\Component\StagedDemonstration;
 use PHPolygon\Component\StagedMover;
 use PHPolygon\Component\StagedPart;
+use PHPolygon\Component\StagedSignal;
 use PHPolygon\Component\Transform3D;
 use PHPolygon\ECS\Serializer\AttributeSerializer;
 use PHPolygon\ECS\World;
@@ -45,6 +46,7 @@ final class StagedSceneDataTest extends TestCase
                 'arm',
             ),
             new StagedDemonstration('a', new Vec3(7.0, 0.0, 8.0), 4.0),
+            new StagedSignal('a', 'belt', 7),
         ];
     }
 
@@ -65,7 +67,7 @@ final class StagedSceneDataTest extends TestCase
     public function testASceneFileMayLeaveOutAnyKey(): void
     {
         $serializer = new AttributeSerializer();
-        foreach ([StagedPart::class, StagedMover::class, StagedDemonstration::class] as $class) {
+        foreach ([StagedPart::class, StagedMover::class, StagedDemonstration::class, StagedSignal::class] as $class) {
             $component = $serializer->fromArray(['_class' => $class], $class);
 
             self::assertEquals(new $class(), $component, $class);

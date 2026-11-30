@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace PHPolygon\Geometry;
 
+use PHPolygon\Math\Mat4;
+use PHPolygon\Math\Vec3;
 use PHPolygon\Runtime\PerfProfiler;
 
 /**
@@ -17,6 +19,12 @@ class BoxMesh
     {
         return PerfProfiler::section('mesh.generate.box', static fn(): MeshData
             => self::generateImpl($width, $height, $depth));
+    }
+
+    /** A box with its centre at $center instead of the origin: a part of a composed mesh. */
+    public static function at(float $width, float $height, float $depth, Vec3 $center): MeshData
+    {
+        return self::generate($width, $height, $depth)->transformed(Mat4::translation($center->x, $center->y, $center->z));
     }
 
     private static function generateImpl(float $width, float $height, float $depth): MeshData

@@ -90,7 +90,8 @@ final class WidgetSerializer
             }
         }
 
-        $children = array_map(fn (Widget $c) => $this->toArray($c, $compact), $widget->getChildren());
+        $own = $widget instanceof SelfComposedWidget ? [] : $widget->getChildren();
+        $children = array_map(fn (Widget $c) => $this->toArray($c, $compact), $own);
         if ($children !== []) {
             $result['children'] = $children;
         }
@@ -165,7 +166,7 @@ final class WidgetSerializer
             $prop->setValue($widget, $this->deserializeValue($value, $prop->getType()));
         }
 
-        $children = $data['children'] ?? [];
+        $children = $widget instanceof SelfComposedWidget ? [] : ($data['children'] ?? []);
         if (is_array($children)) {
             foreach ($children as $childData) {
                 if (is_array($childData)) {

@@ -12,9 +12,11 @@ use PHPolygon\Component\Team;
 use PHPolygon\Component\Transform3D;
 use PHPolygon\Component\Weapon;
 use PHPolygon\Component\WeaponMode;
+use PHPolygon\Component\WeaponReliability;
 use PHPolygon\ECS\AbstractSystem;
 use PHPolygon\ECS\World;
 use PHPolygon\Math\Vec3;
+use PHPolygon\Physics\Raycaster3D;
 
 /**
  * Fires every {@see Weapon} that is off cooldown and either has its per-tick
@@ -29,6 +31,13 @@ use PHPolygon\Math\Vec3;
  */
 class WeaponSystem extends AbstractSystem
 {
+    private readonly Raycaster3D $raycaster;
+
+    public function __construct(?Raycaster3D $raycaster = null)
+    {
+        $this->raycaster = $raycaster ?? new Raycaster3D();
+    }
+
     public function update(World $world, float $dt): void
     {
         $state = $this->findState($world);
@@ -49,6 +58,9 @@ class WeaponSystem extends AbstractSystem
             if ($w->cooldown > 0) {
                 $w->cooldown--;
             }
+
+            $reliability = $entity->tryGet(WeaponReliability::class);
+            $reliability?->tick();
 
             $health = $entity->tryGet(Health::class);
             $team = $health->team ?? Team::Player;
@@ -71,12 +83,16 @@ class WeaponSystem extends AbstractSystem
 
             $dir = $this->normalizeOr($aim, $forward);
 
-            if ($fire && $w->cooldown <= 0) {
-                $muzzleWorld = $this->muzzleWorld($pos, $tf, $w->muzzleOffset);
-                if ($w->mode === WeaponMode::Projectile) {
-                    $this->spawnProjectile($world, $w, $muzzleWorld, $dir, $team);
-                } else {
-                    $this->hitscan($world, $muzzleWorld, $dir, $w->range, $w->damage, $team, $state);
+            if ($fire && $w->cooldown <= 0 && ($reliability === null || !$reliability->jammed)) {
+                // A malfunction uses up the trigger pull: no shot, normal cooldown.
+                if ($reliability === null || $reliability->tryShot()) {
+                    $muzzleWorld = $this->muzzleWorld($pos, $tf, $w->muzzleOffset);
+                    if ($w->mode === WeaponMode::Projectile) {
+                        $this->spawnProjectile($world, $w, $muzzleWorld, $dir, $team);
+                    } else {
+                        $w->lastShotEnd = $this->hitscan($world, $w, $muzzleWorld, $dir, $team, $state);
+                    }
+                    $w->shotsFired++;
                 }
                 $w->cooldown = $w->fireRate;
             }
@@ -98,11 +114,14 @@ class WeaponSystem extends AbstractSystem
             lifetime: $w->projectileLifetime,
             team: $team,
             hitRadius: max(0.1, 0.5 * $s),
+            stoppedByColliders: $w->requiresLineOfSight,
         ));
     }
 
-    private function hitscan(World $world, Vec3 $origin, Vec3 $dir, float $range, float $damage, Team $team, ?ShooterGameState $state): void
+    /** @return Vec3 where the shot ended */
+    private function hitscan(World $world, Weapon $weapon, Vec3 $origin, Vec3 $dir, Team $team, ?ShooterGameState $state): Vec3
     {
+        $range = $weapon->range;
         $bestT = INF;
         $bestId = -1;
         $bestHealth = null;
@@ -127,9 +146,17 @@ class WeaponSystem extends AbstractSystem
                 $bestHealth = $h;
             }
         }
-        if ($bestHealth !== null) {
-            DamageSystem::damage($world, $bestId, $bestHealth, $damage, $state);
+        $reach = $bestHealth !== null ? $bestT : $range;
+        $end = new Vec3($origin->x + $dir->x * $reach, $origin->y + $dir->y * $reach, $origin->z + $dir->z * $reach);
+        // Whatever hides the nearest target also hides every target behind it.
+        if ($weapon->requiresLineOfSight && $this->raycaster->segmentBlocked($world, $origin, $end)) {
+            return $end;
         }
+        if ($bestHealth !== null) {
+            DamageSystem::damage($world, $bestId, $bestHealth, $weapon->damage, $state);
+        }
+
+        return $end;
     }
 
     /** Owner-local muzzle offset rotated into world space and added to the owner position. */

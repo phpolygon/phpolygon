@@ -335,6 +335,80 @@ class SignalMotionSystemTest extends TestCase
         $this->assertEqualsWithDelta($before + 1.0, $track->distanceOf($items[0]), 0.02);
     }
 
+    public function testStartDistancesPutItemsOnTheTrackBeforeItEverRuns(): void
+    {
+        [$world, , , $track, $items] = $this->belt(3, TrackEnd::Loop);
+        $track->runChannel = 'run';
+        $track->startDistances = [4.0, 1.0];
+        $world->update(self::DT);
+
+        $this->assertSame([$items[0], $items[1]], $track->activeItems());
+        $this->assertEqualsWithDelta(4.0, $world->getComponent($items[0], Transform3D::class)->position->x, 1e-9);
+        $this->assertEqualsWithDelta(1.0, $world->getComponent($items[1], Transform3D::class)->position->x, 1e-9);
+        $this->assertTrue($world->getComponent($items[1], MeshRenderer::class)->visible);
+        $this->assertFalse($world->getComponent($items[2], MeshRenderer::class)->visible);
+
+        $track->clearItems();
+        $world->update(self::DT);
+        $this->assertEqualsWithDelta(4.0, $track->distanceOf($items[0]), 1e-9, 'cleared: back to the start places');
+    }
+
+    public function testStartDistancesApplyToATrackThatBeginsOutOfView(): void
+    {
+        [$world, $system, , $track, $items] = $this->belt(1, TrackEnd::Loop);
+        $track->startDistances = [3.0];
+        $track->cullRadius = 1.0;
+        $track->maxDistance = 5.0;
+        $system->view()->setEye(new Vec3(500, 1, 0));
+        $world->update(self::DT);
+
+        $this->assertTrue($track->frozen);
+        $this->assertEqualsWithDelta(3.0, $world->getComponent($items[0], Transform3D::class)->position->x, 1e-9);
+    }
+
+    public function testALoopCarriesItsItemsRoundForGood(): void
+    {
+        [$world, , $signals, $track, $items] = $this->belt(3, TrackEnd::Loop, speed: 2.0, spacing: 1.0);
+        $track->startDistances = [9.0, 5.0, 1.0];
+        self::simulate($world, 1.0);
+
+        $this->assertEqualsWithDelta(1.0, $track->distanceOf($items[0]), 0.05, 'wrapped to the start');
+        $this->assertEqualsWithDelta(7.0, $track->distanceOf($items[1]), 0.05);
+        $this->assertEqualsWithDelta(3.0, $track->distanceOf($items[2]), 0.05);
+        $this->assertSame(1.0, $signals->number('arrived'));
+        $this->assertEqualsWithDelta(1.0, $world->getComponent($items[0], Transform3D::class)->position->x, 0.05);
+
+        self::simulate($world, 50.0);
+        $this->assertCount(3, $track->activeItems(), 'nothing leaves a loop');
+        $this->assertSame(31.0, $signals->number('arrived'), 'ten rounds more, three items');
+        $this->assertEqualsWithDelta(4.0, fmod($track->distanceOf($items[1]) - $track->distanceOf($items[2]) + 10.0, 10.0), 1e-6);
+    }
+
+    public function testALoopRunsBackwardsWithANegativeSpeed(): void
+    {
+        [$world, , $signals, $track, $items] = $this->belt(1, TrackEnd::Loop, speed: -2.0);
+        $track->startDistances = [1.0];
+        self::simulate($world, 1.0);
+
+        $this->assertEqualsWithDelta(9.0, $track->distanceOf($items[0]), 0.05);
+        $this->assertSame(1.0, $signals->number('arrived'), 'a wrap counts in both directions');
+    }
+
+    public function testAPulseJoinsALoopOnlyWhereThereIsRoomOnBothSides(): void
+    {
+        [$world, , $signals, $track, $items] = $this->belt(2, TrackEnd::Loop, speed: 1.0, spacing: 1.0);
+        $track->runChannel = 'run';
+        $track->startDistances = [9.5];
+        $signals->pulse('spawn', 5.0);
+        $world->update(self::DT);
+        $this->assertSame([$items[0]], $track->activeItems(), 'half a metre behind the start is too close');
+
+        $signals->set('run', true);
+        self::simulate($world, 2.0);
+        $this->assertCount(2, $track->activeItems());
+        $this->assertSame(5.0, $track->valueOf($items[1]));
+    }
+
     public function testSameStepsGiveTheSamePoses(): void
     {
         $poses = [];

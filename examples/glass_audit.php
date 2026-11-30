@@ -75,7 +75,7 @@ foreach ($argv as $a) {
 $filter = $filterArg === 'all' ? null : explode(',', $filterArg);
 @mkdir($outDir, 0777, true);
 
-// ── game-supplied water look (Code Rescue proc_mode 2), copied verbatim ──────
+// ── game-supplied water look (proc_mode 2), copied from a consuming project ──────
 $pm = __DIR__ . '/glass_audit/procmode';
 ProcModeRegistry::map('water_', 2);
 $opt = static fn(string $f): ?string => is_file($f) ? (string) file_get_contents($f) : null;
@@ -121,7 +121,7 @@ $mat('stripe_w', new Material(albedo: new Color(0.85, 0.85, 0.85), roughness: 0.
 $mat('stripe_k', new Material(albedo: new Color(0.04, 0.04, 0.04), roughness: 0.7));
 $mat('frame', new Material(albedo: new Color(0.35, 0.37, 0.40), roughness: 0.35, metallic: 0.8));
 $mat('room', new Material(albedo: new Color(0.22, 0.22, 0.24), roughness: 0.8));
-// Code Rescue ocean values (alpha is re-derived by the water branch).
+// Ocean values (alpha is re-derived by the water branch).
 $mat('water_surface', new Material(albedo: new Color(0.10, 0.35, 0.45), roughness: 0.02, metallic: 0.8, alpha: 0.55));
 // Sort probe: strongly tinted so a missing layer is obvious.
 $mat('glass_probe', new Material(albedo: new Color(1.0, 0.45, 0.05), roughness: 0.3, alpha: 0.45));
@@ -232,7 +232,7 @@ function ecsFrame(array $entities, Vec3 $camPos, float $camYawDeg, ?callable $ex
             ->attach(new Transform3D($pos, Quaternion::fromAxisAngle(new Vec3(0, 1, 0), deg2rad($yaw))))
             ->attach(new MeshRenderer(meshId: $mesh, materialId: $material));
     }
-    // Code Rescue's player camera: entity at the body, eye 0.78 m above it.
+    // A first-person player camera: entity at the body, eye 0.78 m above it.
     $world->createEntity()
         ->attach(new Transform3D($camPos, Quaternion::fromAxisAngle(new Vec3(0, 1, 0), deg2rad($camYawDeg))))
         ->attach(new Camera3DComponent(fov: 60.0, near: 0.1, far: 600.0, eyeOffset: new Vec3(0.0, 0.78, 0.0)));
@@ -263,7 +263,7 @@ function ecsFrame(array $entities, Vec3 $camPos, float $camYawDeg, ?callable $ex
 
 function settingsFor(string $backend, array $over = []): GraphicsSettings
 {
-    // Code Rescue first-run baseline: SSR Low, SSAO High, FXAA, bloom, HDR.
+    // First-run baseline: SSR Low, SSAO High, FXAA, bloom, HDR.
     $s = new GraphicsSettings(
         antiAliasing: AntiAliasing::Fxaa,
         bloom: true,

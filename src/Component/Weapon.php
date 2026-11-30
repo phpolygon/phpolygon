@@ -73,7 +73,31 @@ class Weapon extends AbstractComponent
     #[Property]
     public bool $autoFire;
 
+    /**
+     * Solid colliders stop shots: a hitscan shot does not hit through them and a
+     * projectile ends when it flies into one. Needs the colliders processed by
+     * {@see \PHPolygon\System\Physics3DSystem}.
+     */
+    #[Property]
+    public bool $requiresLineOfSight;
+
+    /** How far a shot is heard ({@see \PHPolygon\System\PerceptionSystem}); 0 = silent. */
+    #[Property]
+    public float $noiseRadius;
+
     // --- runtime state ---
+
+    /** Shots the perception system has already turned into noise. */
+    #[Hidden]
+    public int $shotsHeard = 0;
+
+    /** Shots actually fired so far. */
+    #[Hidden]
+    public int $shotsFired = 0;
+
+    /** World-space end of the last hitscan shot (target, or full range), for tracers. */
+    #[Hidden]
+    public ?Vec3 $lastShotEnd = null;
 
     /** Remaining cooldown ticks until the next shot is allowed. */
     #[Hidden]
@@ -99,6 +123,8 @@ class Weapon extends AbstractComponent
         string $projectileMaterialId = 'projectile',
         float $projectileScale = 1.0,
         bool $autoFire = false,
+        bool $requiresLineOfSight = false,
+        float $noiseRadius = 0.0,
     ) {
         $this->mode = $mode;
         $this->fireRate = max(1, $fireRate);
@@ -111,6 +137,8 @@ class Weapon extends AbstractComponent
         $this->projectileMaterialId = $projectileMaterialId;
         $this->projectileScale = $projectileScale;
         $this->autoFire = $autoFire;
+        $this->requiresLineOfSight = $requiresLineOfSight;
+        $this->noiseRadius = $noiseRadius;
         $this->aim = new Vec3(0.0, 0.0, -1.0);
     }
 }

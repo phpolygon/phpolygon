@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace PHPolygon\Geometry;
 
+use PHPolygon\Math\Mat4;
+use PHPolygon\Math\Vec3;
 use PHPolygon\Runtime\PerfProfiler;
 
 /**
@@ -17,6 +19,14 @@ class CylinderMesh
     {
         return PerfProfiler::section('mesh.generate.cylinder', static fn(): MeshData
             => self::generateImpl($radius, $height, $segments));
+    }
+
+    /** A cylinder lying along the X axis with its centre at $center: a wheel, roller or axle. */
+    public static function alongX(float $radius, float $length, int $segments, Vec3 $center): MeshData
+    {
+        return self::generate($radius, $length, $segments)->transformed(
+            Mat4::translation($center->x, $center->y, $center->z)->multiply(Mat4::rotationZ(M_PI / 2)),
+        );
     }
 
     private static function generateImpl(float $radius, float $height, int $segments): MeshData

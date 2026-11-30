@@ -32,6 +32,17 @@ abstract class StagedDriver
     {
     }
 
+    /**
+     * Whether $key keeps moving once settled: its parts and movers are then asked with
+     * {@see StagedPhase::Running} and a clock that starts at zero when the key settles, stands still while
+     * the game is paused or the player is beyond the system's far distance, and starts anew after lost or
+     * restored progress. Under reduced motion the key stays Settled.
+     */
+    public function runs(string $key): bool
+    {
+        return false;
+    }
+
     /** Seconds the demonstration of $key lasts; null = as declared. */
     public function duration(string $key): ?float
     {
@@ -46,7 +57,7 @@ abstract class StagedDriver
 
     /**
      * Whether a part is shown. $phase is the phase of the part's own key (never Repeating: parts
-     * stay settled during a repeat), $time the demonstration's clock (0 outside it).
+     * stay settled during a repeat), $time the demonstration's or the running clock (0 outside both).
      */
     public function shown(int $entityId, StagedPart $part, StagedPhase $phase, float $time): ?bool
     {

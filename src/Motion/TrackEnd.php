@@ -11,4 +11,10 @@ enum TrackEnd: string
     case Queue = 'queue';
     /** The item disappears at the end and goes back to the pool. */
     case Recycle = 'recycle';
+    /**
+     * The track is a circuit: an item that reaches the end goes on at the start (and the other way
+     * round when it runs backwards). All items move alike, so the distances between them stay.
+     * Close the polyline (last point = first point) unless the jump is meant.
+     */
+    case Loop = 'loop';
 }

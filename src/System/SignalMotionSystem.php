@@ -126,10 +126,7 @@ class SignalMotionSystem extends AbstractSystem
     private function updateTrack(World $world, int $id, SignalTrack $track, ?Signals $signals, float $dt): void
     {
         if (!$track->initialized) {
-            foreach ($track->items as $item) {
-                self::setVisible($world, $item, isset($track->positions[$item]));
-            }
-            $track->initialized = true;
+            $this->initializeTrack($world, $track);
         }
 
         if (!$this->seen($world, $id, $track->cullRadius, $track->maxDistance)) {
@@ -150,8 +147,18 @@ class SignalMotionSystem extends AbstractSystem
         $changed = [];
         $arrivals = 0;
         $front = null;
+        $loop = $track->end === TrackEnd::Loop;
         foreach ($track->activeItems() as $item) {
             $pos = $track->positions[$item];
+            if ($loop) {
+                if ($move !== 0.0 && $length > 0.0) {
+                    $arrivals += (int) abs(floor(($pos + $move) / $length));
+                    $new = fmod($pos + $move, $length);
+                    $track->positions[$item] = $new < 0.0 ? $new + $length : $new;
+                    $changed[$item] = true;
+                }
+                continue;
+            }
             $limit = $front === null
                 ? ($track->end === TrackEnd::Queue ? $length : INF)
                 : $front - $track->spacing;
@@ -187,6 +194,10 @@ class SignalMotionSystem extends AbstractSystem
                     }
                 }
                 $clear = $track->positions === [] || min($track->positions) >= $track->spacing;
+                // On a circuit the items just before the end are close to the start too.
+                if ($loop && $clear && $track->positions !== []) {
+                    $clear = $length - max($track->positions) >= $track->spacing;
+                }
                 if ($free === null) {
                     $full = true;
                 } elseif ($clear) {
@@ -203,15 +214,38 @@ class SignalMotionSystem extends AbstractSystem
         }
 
         foreach ($changed as $item => $_) {
-            $transform = $world->tryGetComponent($item, Transform3D::class);
-            if (!$transform instanceof Transform3D) {
-                continue;
+            $this->place($world, $track, $item);
+        }
+    }
+
+    /** First update of a track: seat the start places, hide the free items, put the others where they are. */
+    private function initializeTrack(World $world, SignalTrack $track): void
+    {
+        foreach ($track->startDistances as $index => $distance) {
+            $item = $track->items[$index] ?? null;
+            if ($item !== null && !isset($track->positions[$item])) {
+                $track->positions[$item] = max(0.0, min($track->length(), (float) $distance));
             }
-            [$point, $dir] = $track->sample($track->positions[$item]);
-            $transform->position = $point;
-            if ($track->alignToPath) {
-                $transform->rotation = Quaternion::fromEuler(0.0, atan2($dir->x, $dir->z), 0.0);
+        }
+        foreach ($track->items as $item) {
+            self::setVisible($world, $item, isset($track->positions[$item]));
+            if (isset($track->positions[$item])) {
+                $this->place($world, $track, $item);
             }
+        }
+        $track->initialized = true;
+    }
+
+    private function place(World $world, SignalTrack $track, int $item): void
+    {
+        $transform = $world->tryGetComponent($item, Transform3D::class);
+        if (!$transform instanceof Transform3D) {
+            return;
+        }
+        [$point, $dir] = $track->sample($track->positions[$item]);
+        $transform->position = $point;
+        if ($track->alignToPath) {
+            $transform->rotation = Quaternion::fromEuler(0.0, atan2($dir->x, $dir->z), 0.0);
         }
     }
 

@@ -119,7 +119,7 @@ final class WidgetCodeGenerator
         }
 
         /** @var list<array<string, mixed>> $children */
-        $children = is_array($node['children'] ?? null) ? $node['children'] : [];
+        $children = is_array($node['children'] ?? null) && ! is_a($class, SelfComposedWidget::class, true) ? $node['children'] : [];
         foreach ($children as $child) {
             $childVar = $this->emitNode($child, $body);
             $body .= "        {$var}->addChild({$childVar});\n";

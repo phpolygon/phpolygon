@@ -42,6 +42,10 @@ class Projectile extends AbstractComponent
     #[Property]
     public float $hitRadius;
 
+    /** Ends when it flies into a solid collider ({@see Weapon::$requiresLineOfSight}). */
+    #[Property]
+    public bool $stoppedByColliders;
+
     #[Hidden]
     public int $age = 0;
 
@@ -51,11 +55,13 @@ class Projectile extends AbstractComponent
         int $lifetime = 120,
         Team $team = Team::Player,
         float $hitRadius = 0.5,
+        bool $stoppedByColliders = false,
     ) {
         $this->velocity = $velocity ?? new Vec3(0.0, 0.0, -1.0);
         $this->damage = $damage;
         $this->lifetime = max(1, $lifetime);
         $this->team = $team;
         $this->hitRadius = $hitRadius;
+        $this->stoppedByColliders = $stoppedByColliders;
     }
 }
