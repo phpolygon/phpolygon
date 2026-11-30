@@ -9,6 +9,7 @@ use PHPolygon\Component\Transform3D;
 use PHPolygon\ECS\AbstractSystem;
 use PHPolygon\ECS\World;
 use PHPolygon\Math\Vec3;
+use PHPolygon\Physics\Raycaster3D;
 
 /**
  * Integrates every {@see Projectile}'s position by its per-tick velocity and
@@ -17,6 +18,13 @@ use PHPolygon\Math\Vec3;
  */
 class ProjectileSystem extends AbstractSystem
 {
+    private readonly Raycaster3D $raycaster;
+
+    public function __construct(?Raycaster3D $raycaster = null)
+    {
+        $this->raycaster = $raycaster ?? new Raycaster3D();
+    }
+
     public function update(World $world, float $dt): void
     {
         /** @var list<int> $expired */
@@ -28,7 +36,12 @@ class ProjectileSystem extends AbstractSystem
 
             $p = $tf->position;
             $v = $proj->velocity;
-            $tf->position = new Vec3($p->x + $v->x, $p->y + $v->y, $p->z + $v->z);
+            $next = new Vec3($p->x + $v->x, $p->y + $v->y, $p->z + $v->z);
+            if ($proj->stoppedByColliders && $this->raycaster->segmentBlocked($world, $p, $next)) {
+                $expired[] = $entity->id;
+                continue;
+            }
+            $tf->position = $next;
 
             $proj->age++;
             if ($proj->age >= $proj->lifetime) {

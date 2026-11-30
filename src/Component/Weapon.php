@@ -73,7 +73,23 @@ class Weapon extends AbstractComponent
     #[Property]
     public bool $autoFire;
 
+    /**
+     * Solid colliders stop shots: a hitscan shot does not hit through them and a
+     * projectile ends when it flies into one. Needs the colliders processed by
+     * {@see \PHPolygon\System\Physics3DSystem}.
+     */
+    #[Property]
+    public bool $requiresLineOfSight;
+
     // --- runtime state ---
+
+    /** Shots actually fired so far. */
+    #[Hidden]
+    public int $shotsFired = 0;
+
+    /** World-space end of the last hitscan shot (target, or full range), for tracers. */
+    #[Hidden]
+    public ?Vec3 $lastShotEnd = null;
 
     /** Remaining cooldown ticks until the next shot is allowed. */
     #[Hidden]
@@ -99,6 +115,7 @@ class Weapon extends AbstractComponent
         string $projectileMaterialId = 'projectile',
         float $projectileScale = 1.0,
         bool $autoFire = false,
+        bool $requiresLineOfSight = false,
     ) {
         $this->mode = $mode;
         $this->fireRate = max(1, $fireRate);
@@ -111,6 +128,7 @@ class Weapon extends AbstractComponent
         $this->projectileMaterialId = $projectileMaterialId;
         $this->projectileScale = $projectileScale;
         $this->autoFire = $autoFire;
+        $this->requiresLineOfSight = $requiresLineOfSight;
         $this->aim = new Vec3(0.0, 0.0, -1.0);
     }
 }
