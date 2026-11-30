@@ -6,6 +6,7 @@ namespace PHPolygon\UI\Accessibility;
 
 use PHPolygon\Math\Rect;
 use PHPolygon\UI\Widget\Button;
+use PHPolygon\UI\Widget\Callout;
 use PHPolygon\UI\Widget\Checkbox;
 use PHPolygon\UI\Widget\Dropdown;
 use PHPolygon\UI\Widget\Image;
@@ -305,6 +306,12 @@ final class WidgetAccessibilityMapper
             $node['range'] = [0.0, 1.0];
         } elseif ($widget instanceof Label) {
             $text = $this->first($explicit, $widget->text);
+            if ($text === '') {
+                return null;
+            }
+            $node = $this->base($id, 'label', $text, $widget);
+        } elseif ($widget instanceof Callout) {
+            $text = $this->first($explicit, $widget->isShown() ? implode(', ', $widget->lines) : '');
             if ($text === '') {
                 return null;
             }
