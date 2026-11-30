@@ -2962,8 +2962,9 @@ void main() {
     float liteHemi = N.y * 0.5 + 0.5;
     vec3 liteSky = u_ambient_color * 1.3 + vec3(0.015, 0.03, 0.06);
     vec3 liteGround = u_ambient_color * 0.7;
-    vec3 ambientAcc = albedo * (1.0 - 0.6 * metallic) * mix(liteGround, liteSky, liteHemi)
-                    * u_ambient_intensity * ambientShadow * liteAo;
+    // A sky ambient (SetSkyAmbient) replaces the flat hemisphere, as in the Full program.
+    vec3 liteAmbient = u_sky_amb_mode > 0.5 ? flatOrSkyAmbient(N) : mix(liteGround, liteSky, liteHemi) * u_ambient_intensity;
+    vec3 ambientAcc = albedo * (1.0 - 0.6 * metallic) * liteAmbient * ambientShadow * liteAo;
     vec3 sunAcc = vec3(0.0);
     vec3 localAcc = vec3(0.0);
     float liteN = exp2((1.0 - roughness) * 9.0 + 1.0);
@@ -2986,8 +2987,7 @@ void main() {
         vec3 Lp = u_point_lights[i].position - v_worldPos;
         float dist = max(length(Lp), 1e-4);
         float r = max(u_point_lights[i].radius, 0.001);
-        float atten = clamp(1.0 - dist * dist / (r * r), 0.0, 1.0);
-        atten *= atten;
+        float atten = lightFalloff(dist, r);
         localAcc += liteDiffuse * u_point_lights[i].color * u_point_lights[i].intensity * atten
                   * max(dot(N, Lp / dist), 0.0);
     }
@@ -2997,8 +2997,7 @@ void main() {
         float dist = max(length(Ls), 1e-4);
         Ls /= dist;
         float r = max(u_spot_lights[i].range, 0.001);
-        float atten = clamp(1.0 - dist * dist / (r * r), 0.0, 1.0);
-        atten *= atten;
+        float atten = lightFalloff(dist, r);
         float cosOuter = cos(u_spot_lights[i].angle);
         float cosInner = cos(u_spot_lights[i].angle * (1.0 - u_spot_lights[i].penumbra));
         atten *= smoothstep(cosOuter, cosInner, dot(-Ls, normalize(u_spot_lights[i].direction)));
