@@ -3017,6 +3017,10 @@ light only. A light the budget leaves out is lit without a shadow.
 - **Casters**: only the casters whose bounding sphere touches the light's sphere are drawn into a cube
   (`ShadowCasterGrid` over the frame's individual casters, `InstancedBatchCuller` for batches). The
   same light-emitting-surface exclusion as the single cube applies.
+- **Persistent buffers and skinned casters**: a batch in a persistent instance buffer is drawn from its buffer
+  (from its first instance) and signed by the bytes its command carries (`packedMatrices`; without them the cube
+  redraws every frame). A `DrawSkinnedMesh` with `castShadows` whose instance spheres reach the light is drawn into
+  the cube and signed by mesh version, cut-out look, models and poses (`PointShadowCasterTokenTest`).
 - **Cache**: a cube is redrawn only when its light (position, radius, face size) or the set or matrices of
   the casters inside its sphere changed; the signature is a hash of those. Rooms are static, so a warm
   frame costs the query, the hash and one sampler fetch set, no depth pass; one moved piece of furniture

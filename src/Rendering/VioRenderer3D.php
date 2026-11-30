@@ -6,6 +6,8 @@ namespace PHPolygon\Rendering;
 
 use PHPolygon\Geometry\MeshData;
 use PHPolygon\Geometry\MeshRegistry;
+use PHPolygon\Geometry\SkinnedMeshData;
+use PHPolygon\Geometry\SkinnedMeshRegistry;
 use PHPolygon\Runtime\FrameSpikeRecorder;
 use PHPolygon\Runtime\PerfProfiler;
 use PHPolygon\Math\Mat4;
@@ -16,6 +18,7 @@ use PHPolygon\Rendering\Command\AddSpotLight;
 use PHPolygon\Rendering\Command\DrawMesh;
 use PHPolygon\Rendering\Command\DrawOutline;
 use PHPolygon\Rendering\Command\DrawMeshInstanced;
+use PHPolygon\Rendering\Command\DrawSkinnedMesh;
 use PHPolygon\Rendering\Command\SetAmbientLight;
 use PHPolygon\Rendering\Command\SetCamera;
 use PHPolygon\Rendering\Command\SetDirectionalLight;
@@ -9704,6 +9707,8 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         $batches = $this->collectPointCasters($commandList);
         $grid = $this->pointCasterGrid;
         $batchTokens = [];
+        $skinTokens = [];
+        $frameToken = (string) hrtime(true);
         PerfProfiler::begin('render3d.shadow.point');
         foreach ($slots as $slot) {
             $pos = $slot->light->position;
@@ -9719,10 +9724,20 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
                 if (!$this->batchCuller->reachesSpheres($cmd, $sphere)) {
                     continue;
                 }
-                [$packed, $count] = $this->resolveInstanceData($cmd->meshId, $mat, $cmd);
-                $batchTokens[$bi] ??= $cmd->meshId . ':' . $count . ':' . crc32($packed) . ';';
+                [$data, $count, $first] = $this->resolveInstanceData($cmd->meshId, $mat, $cmd);
+                $batchTokens[$bi] ??= self::pointShadowBatchToken($cmd, $data, $count, $frameToken);
                 $tokens .= $batchTokens[$bi];
-                $inSphere[] = [$cmd, $mat, $packed, $count];
+                $inSphere[] = [$cmd, $mat, $data, $count, $first];
+            }
+            // Skinned casters: their pose is part of what the cube shows.
+            $skinned = [];
+            foreach ($this->skinDraws as $si => $skin) {
+                if (!$skin['cmd']->castShadows || !$this->skinCommandReachesSphere($skin['cmd'], $pos, $radius)) {
+                    continue;
+                }
+                $skinTokens[$si] ??= self::pointShadowSkinToken($skin['cmd'], $skin['material']);
+                $tokens .= $skinTokens[$si];
+                $skinned[] = $si;
             }
             $signature = md5(sprintf('%s|%.3f|%d|%d|', $slot->key, $radius, $slot->size, $face) . $tokens);
             if ($planner->isCurrent($slot->slot, $signature)) {
@@ -9741,10 +9756,14 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
                 vio_viewport($this->ctx, 0, 0, $slot->size, $slot->size);
                 vio_clear($this->ctx, 1.0, 1.0, 1.0, 1.0);
                 $this->bindShadowPipeline();
-                vio_set_uniform($this->ctx, 'u_view', Mat4::lookAt($pos, $pos->add($forward), $up)->toArray());
+                $faceView = Mat4::lookAt($pos, $pos->add($forward), $up);
+                vio_set_uniform($this->ctx, 'u_view', $faceView->toArray());
                 vio_set_uniform($this->ctx, 'u_projection', $proj->toArray());
                 vio_set_uniform($this->ctx, 'u_use_instancing', 1);
                 $this->drawShadowList($draws);
+                if ($skinned !== []) {
+                    $this->drawSkinnedShadows($faceView, $proj, $skinned);
+                }
             }
             $planner->markRendered($slot->slot, $signature);
             $this->pointShadowRendered++;
@@ -9823,12 +9842,47 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
     }
 
     /**
+     * What a batch contributes to a cube's signature: its mesh, its count and the bytes of its
+     * instances. A persistent-buffer batch carries the same bytes in its command; one that does not
+     * cannot be compared, so $frameToken (new every frame) makes its cube redraw.
+     *
+     * @param string|object $data the packed matrices, or the persistent instance buffer
+     */
+    private static function pointShadowBatchToken(DrawMeshInstanced $cmd, string|object $data, int $count, string $frameToken): string
+    {
+        if (is_string($data)) {
+            $content = (string) crc32($data);
+        } elseif ($cmd->packedMatrices !== '' && strlen($cmd->packedMatrices) >= $count * 64) {
+            $content = (string) crc32(substr($cmd->packedMatrices, 0, $count * 64));
+        } else {
+            $content = 'frame' . $frameToken;
+        }
+
+        return $cmd->meshId . ':' . $count . ':' . $content . ';';
+    }
+
+    /** What a skinned caster contributes to a cube's signature: mesh, cut-out look, instances and poses. */
+    private static function pointShadowSkinToken(DrawSkinnedMesh $cmd, Material $material): string
+    {
+        $bytes = '';
+        foreach ($cmd->palettes as $palette) {
+            $bytes .= is_string($palette) ? $palette : SkinnedMeshData::packPalette($palette);
+        }
+        foreach ($cmd->models as $i => $model) {
+            $bytes .= pack('g16', ...$model->toArray()) . pack('V', $cmd->paletteOf($i));
+        }
+
+        return $cmd->meshId . '#' . SkinnedMeshRegistry::version($cmd->meshId) . ':' . $material->alphaCutoff . ':' . $material->albedoTexture
+            . ':' . crc32($bytes) . ';';
+    }
+
+    /**
      * Depth-only draws of one light's casters: the individual ones grouped per mesh into
      * one instanced draw each, then the batches that reach it.
      *
      * @param list<int> $indices into $pointCasterRecords
-     * @param list<array{0: DrawMeshInstanced, 1: Material, 2: string, 3: int}> $batches
-     * @return list<array{0: \VioMesh, 1: string, 2: int, 3?: bool, 4?: float}>
+     * @param list<array{0: DrawMeshInstanced, 1: Material, 2: string|\VioInstanceBuffer, 3: int, 4: int}> $batches
+     * @return list<array{0: \VioMesh, 1: string|\VioInstanceBuffer, 2: int, 3?: bool, 4?: float, 5?: int}>
      */
     private function pointShadowDraws(array $indices, array $batches): array
     {
@@ -9848,10 +9902,10 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
                 $draws[] = [$mesh, pack('f*', ...$floats), intdiv(count($floats), 16), $sway, $dapple];
             }
         }
-        foreach ($batches as [$cmd, $mat, $packed, $count]) {
+        foreach ($batches as [$cmd, $mat, $data, $count, $first]) {
             $mesh = $this->uploadMesh($cmd->meshId);
             if ($mesh !== null) {
-                $draws[] = [$mesh, $packed, $count, $mat->foliageWind, max(0.0, min(1.0, $mat->shadowDapple))];
+                $draws[] = [$mesh, $data, $count, $mat->foliageWind, max(0.0, min(1.0, $mat->shadowDapple)), $first];
             }
         }
 

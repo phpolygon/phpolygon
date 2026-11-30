@@ -7,6 +7,7 @@ namespace PHPolygon\Rendering;
 use PHPolygon\Geometry\SkinnedMeshData;
 use PHPolygon\Geometry\SkinnedMeshRegistry;
 use PHPolygon\Math\Mat4;
+use PHPolygon\Math\Vec3;
 use PHPolygon\Rendering\Command\DrawSkinnedMesh;
 
 /**
@@ -552,8 +553,34 @@ trait VioSkinnedDraws
         $this->bindPipeline($pass, cull: $cull);
     }
 
-    /** Skinned casters into the shadow map the caller is rendering (view / projection of that map). */
-    private function drawSkinnedShadows(Mat4 $view, Mat4 $projection): void
+    /** Whether any instance of the command can touch the sphere (a point light's reach). */
+    private function skinCommandReachesSphere(DrawSkinnedMesh $cmd, Vec3 $centre, float $radius): bool
+    {
+        $sphere = SkinnedMeshRegistry::sphere($cmd->meshId);
+        if ($sphere === null) {
+            return true;
+        }
+        foreach ($cmd->models as $model) {
+            $m = $model->toArray();
+            $dx = $m[0] * $sphere[0] + $m[4] * $sphere[1] + $m[8] * $sphere[2] + $m[12] - $centre->x;
+            $dy = $m[1] * $sphere[0] + $m[5] * $sphere[1] + $m[9] * $sphere[2] + $m[13] - $centre->y;
+            $dz = $m[2] * $sphere[0] + $m[6] * $sphere[1] + $m[10] * $sphere[2] + $m[14] - $centre->z;
+            $scale = sqrt(max($m[0] * $m[0] + $m[1] * $m[1] + $m[2] * $m[2], $m[4] * $m[4] + $m[5] * $m[5] + $m[6] * $m[6], $m[8] * $m[8] + $m[9] * $m[9] + $m[10] * $m[10]));
+            $reach = $radius + $sphere[3] * $scale * 1.02;
+            if ($dx * $dx + $dy * $dy + $dz * $dz <= $reach * $reach) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Skinned casters into the shadow map the caller is rendering (view / projection of that map).
+     *
+     * @param list<int>|null $only indices into $skinDraws to draw; null = every caster
+     */
+    private function drawSkinnedShadows(Mat4 $view, Mat4 $projection, ?array $only = null): void
     {
         if ($this->skinDraws === [] || $this->skinBuffer === null || !$this->ensureSkinPrograms()) {
             return;
@@ -562,8 +589,8 @@ trait VioSkinnedDraws
         // tests the texture's alpha; the others the plain one. Two passes over the draws, one pipeline each.
         $solid = [];
         $cutout = [];
-        foreach ($this->skinDraws as $d) {
-            if (!$d['cmd']->castShadows) {
+        foreach ($this->skinDraws as $index => $d) {
+            if (!$d['cmd']->castShadows || ($only !== null && !in_array($index, $only, true))) {
                 continue;
             }
             $material = $d['material'];
