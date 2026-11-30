@@ -1845,6 +1845,9 @@ $signals->pulse('spawn', 4.0);                                       // one more
   `$rampDown`. Items keep spacing and never pass; `TrackEnd::Queue` stops them at the end, `Recycle`
   returns them to the pool; arrivals add to number `$arrivedChannel`, bool `$fullChannel` = a pulse waits
   and no item is free. `$travel` is the total surface travel. `$alignToPath` turns item +Z along the path.
+  `TrackEnd::Loop` makes the track a circuit (items wrap, all move alike, each wrap is an arrival; close
+  the polyline). `$startDistances` seats the first items before the track ever runs, so a halted or
+  reduced-motion circuit shows its load.
 - `SignalSpin`: turns about a local axis on top of the rotation it had at its first update; own drive
   (the same channels and ramps, radians per second) or `$followTrack` + `$radius` (angle = track travel /
   radius: rollers turn exactly with the belt, ramps and halts included).
@@ -1920,6 +1923,12 @@ $builder->entity('Hall_Stage')->with(new StagedDemonstration('hall.bridge', anch
   entities — declare it for meshes baked in world space around an identity transform.
 - **`StagedDriver`** (named by `driver` on parts and movers; `tag` is free data for it): `duration()`,
   `repeatDuration()`, `shown()`, `pose()`, `bind()`; null = as declared. Asked every update.
+- **Running after the repair:** `StagedDriver::runs($key)` = the key keeps moving once settled; its parts
+  and movers are asked with `StagedPhase::Running` and a clock from zero (stands still while `paused` and
+  beyond `farDistance`, anew after lost or restored progress; reduced motion keeps `Settled`);
+  `runningSeconds($key)`. `StagedSignal(key, channel, source)` sets a `Signals` bool channel every update:
+  on from the start of the demonstration, so `SignalTrack` / `SignalSpin` run from the repair on. Their
+  reduced motion and pause stay `SignalMotionSystem`'s business (effect register, `$timeScale`).
 - **Events:** `StagedDemonstrationStarted(key, duration)`, then exactly one of
   `StagedDemonstrationFinished(key, cut)` or `StagedProgressReverted(key)`; `Reverted` also for a settled
   key that is lost. Silent settles emit nothing. Dispatched at the end of the update.

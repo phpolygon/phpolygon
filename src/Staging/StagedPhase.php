@@ -15,4 +15,9 @@ enum StagedPhase
     case Repeating;
     /** The end state. */
     case Settled;
+    /**
+     * Settled and going on moving: only for a key whose driver answers {@see StagedDriver::runs()}; the
+     * time counts the seconds it has been running.
+     */
+    case Running;
 }

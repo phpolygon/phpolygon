@@ -11,6 +11,8 @@ use PHPolygon\Component\MeshRenderer;
 use PHPolygon\Component\StagedDemonstration;
 use PHPolygon\Component\StagedMover;
 use PHPolygon\Component\StagedPart;
+use PHPolygon\Component\StagedSignal;
+use PHPolygon\Component\Signals;
 use PHPolygon\Component\Transform3D;
 use PHPolygon\ECS\World;
 use PHPolygon\Event\EventDispatcher;
@@ -1129,6 +1131,169 @@ final class StagedSceneSystemTest extends TestCase
         }
     }
 
+    // ─── Running after the repair ─────────────────────────────────────────
+
+    private function running(): RunningMachine
+    {
+        $driver = new RunningMachine();
+        $this->system->setDriver('machine', $driver);
+
+        return $driver;
+    }
+
+    private function armX(): float
+    {
+        return $this->mover['arm']->position->x - 63.1;
+    }
+
+    public function testARunningDriverGetsAClockOnceItsKeyIsSettled(): void
+    {
+        $driver = $this->running();
+        $this->tick();
+        self::assertSame(StagedPhase::Rest, $driver->asked[count($driver->asked) - 1][0]);
+
+        $this->reach('machine');
+        $this->tick();
+        self::assertEqualsWithDelta(0.0, $this->armX(), 1e-6, 'the clock starts at zero');
+        self::assertFalse($this->mesh['ring_1']->visible);
+
+        $this->tick(2.0);
+        self::assertEqualsWithDelta(2.0, $this->armX(), 1e-6);
+        self::assertTrue($this->mesh['ring_1']->visible, 'parts see the running time too');
+    }
+
+    public function testTheRunningClockStartsWhenTheDemonstrationEnds(): void
+    {
+        $driver = $this->running();
+        $this->tick();
+        $this->solve('machine');
+        $this->tick(1.0);
+        self::assertSame(StagedPhase::Demonstrating, $driver->asked[count($driver->asked) - 1][0]);
+
+        while ($this->system->demonstrating() !== null) {
+            $this->tick();
+        }
+        self::assertSame(StagedPhase::Running, $driver->asked[count($driver->asked) - 1][0]);
+        self::assertEqualsWithDelta(0.0, $driver->asked[count($driver->asked) - 1][1], 1e-6);
+    }
+
+    public function testTheRunningClockStandsStillWhilePausedAndFarAway(): void
+    {
+        $this->running();
+        $this->reach('machine');
+        $this->tick();
+        $this->tick(1.0);
+
+        $this->paused = true;
+        $this->tick(3.0);
+        self::assertEqualsWithDelta(1.0, $this->armX(), 1e-6);
+
+        $this->paused = false;
+        $this->player->position = new Vec3(200.0, 2.65, 0.0);
+        $this->tick(3.0);
+        self::assertEqualsWithDelta(1.0, $this->armX(), 1e-6, 'it keeps its place and goes on later');
+
+        $this->player->position = new Vec3(75.0, 2.65, 0.0);
+        $this->tick(0.5);
+        self::assertEqualsWithDelta(1.5, $this->armX(), 1e-6);
+    }
+
+    public function testReducedMotionKeepsARunningMachineSettled(): void
+    {
+        $driver = $this->running();
+        $this->reduced = true;
+        $this->reach('machine');
+        $this->tick(2.0);
+
+        self::assertSame(StagedPhase::Settled, $driver->asked[count($driver->asked) - 1][0]);
+        self::assertEqualsWithDelta(18.0, $this->armX(), 1e-6, 'the declared end pose');
+        self::assertNull($this->system->runningSeconds('machine'));
+    }
+
+    public function testARunningKeyDoesNotTakeTheQuietRepeat(): void
+    {
+        $this->running();
+        $this->reach('machine');
+        for ($i = 0; $i < 30; $i++) {
+            $this->tick(1.0);
+            self::assertNull($this->system->repeating(), 'it moves anyway: nothing to replay');
+        }
+    }
+
+    public function testLostOrRestoredProgressStartsTheClockAnew(): void
+    {
+        $this->running();
+        $this->reach('machine');
+        $this->tick(2.0);
+        $this->system->restore();
+        $this->tick();
+        self::assertEqualsWithDelta(0.0, $this->armX(), 1e-6);
+
+        $this->tick(1.0);
+        unset($this->reached['machine']);
+        $this->tick();
+        self::assertNull($this->system->runningSeconds('machine'));
+        self::assertEqualsWithDelta(0.0, $this->armX(), 1e-6);
+    }
+
+    // ─── Signals ──────────────────────────────────────────────────────────
+
+    private function signalled(string $key, string $channel = 'run'): Signals
+    {
+        $signals = new Signals();
+        $this->world->createEntity()->attach($signals)->attach(new StagedSignal($key, $channel));
+
+        return $signals;
+    }
+
+    public function testASignalIsOnFromTheStartOfTheDemonstration(): void
+    {
+        $signals = $this->signalled('crates');
+        $this->tick();
+        self::assertFalse($signals->get('run', true), 'written, not merely absent');
+
+        $this->hold = true;
+        $this->solve('crates');
+        $this->tick();
+        self::assertFalse($signals->get('run'), 'waiting is still the rest state');
+
+        $this->hold = false;
+        $this->tick();
+        self::assertSame('crates', $this->system->demonstrating());
+        self::assertTrue($signals->get('run'));
+
+        $this->tick(10.0);
+        self::assertTrue($signals->get('run'));
+
+        unset($this->reached['crates']);
+        $this->tick();
+        self::assertFalse($signals->get('run'));
+    }
+
+    public function testASignalCanSitApartFromItsSignals(): void
+    {
+        $holder = $this->world->createEntity();
+        $this->world->createEntity()->attach(new StagedSignal('crates', 'belt', source: $holder->id));
+        $this->reach('crates');
+        $this->tick();
+        $signals = new Signals();
+        $holder->attach($signals);
+        $this->tick();
+
+        self::assertTrue($signals->get('belt'), 'signals that arrive later are written too');
+    }
+
+    public function testAKeyOnlySignalsUseIsFollowed(): void
+    {
+        $signals = $this->signalled('pump');
+        $this->tick();
+        $this->solve('pump');
+        $this->tick(0.2);
+
+        self::assertTrue($signals->get('run'));
+        self::assertTrue($this->system->isSettled('pump'), 'nothing to demonstrate');
+    }
+
     /** @return list<int> indices of the visible parts named by the pattern */
     private function visible(string $format, int $from, int $to): array
     {
@@ -1189,6 +1354,40 @@ final class StagedSceneSystemTest extends TestCase
 }
 
 /** A machine whose "program" is a final turn: it travels for two seconds with a hop and clears three rings on the way. */
+/** A machine that goes on running once repaired: its mover stands at x = the running time. */
+final class RunningMachine extends StagedDriver
+{
+    /** @var list<array{StagedPhase, float}> */
+    public array $asked = [];
+
+    public function runs(string $key): bool
+    {
+        return $key === 'machine';
+    }
+
+    public function duration(string $key): ?float
+    {
+        return 2.5;
+    }
+
+    public function repeatDuration(string $key): ?float
+    {
+        return null;
+    }
+
+    public function shown(int $entityId, StagedPart $part, StagedPhase $phase, float $time): ?bool
+    {
+        return $phase === StagedPhase::Running ? $time >= 1.0 : null;
+    }
+
+    public function pose(int $entityId, StagedMover $mover, Vec3 $rest, Quaternion $restRotation, StagedPhase $phase, float $time): ?StagedPose
+    {
+        $this->asked[] = [$phase, $time];
+
+        return $phase === StagedPhase::Running ? new StagedPose($rest->add(new Vec3($time, 0.0, 0.0)), $restRotation) : null;
+    }
+}
+
 final class WorkshopMachine extends StagedDriver
 {
     public float $turn = 0.0;

@@ -11,6 +11,8 @@ use PHPolygon\Component\MeshRenderer;
 use PHPolygon\Component\StagedDemonstration;
 use PHPolygon\Component\StagedMover;
 use PHPolygon\Component\StagedPart;
+use PHPolygon\Component\StagedSignal;
+use PHPolygon\Component\Signals;
 use PHPolygon\Component\Transform3D;
 use PHPolygon\ECS\AbstractSystem;
 use PHPolygon\ECS\ComponentInterface;
@@ -54,6 +56,10 @@ use PHPolygon\Staging\StagedPhase;
  *
  * Now and then the {@see StagedMover::$repeats} movers of one settled key near the player replay
  * quietly, one key at a time.
+ *
+ * What keeps moving after the repair: a {@see StagedSignal} switches a signal channel on from the
+ * start of the demonstration (SOLE WRITER of that channel), and a driver that {@see StagedDriver::runs()}
+ * a key gets a running clock for it.
  *
  * The world is searched only when staged components, their renderers, colliders or transforms were
  * attached or detached, or an entity went dormant or woke. Parts are written only while something
@@ -113,6 +119,10 @@ class StagedSceneSystem extends AbstractSystem
     private array $timedParts = [];
     /** @var list<StagedMoverRef> */
     private array $movers = [];
+    /** @var list<array{int, StagedSignal}> entity id and component */
+    private array $signals = [];
+    /** @var list<string> keys with a driven part or mover: those that may keep running */
+    private array $runKeys = [];
     /** @var array<string, StagedDemonstration> */
     private array $declared = [];
     /** @var list<string> every key the index refers to */
@@ -139,6 +149,8 @@ class StagedSceneSystem extends AbstractSystem
     private float $repeatLength = 0.0;
     private float $repeatClock = 0.0;
     private int $repeatTurn = 0;
+    /** @var array<string, float> settled keys a driver keeps running => seconds they have been running */
+    private array $runTimes = [];
     /** A state changed: every part and mover is evaluated in this update. */
     private bool $dirty = true;
     /** @var list<string> groups whose flip the player held back in the last apply */
@@ -213,6 +225,7 @@ class StagedSceneSystem extends AbstractSystem
         $this->demoKey = null;
         $this->repeatKey = null;
         $this->repeatClock = 0.0;
+        $this->runTimes = [];
         $this->forced = true;
         $this->dirty = true;
         $this->dispatchPending();
@@ -247,6 +260,12 @@ class StagedSceneSystem extends AbstractSystem
         return isset($this->settled[$key]);
     }
 
+    /** Seconds $key has been running ({@see StagedDriver::runs()}); null = it is not. */
+    public function runningSeconds(string $key): ?float
+    {
+        return $this->runTimes[$key] ?? null;
+    }
+
     public function onWorldClear(World $world): void
     {
         $this->restore();
@@ -257,7 +276,7 @@ class StagedSceneSystem extends AbstractSystem
     public function update(World $world, float $dt): void
     {
         $this->refresh($world);
-        if ($this->parts === [] && $this->movers === [] && $this->demoKey === null) {
+        if ($this->parts === [] && $this->movers === [] && $this->signals === [] && $this->demoKey === null) {
             return;
         }
         if ($this->available !== null && !($this->available)()) {
@@ -270,11 +289,14 @@ class StagedSceneSystem extends AbstractSystem
         $position = $player === null ? null : self::positionOf($player);
 
         $this->follow();
-        if (!($this->paused)()) {
+        $paused = (bool) ($this->paused)();
+        if (!$paused) {
             $this->advance($world, max(0.0, $dt), $position);
         }
+        $this->advanceRunning($world, $paused ? 0.0 : max(0.0, $dt), $position);
         $this->applyParts($position, $controller);
         $this->applyMovers();
+        $this->applySignals($world);
         $this->dirty = false;
         $this->settledTransforms = true;
         $this->dispatchPending();
@@ -290,7 +312,7 @@ class StagedSceneSystem extends AbstractSystem
             $queued = $this->queue !== [] && in_array($key, $this->queue, true);
             if (!($this->progress)($key)) {
                 if ($known || $queued) {
-                    unset($this->settled[$key]);
+                    unset($this->settled[$key], $this->runTimes[$key]);
                     if ($queued) {
                         $this->queue = array_values(array_diff($this->queue, [$key]));
                     }
@@ -380,7 +402,8 @@ class StagedSceneSystem extends AbstractSystem
         }
         $near = [];
         foreach ($this->repeatKeys as $key) {
-            if (isset($this->settled[$key]) && $this->distance($world, $key, $player) <= $this->repeatDistance) {
+            // A running key moves anyway and would only block the one repeat slot.
+            if (isset($this->settled[$key]) && !isset($this->runTimes[$key]) && $this->distance($world, $key, $player) <= $this->repeatDistance) {
                 $near[] = $key;
             }
         }
@@ -396,6 +419,42 @@ class StagedSceneSystem extends AbstractSystem
         $this->repeatTime = 0.0;
         $this->repeatLength = $this->repeatDurationOf($this->repeatKey);
         $this->dirty = true;
+    }
+
+    /**
+     * The running clocks: a key starts at zero in the update that finds it settled, then counts while the
+     * player is within the far distance. Reduced motion stops every run.
+     */
+    private function advanceRunning(World $world, float $dt, ?Vec3 $player): void
+    {
+        if ($this->runKeys === []) {
+            return;
+        }
+        $reduced = (bool) ($this->reducedMotion)();
+        foreach ($this->runKeys as $key) {
+            if ($reduced || !isset($this->settled[$key]) || !$this->isRun($key)) {
+                if (isset($this->runTimes[$key])) {
+                    unset($this->runTimes[$key]);
+                    $this->dirty = true;
+                }
+            } elseif (!isset($this->runTimes[$key])) {
+                $this->runTimes[$key] = 0.0;
+                $this->dirty = true;
+            } elseif ($this->distance($world, $key, $player) <= $this->farDistance) {
+                $this->runTimes[$key] += $dt;
+            }
+        }
+    }
+
+    private function isRun(string $key): bool
+    {
+        foreach ($this->driversOf($key) as $driver) {
+            if ($driver->runs($key)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /** What a driver says, else the declared duration, else the last declared time plus the tail. */
@@ -508,6 +567,16 @@ class StagedSceneSystem extends AbstractSystem
             if ($ref->mover->key === $key) {
                 $parented = $parented || $ref->transform->parentEntityId !== null;
                 $positions[] = $ref->transform->parentEntityId === null ? $ref->rest : $ref->transform->getWorldPosition();
+            }
+        }
+        // A key only signals use sits where their entities are.
+        if ($positions === []) {
+            foreach ($this->signals as [$id, $signal]) {
+                $transform = $signal->key === $key ? $world->tryGetComponent($id, Transform3D::class) : null;
+                if ($transform !== null) {
+                    $parented = $parented || $transform->parentEntityId !== null;
+                    $positions[] = self::positionOf($transform);
+                }
             }
         }
         // A key that only counts toward other parts sits where those parts are.
@@ -658,9 +727,14 @@ class StagedSceneSystem extends AbstractSystem
         $demonstrating = $key !== '' && $this->demoKey === $key;
 
         if ($part->driver !== '' && isset($this->drivers[$part->driver])) {
-            $phase = $demonstrating ? StagedPhase::Demonstrating
-                : (isset($this->settled[$key]) ? StagedPhase::Settled : StagedPhase::Rest);
-            $shown = $this->drivers[$part->driver]->shown($ref->entityId, $part, $phase, $demonstrating ? $this->demoTime : 0.0);
+            $driver = $this->drivers[$part->driver];
+            [$phase, $time] = match (true) {
+                $demonstrating => [StagedPhase::Demonstrating, $this->demoTime],
+                isset($this->runTimes[$key]) && $driver->runs($key) => [StagedPhase::Running, $this->runTimes[$key]],
+                isset($this->settled[$key]) => [StagedPhase::Settled, 0.0],
+                default => [StagedPhase::Rest, 0.0],
+            };
+            $shown = $driver->shown($ref->entityId, $part, $phase, $time);
             if ($shown !== null) {
                 return $shown;
             }
@@ -747,6 +821,7 @@ class StagedSceneSystem extends AbstractSystem
             if ($driver !== null) {
                 [$phase, $time] = match (true) {
                     $demonstrating => [StagedPhase::Demonstrating, $this->demoTime],
+                    isset($this->runTimes[$mover->key]) && $driver->runs($mover->key) => [StagedPhase::Running, $this->runTimes[$mover->key]],
                     $repeating => [StagedPhase::Repeating, $this->repeatTime],
                     $settled => [StagedPhase::Settled, 0.0],
                     default => [StagedPhase::Rest, 0.0],
@@ -768,6 +843,19 @@ class StagedSceneSystem extends AbstractSystem
             } else {
                 self::move($ref->transform, $ref->rest, $ref->restRotation);
             }
+        }
+    }
+
+    // ─── Signals ──────────────────────────────────────────────────────────
+
+    /** Written every update: the signals of an entity may arrive after the key's state last changed. */
+    private function applySignals(World $world): void
+    {
+        foreach ($this->signals as [$id, $signal]) {
+            $world->tryGetComponent($signal->source ?? $id, Signals::class)?->set(
+                $signal->channel,
+                isset($this->settled[$signal->key]) || $this->demoKey === $signal->key,
+            );
         }
     }
 
@@ -800,6 +888,7 @@ class StagedSceneSystem extends AbstractSystem
             $world->componentPool(StagedPart::class),
             $world->componentPool(StagedMover::class),
             $world->componentPool(StagedDemonstration::class),
+            $world->componentPool(StagedSignal::class),
         ];
         // Something else went to sleep or woke: an untouched pool compares at once.
         if ($current && $pools === $this->pools) {
@@ -816,7 +905,7 @@ class StagedSceneSystem extends AbstractSystem
         $changed = function (): void {
             $this->stale = true;
         };
-        foreach ([StagedPart::class, StagedMover::class, StagedDemonstration::class] as $class) {
+        foreach ([StagedPart::class, StagedMover::class, StagedDemonstration::class, StagedSignal::class] as $class) {
             $world->observe($class, $changed, $changed);
         }
         // What the index caches of a staged entity may arrive or leave after the staged component.
@@ -843,6 +932,8 @@ class StagedSceneSystem extends AbstractSystem
         $this->timedParts = [];
         $this->held = [];
         $this->movers = [];
+        $this->signals = [];
+        $this->runKeys = [];
         $this->declared = [];
         $this->keys = [];
         $this->repeatKeys = [];
@@ -908,6 +999,26 @@ class StagedSceneSystem extends AbstractSystem
             /** @var StagedDemonstration $demonstration */
             $this->declared[$demonstration->key] ??= $demonstration;
         }
+
+        foreach ($world->componentPool(StagedSignal::class) as $id => $signal) {
+            /** @var StagedSignal $signal */
+            $this->signals[] = [$id, $signal];
+            if ($signal->key !== '') {
+                $keys[$signal->key] = true;
+            }
+        }
+
+        $driven = [];
+        foreach ($this->drivenParts as $ref) {
+            $driven[$ref->part->key] = true;
+        }
+        foreach ($this->movers as $ref) {
+            if ($ref->mover->driver !== '') {
+                $driven[$ref->mover->key] = true;
+            }
+        }
+        unset($driven['']);
+        $this->runKeys = array_map('strval', array_keys($driven));
 
         // PHP turns numeric string array keys into ints: keys stay strings.
         $this->keys = array_map('strval', array_keys($keys));
