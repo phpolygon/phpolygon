@@ -122,6 +122,29 @@ final class TransparentDrawBatcherTest extends TestCase
         self::assertSame([-9.0, -7.0, -5.0], array_map(static fn (Mat4 $m): float => $m->getTranslation()->z, $batch->matrices));
     }
 
+    /** @return iterable<string, array{array<string, mixed>}> */
+    public static function perDrawSettings(): iterable
+    {
+        yield 'render layer' => [['layers' => \PHPolygon\Rendering\RenderLayers::BODY]];
+        yield 'shadow distance' => [['shadowMaxDistance' => 20.0]];
+        yield 'shadow class' => [['shadowClass' => 2]];
+        yield 'static shadow' => [['shadowStatic' => true]];
+    }
+
+    /** @param array<string, mixed> $setting */
+    #[\PHPUnit\Framework\Attributes\DataProvider('perDrawSettings')]
+    public function testADrawWithSettingsABatchCannotCarryStaysADraw(array $setting): void
+    {
+        $list = self::listOf([
+            self::camera(),
+            new DrawMesh('pane', 'glass', self::at(-9.0), ...$setting),
+            new DrawMesh('pane', 'glass', self::at(-7.0), ...$setting),
+        ]);
+
+        self::assertSame(0, TransparentDrawBatcher::batchList($list));
+        self::assertSame(['C:SetCamera', 'D:pane:glass', 'D:pane:glass'], self::shape($list));
+    }
+
     public function testAnotherTransparentDrawBetweenTwoPanesKeepsThemApart(): void
     {
         $list = self::listOf([
