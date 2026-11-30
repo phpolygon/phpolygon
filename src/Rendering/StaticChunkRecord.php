@@ -28,7 +28,6 @@ final readonly class StaticChunkRecord
         public bool $hidden,
         public bool $gbuffer,
         public bool $batch,
-        public bool $batchTransparent,
         public bool $transparent,
         public ?array $sphere,
         public MeshRenderer $component,

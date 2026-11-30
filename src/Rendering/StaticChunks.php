@@ -52,7 +52,7 @@ use PHPolygon\Visibility\VisibilityService;
  * Reported automatically: `MeshRenderer::$visible`, `$meshId`, `$materialId` and `$castShadows`
  * (set hooks), detaching a Transform3D or MeshRenderer, and a member being destroyed. A member whose
  * world matrix is replaced (it MOVED) leaves the chunk for good and becomes an ordinary entity, so
- * its motion vector works. Not reported: `batchable`, `batchTransparent`, `excludeFromGbuffer`,
+ * its motion vector works. Not reported: `batchable`, `excludeFromGbuffer`,
  * `renderLayers`, `shaderParams`, `hiddenFromMainCamera`, dormancy
  * ({@see World::setEntityDormant()}) and a re-registered material under the same id (alpha changes
  * which list a draw belongs to): call {@see invalidate()} after those. Moves are seen through
@@ -404,7 +404,6 @@ final class StaticChunks
                 hidden: $mesh->hiddenFromMainCamera,
                 gbuffer: $mesh->excludeFromGbuffer,
                 batch: $mesh->batchable,
-                batchTransparent: $mesh->batchTransparent,
                 transparent: $material !== null && $material->alpha < 1.0,
                 sphere: $sphere,
                 component: $mesh,
@@ -448,7 +447,7 @@ final class StaticChunks
                 $out[] = new DrawMesh($r->mesh, $r->material, $r->matrix, castShadows: $r->cast, params: $r->params, shadowOnly: true, layers: $r->layers);
                 continue;
             }
-            $batchable = $r->batch && (!$r->transparent || $r->batchTransparent) && !$r->gbuffer
+            $batchable = $r->batch && !$r->transparent && !$r->gbuffer
                 && $r->layers === RenderLayers::WORLD && $r->params === null;
             if (!$batchable) {
                 $out[] = new DrawMesh($r->mesh, $r->material, $r->matrix, $r->gbuffer, null, $r->cast, $r->params, layers: $r->layers);
@@ -468,7 +467,7 @@ final class StaticChunks
                 $out[] = new DrawMesh($first->mesh, $first->material, $first->matrix, castShadows: $first->cast);
                 continue;
             }
-            $out[] = $this->instanced($chunk, $members, $first->cast, $first->transparent, false);
+            $out[] = $this->instanced($chunk, $members, $first->cast, false);
         }
 
         return $out;
@@ -507,7 +506,7 @@ final class StaticChunks
                 $out[] = new DrawMesh($first->mesh, $first->material, $first->matrix, castShadows: true, shadowOnly: true, layers: $first->layers);
                 continue;
             }
-            $out[] = $this->instanced($chunk, $members, true, false, true);
+            $out[] = $this->instanced($chunk, $members, true, true);
         }
 
         return $out;
@@ -516,7 +515,7 @@ final class StaticChunks
     /**
      * @param non-empty-list<StaticChunkRecord> $members
      */
-    private function instanced(StaticChunk $chunk, array $members, bool $cast, bool $transparent, bool $shadowOnly): DrawMeshInstanced
+    private function instanced(StaticChunk $chunk, array $members, bool $cast, bool $shadowOnly): DrawMeshInstanced
     {
         $first = $members[0];
         $matrices = array_map(static fn (StaticChunkRecord $m): Mat4 => $m->matrix, $members);
@@ -534,16 +533,14 @@ final class StaticChunks
             $bounds = new BatchBounds($bx, $by, $bz, $br);
         }
         $packed = '';
-        if (!$transparent) {
-            foreach ($matrices as $m) {
-                $packed .= pack('g16', ...$m->toArray());
-            }
+        foreach ($matrices as $m) {
+            $packed .= pack('g16', ...$m->toArray());
         }
 
         return new DrawMeshInstanced(
             $first->mesh,
             $first->material,
-            $transparent ? $matrices : [],
+            [],
             instanceCount: count($matrices),
             packedMatrices: $packed,
             castShadows: $cast,
