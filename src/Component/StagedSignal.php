@@ -28,7 +28,7 @@ class StagedSignal extends AbstractComponent
     #[Property]
     public string $channel = 'run';
 
-    /** Entity holding the {@see Signals}; null = this entity. */
+    /** Entity holding the {@see Signals}; null = this entity, or its nearest ancestor that has them. */
     #[Property]
     public ?int $source = null;
 

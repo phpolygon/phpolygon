@@ -1872,6 +1872,13 @@ $signals->pulse('spawn', 4.0);                                       // one more
   `TrackEnd::Loop` makes the track a circuit (items wrap, all move alike, each wrap is an arrival; close
   the polyline). `$startDistances` seats the first items before the track ever runs, so a halted or
   reduced-motion circuit shows its load.
+- **Scene content** has no entity ids yet: a track without `$items` takes its direct children marked
+  `SignalTrackItem` (declared order; points local to the track's entity), and a `SignalTrack` / `SignalSpin` /
+  `SignalSwitch` / `StagedSignal` with `source` null and no `Signals` of its own uses those of its nearest
+  ancestor (`Motion\SignalSource`, resolved when read, never stored).
+- `SignalTrack::$rewindWhenOff`: a track that has moved and whose run channel is off again returns to its
+  start (travel and drive zero, items on `$startDistances`), also while paused - for machines whose run
+  channel follows a progress that a loaded save can take back. Halting does not rewind.
 - `SignalSpin`: turns about a local axis on top of the rotation it had at its first update; own drive
   (the same channels and ramps, radians per second) or `$followTrack` + `$radius` (angle = track travel /
   radius: rollers turn exactly with the belt, ramps and halts included).

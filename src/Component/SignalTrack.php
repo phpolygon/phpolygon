@@ -32,10 +32,15 @@ use PHPolygon\Motion\TrackEnd;
  *   waits and no item is free (a full buffer).
  * - {@see $startDistances} puts the first items of the pool on the track before it ever
  *   runs, e.g. a loaded circuit that stands still.
+ * - Scene content has no entity ids yet: with no {@see $items}, the direct children marked
+ *   {@see SignalTrackItem} become the pool on the first update.
+ * - With {@see $rewindWhenOff} a track that has moved goes back to its start as soon as its run
+ *   channel is off again: nothing stays frozen halfway when what switched it on is taken back.
  *
  * Points are in the items' parent space: give the items the same parent as the track
- * (or none, then world space). Item positions are written to their Transform3D;
- * with {@see $alignToPath} their local +Z turns along the segment they are on.
+ * (or none, then world space), or make them its children, then the points are local to it.
+ * Item positions are written to their Transform3D; with {@see $alignToPath} their local
+ * +Z turns along the segment they are on.
  *
  * With {@see $cullRadius} > 0 the whole track freezes (nothing advances, nothing is
  * written) while the sphere of that radius around the entity's world position is
@@ -47,7 +52,7 @@ use PHPolygon\Motion\TrackEnd;
 #[Category('Motion')]
 class SignalTrack extends AbstractComponent
 {
-    /** Entity holding the {@see Signals}; null = this entity. */
+    /** Entity holding the {@see Signals}; null = this entity, or its nearest ancestor that has them. */
     #[Property]
     public ?int $source = null;
 
@@ -103,6 +108,14 @@ class SignalTrack extends AbstractComponent
      */
     #[Property]
     public array $startDistances = [];
+
+    /**
+     * While true, a track that has moved and whose {@see $runChannel} (not '') is off again returns to its start:
+     * items off the track or on their {@see $startDistances}, travel and drive zero, at once and also while the
+     * system is paused. The arrival count and waiting pulses stay. A halt channel does not rewind.
+     */
+    #[Property]
+    public bool $rewindWhenOff = false;
 
     #[Property]
     public ?string $effect = null;

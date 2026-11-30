@@ -8,6 +8,7 @@ use PHPolygon\Component\MeshRenderer;
 use PHPolygon\Component\SignalSpin;
 use PHPolygon\Component\SignalSwitch;
 use PHPolygon\Component\SignalTrack;
+use PHPolygon\Component\SignalTrackItem;
 use PHPolygon\Component\Signals;
 use PHPolygon\Component\Transform3D;
 use PHPolygon\ECS\AbstractSystem;
@@ -16,6 +17,7 @@ use PHPolygon\Math\Quaternion;
 use PHPolygon\Math\Vec3;
 use PHPolygon\Motion\MotionTime;
 use PHPolygon\Motion\MotionView;
+use PHPolygon\Motion\SignalSource;
 use PHPolygon\Motion\TrackEnd;
 use PHPolygon\Rendering\RenderCommandList;
 
@@ -78,15 +80,15 @@ class SignalMotionSystem extends AbstractSystem
 
         foreach ($world->componentPool(SignalTrack::class) as $id => $track) {
             /** @var SignalTrack $track */
-            $this->updateTrack($world, $id, $track, $signals[$track->source ?? $id] ?? null, $dt);
+            $this->updateTrack($world, $id, $track, $signals[SignalSource::of($world, $id, $track->source)] ?? null, $dt);
         }
         foreach ($world->componentPool(SignalSpin::class) as $id => $spin) {
             /** @var SignalSpin $spin */
-            $this->updateSpin($world, $id, $spin, $signals[$spin->source ?? $id] ?? null, $dt);
+            $this->updateSpin($world, $id, $spin, $signals[SignalSource::of($world, $id, $spin->source)] ?? null, $dt);
         }
         foreach ($world->componentPool(SignalSwitch::class) as $id => $switch) {
             /** @var SignalSwitch $switch */
-            $this->updateSwitch($world, $id, $switch, $signals[$switch->source ?? $id] ?? null, $dt);
+            $this->updateSwitch($world, $id, $switch, $signals[SignalSource::of($world, $id, $switch->source)] ?? null, $dt);
         }
     }
 
@@ -125,8 +127,14 @@ class SignalMotionSystem extends AbstractSystem
 
     private function updateTrack(World $world, int $id, SignalTrack $track, ?Signals $signals, float $dt): void
     {
+        if ($track->rewindWhenOff && $track->travel !== 0.0 && $track->runChannel !== ''
+            && $signals !== null && !$signals->get($track->runChannel)) {
+            $track->clearItems();
+            $track->travel = 0.0;
+            $track->drive = 0.0;
+        }
         if (!$track->initialized) {
-            $this->initializeTrack($world, $track);
+            $this->initializeTrack($world, $id, $track);
         }
 
         if (!$this->seen($world, $id, $track->cullRadius, $track->maxDistance)) {
@@ -205,6 +213,7 @@ class SignalMotionSystem extends AbstractSystem
                     $track->positions[$free] = 0.0;
                     unset($track->arrived[$free]);
                     self::setVisible($world, $free, true);
+                    self::forgetSwitches($world, $free);
                     $changed[$free] = true;
                 }
             }
@@ -218,9 +227,31 @@ class SignalMotionSystem extends AbstractSystem
         }
     }
 
-    /** First update of a track: seat the start places, hide the free items, put the others where they are. */
-    private function initializeTrack(World $world, SignalTrack $track): void
+    /** The track showed this subtree: every switch in it has to write its own state again. */
+    private static function forgetSwitches(World $world, int $entityId): void
     {
+        $switch = $world->tryGetComponent($entityId, SignalSwitch::class);
+        if ($switch instanceof SignalSwitch) {
+            $switch->shown = null;
+        }
+        foreach ($world->tryGetComponent($entityId, Transform3D::class)->childEntityIds ?? [] as $child) {
+            self::forgetSwitches($world, $child);
+        }
+    }
+
+    /**
+     * First update of a track: take the marked children as pool if it has none, seat the start places, hide the
+     * free items, put the others where they are.
+     */
+    private function initializeTrack(World $world, int $id, SignalTrack $track): void
+    {
+        if ($track->items === []) {
+            foreach ($world->tryGetComponent($id, Transform3D::class)->childEntityIds ?? [] as $child) {
+                if ($world->hasComponent($child, SignalTrackItem::class)) {
+                    $track->items[] = $child;
+                }
+            }
+        }
         foreach ($track->startDistances as $index => $distance) {
             $item = $track->items[$index] ?? null;
             if ($item !== null && !isset($track->positions[$item])) {
@@ -230,6 +261,7 @@ class SignalMotionSystem extends AbstractSystem
         foreach ($track->items as $item) {
             self::setVisible($world, $item, isset($track->positions[$item]));
             if (isset($track->positions[$item])) {
+                self::forgetSwitches($world, $item);
                 $this->place($world, $track, $item);
             }
         }
