@@ -35,11 +35,25 @@ class MeshRenderer extends AbstractComponent
         }
     }
 
+    /**
+     * Changing the material id (or $castShadows) tells the change queue (a static chunk caches its members'
+     * draw records, see {@see \PHPolygon\Rendering\StaticChunks}); it does not touch the visibility index entry.
+     */
     #[Property(editorHint: 'asset:material')]
-    public string $materialId;
+    public string $materialId {
+        set {
+            $this->materialId = $value;
+            $this->changeQueue?->markRecord($this->boundEntityId);
+        }
+    }
 
     #[Property]
-    public bool $castShadows;
+    public bool $castShadows {
+        set {
+            $this->castShadows = $value;
+            $this->changeQueue?->markRecord($this->boundEntityId);
+        }
+    }
 
     /**
      * When false, Renderer3DSystem skips this mesh — used for blink/hide effects.

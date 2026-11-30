@@ -173,6 +173,8 @@ jobs:
             "src/Physics:Physics"
             "src/Runtime/FrameSpikeRecorder:Runtime"
             "src/Rendering:Rendering"
+            "src/Visibility:Rendering"
+            "src/System/Renderer3DSystem:Rendering"
           )
           changed=$(git diff --name-only origin/main...HEAD || true)
           subdirs=""

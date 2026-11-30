@@ -19,6 +19,24 @@ final class MeshRendererChangeQueue
     /** @var array<int, true> */
     private array $ids = [];
 
+    /** @var array<int, true> ids whose material id or shadow flag changed (only a static chunk cares) */
+    private array $recordIds = [];
+
+    public function markRecord(int $entityId): void
+    {
+        $this->recordIds[$entityId] = true;
+    }
+
+    /**
+     * @return array<int, true>
+     */
+    public function drainRecord(): array
+    {
+        $ids = $this->recordIds;
+        $this->recordIds = [];
+        return $ids;
+    }
+
     public function mark(int $entityId): void
     {
         $this->ids[$entityId] = true;

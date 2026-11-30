@@ -86,6 +86,14 @@ final class SpatialIndex
     private array $cellBounds = [];
 
     /**
+     * Cell coordinates [cx, cz] per occupied cell key, kept beside $cells so classify() does not
+     * split and convert the key of every cell on every pass.
+     *
+     * @var array<string, array{0: int, 1: int}>
+     */
+    private array $cellCoords = [];
+
+    /**
      * Handles whose world extent isn't known (registered with $unbounded -
      * typically a mesh id not yet in MeshRegistry). Excluded from $cells /
      * $cellBounds entirely so they can never inflate a cell's test bounds;
@@ -163,6 +171,7 @@ final class SpatialIndex
             return;
         }
         $this->cells[$cellKey][$handle] = true;
+        $this->cellCoords[$cellKey] ??= [(int) floor($x / self::CELL_SIZE), (int) floor($z / self::CELL_SIZE)];
         $this->growCellBounds($cellKey, $y, $radius);
     }
 
@@ -206,7 +215,7 @@ final class SpatialIndex
         }
         unset($this->cells[$cellKey][$handle]);
         if ($this->cells[$cellKey] === []) {
-            unset($this->cells[$cellKey], $this->cellBounds[$cellKey]);
+            unset($this->cells[$cellKey], $this->cellBounds[$cellKey], $this->cellCoords[$cellKey]);
             return;
         }
         // The removed entry may have been the one defining the cell's Y
@@ -280,7 +289,7 @@ final class SpatialIndex
         $inside = [];
         $intersected = [];
         foreach ($this->cells as $cellKey => $_) {
-            [$cx, $cz] = array_map('intval', explode(',', $cellKey));
+            [$cx, $cz] = $this->cellCoords[$cellKey];
             $bounds = $this->cellBounds[$cellKey];
             $pad = $bounds['maxRadius'];
             $lx = $cx * self::CELL_SIZE - $pad;

@@ -2173,6 +2173,19 @@ void main() {
     // Depth prepass twin (shader plan 9.1): colour is masked, only depth counts.
     // Compiled in, not a uniform: a runtime return would put every derivative
     // below into non-uniform control flow, undefined even when never taken.
+#ifdef PHPOLYGON_DEPTH_FADE
+    // The fade twin (VioRenderer3D::setFadePrepass): the dithered distance fade of the shading
+    // pass, the same test on the same inputs, so only the pixels the shading pass keeps write
+    // depth and its LEQUAL test accepts them.
+    if (u_fade_range.y != 0.0) {
+        float fadeT = smoothstep(abs(u_fade_range.x), abs(u_fade_range.y), length(u_camera_pos - v_worldPos));
+        float dith = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+        bool keep = u_fade_range.y > 0.0 ? fadeT <= dith : fadeT > dith;
+        if (!keep) {
+            discard;
+        }
+    }
+#endif
     return;
 #endif
     vec3 N = normalize(v_normal);

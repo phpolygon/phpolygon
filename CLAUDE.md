@@ -4966,6 +4966,54 @@ multi-line text (a stack trace) is indented so every line that starts with a dat
   PHP-error throttling), `tests/ECS/WorldLoggingTest.php` + `WorldLoggingCostTest.php`,
   `tests/Event/EventDispatcherLoggingTest.php`, `tests/UI/UIContextLoggingTest.php`.
 
+### Static chunks - groups of static mesh entities culled and drawn as one unit (`Rendering\StaticChunks`, branch `perf/cpu-entity-cost`, 2026-11-16)
+
+Where the per-entity CPU time of a frame goes (`benchmarks/entity-cost.php`, headless, WARP adapter, PHP 8.5.12 ZTS without
+OPcache, 6000 static mesh entities in 300 chunks, 3843 of them in view, 20 frames, medians, 2026-11-16; CPU sections only,
+WARP says nothing of GPU time): visibility pass 2.7 ms, `visibleEntities()` 1.2 ms, the per-entity loop of `Renderer3DSystem`
+8.7 ms (sphere lookup, LOD test, material lookup, batch key, `DrawMesh` allocation), opaque sort 3.2 ms, opaque submit of
+single draws about 5 us per draw (about 19 ms; `setUniforms` + `vio_draw`, nothing PHP-side left to cut), shadow collect
+6.6 ms. Together about 11 us per visible entity.
+
+- **Default path** (no API used): the loop reads the world sphere from the entity's visibility entry instead of deriving it
+  again (same numbers: `MeshBounds::worldSphere` made both), `SpatialIndex::classify()` keeps its cell coordinates instead of
+  splitting every key on every pass, `visibleEntries()` skips the dormancy check while nothing is dormant. `build_commands`
+  13.7-14.2 -> 9.2-9.3 ms and visibility 2.6 -> 2.3 ms for the scene above (3 alternating runs of base and branch, 2026-11-16,
+  machine shared with other work), same command list (the culling, batching and oracle tests pin it).
+- **`StaticChunks::forWorld($world)->define($key, $entityIds, $shadowStatic = false, $groupInstancing = false)`**,
+  `release($key)`, `invalidate($key)`: the entities leave the per-entity path; the chunk has ONE visibility entry (bounding
+  sphere of its members, `EntryKind::Chunk`, negative handle) tested against the frustum, the fog cap, the sun's caster volume
+  and a planar mirror's frustum. A visible chunk appends its cached command objects (`DrawMesh`, reused every frame; batchable
+  members join the frame's batching across all entities and chunks, or with `$groupInstancing` become per-chunk
+  `DrawMeshInstanced` with packed matrices and a bound, built once). A chunk outside the view but inside the sun volume emits
+  shadow-only records (single `DrawMesh(shadowOnly)` like the per-entity path, which the ray-traced scene reads; with
+  `$groupInstancing` grouped `DrawMeshInstanced` instead). Screen-size LOD runs per chunk (dropped when even its largest member is below the ratio from the
+  chunk's nearest point): it keeps at least what the per-entity test keeps.
+- Rebuild triggers, automatic: `MeshRenderer::$visible`, `$meshId`, `$materialId`, `$castShadows` (set hooks; the last two are
+  hooked now and only tell a chunk through `MeshRendererChangeQueue::markRecord()`; the visibility entry of an ordinary entity is
+  untouched, as before), detach of Transform3D / MeshRenderer, destroy. A member whose world
+  matrix is replaced (Transform3DSystem's moved list, whose single consumer is `VisibilityService`) leaves the chunk for good;
+  its first frame as an entity has no previous matrix. Not reported, call `invalidate()`: `batchable`, `excludeFromGbuffer`,
+  `renderLayers`, `shaderParams`, `hiddenFromMainCamera`, dormancy, a material re-registered under the same id. `define()` needs
+  computed world matrices (a Transform3DSystem update ran): called right after spawning, the first matrix computation counts as a
+  move and evicts the member (`evictions($key)`, one `[engine]` log line per chunk). Dormancy: keep activity-tier entities out of
+  chunks or `invalidate()` on every tier change.
+- Measured (same scene; `benchmarks/micro/Rendering/StaticChunksBench.php`: 2000 entities in 100 chunks, build 2.71 ms per
+  entity -> 0.48 ms chunked): `build_commands` 13.7-14.2 -> 2.6-3.0 ms, visibility 2.6 -> 1.0 ms, shadow collect 5.8-6.0 -> 2.0-2.7 ms
+  (3 alternating runs). The opaque submit stays tied to the draw count (17.5-19.4 ms for the 3843 single draws, about 5 us per
+  draw; 0.45 ms when the same entities batch): chunks cut the entity work, only batching cuts draws. Tests:
+  `tests/System/StaticChunksTest.php` (chunked drawn set against the entity path, rebuild triggers, mover, shadow-only, mirror, LOD).
+- **Fade** (`VioRenderer3D`): `setFadePrepass(true)` draws distance-faded opaque materials (`withFadeDistance` /
+  `withFadeInDistance`, no texture, no cutoff) into the depth prepass with a depth-only fade twin (`#pzf`,
+  `PHPOLYGON_DEPTH_FADE`: the same dither on the same inputs as the shading pass), so base geometry behind the kept pixels is
+  rejected by the shading pass's LEQUAL test. Off by default; needs `GraphicsSettings::$depthPrepass`, which a frame with
+  proc-mode shader variants (any registered) does not run (`variantsThisFrame`), nor does one with `depthPrepass` left at its
+  default false. `setWarmCutoutTwins(true)`: `warmMaterialPrograms()` and the
+  first frame also build the `+cutout` twin of every program the registered materials use, so a faded material that arrives
+  later compiles nothing inside a frame; also the `#pzf` twins when the fade prepass is wanted. Test: `VioFadeTwinsTest`.
+  Not done: a per-draw / per-instance fade value instead of per-material ranges, and the meshlet path for faded batches
+  (`meshletEligible()` still refuses `needsCutout()`).
+
 ### Performance contract for pull requests
 
 Every PR that touches a hot-path (`src/Math`, `src/Rendering`,

@@ -424,6 +424,12 @@ class World
         }
     }
 
+    /** Whether any entity is dormant right now (lets a hot loop skip the per-entity check). */
+    public function hasDormantEntities(): bool
+    {
+        return $this->dormant !== [];
+    }
+
     public function isDormant(int $entityId): bool
     {
         return isset($this->dormant[$entityId]);

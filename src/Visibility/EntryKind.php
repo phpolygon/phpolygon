@@ -18,4 +18,6 @@ enum EntryKind
     case Emitter;
     case Light;
     case Custom;
+    /** A {@see \PHPolygon\Rendering\StaticChunks} group: culled as one unit, drawn from cached records. */
+    case Chunk;
 }

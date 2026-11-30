@@ -42,6 +42,7 @@ use PHPolygon\Rendering\RenderCommandList;
 use PHPolygon\Rendering\RenderLayers;
 use PHPolygon\Rendering\Renderer3DInterface;
 use PHPolygon\Rendering\Reflection\MirrorPlane;
+use PHPolygon\Rendering\StaticChunks;
 use PHPolygon\Rendering\TransparentDrawSorter;
 use PHPolygon\Runtime\PerfProfiler;
 use PHPolygon\Visibility\VisibilityService;
@@ -170,6 +171,7 @@ class Renderer3DSystem extends AbstractSystem
     public function onWorldClear(World $world): void
     {
         $this->lastDrawnMatrix = [];
+        StaticChunks::existing($world)?->clear();
     }
 
     public function update(World $world, float $dt): void
@@ -488,7 +490,12 @@ class Renderer3DSystem extends AbstractSystem
         $transforms = $world->componentPool(Transform3D::class);
         /** @var array<int, MeshRenderer> $meshes */
         $meshes = $world->componentPool(MeshRenderer::class);
-        foreach ($visibility->visibleEntities() as $entityId) {
+        // The index entry of every visible entity carries its world sphere (MeshBounds::worldSphere of the
+        // matrix the entry was registered with), so the screen-size LOD below needs no sphere derivation.
+        $lodCamera = $visibility->frame() !== null ? $cameraPos : null;
+        $lodNearSq = $this->lodNearDistance * $this->lodNearDistance;
+        $lodRatioSq = $this->minScreenRatio * $this->minScreenRatio;
+        foreach ($visibility->visibleEntries() as $entityId => $entry) {
             $mesh = $meshes[$entityId] ?? null;
             $transform = $transforms[$entityId] ?? null;
             if ($mesh === null || $transform === null) {
@@ -506,45 +513,35 @@ class Renderer3DSystem extends AbstractSystem
             // VisibilityService already decided frustum membership. Screen-size
             // LOD is a separate concern it does not apply: a tiny distant
             // detail can still be inside the frustum and need dropping here.
-            // frame() is null exactly when there is no camera this frame or
-            // PHPOLYGON_NO_CULL=1 is set - the same two cases the former
-            // local $planes variable was null for.
-            if ($visibility->frame() !== null && $cameraPos !== null) {
-                $sphere = self::getMeshSphere($mesh->meshId);
-                if ($sphere !== null) {
-                    // Fast path: most procedural meshes (Box/Sphere/Cylinder)
-                    // are centred at local origin, so the world centre is
-                    // just the matrix translation — skips a full
-                    // Mat4::transformPoint allocation.
-                    if ($sphere['cx'] === 0.0 && $sphere['cy'] === 0.0 && $sphere['cz'] === 0.0) {
-                        $tr = $matrix->getTranslation();
-                        $tx = $tr->x;
-                        $ty = $tr->y;
-                        $tz = $tr->z;
+            // $screenLod is false exactly when there is no camera this frame or
+            // PHPOLYGON_NO_CULL=1 is set. An unbounded entry (mesh not registered
+            // yet) has no sphere and is never size-culled.
+            if ($lodCamera !== null) {
+                if ($entry['unbounded']) {
+                    // No sphere in the index yet (the mesh was registered after the entity): derive it here,
+                    // so the entity is size-culled as soon as its mesh is known.
+                    $local = MeshBounds::localSphere($mesh->meshId);
+                    if ($local === null) {
+                        $entry = null;
                     } else {
-                        $worldCenter = $matrix->transformPoint(
-                            new Vec3($sphere['cx'], $sphere['cy'], $sphere['cz']),
-                        );
-                        $tx = $worldCenter->x;
-                        $ty = $worldCenter->y;
-                        $tz = $worldCenter->z;
+                        $center = $matrix->transformPoint(new Vec3($local['cx'], $local['cy'], $local['cz']));
+                        $entry['x'] = $center->x;
+                        $entry['y'] = $center->y;
+                        $entry['z'] = $center->z;
+                        $entry['radius'] = $local['radius'] * MeshBounds::maxAxisScale($matrix);
                     }
-                    // World scale (parents included), not the local Transform3D
-                    // scale: a child of a scaled parent must not be culled with
-                    // its unscaled radius.
-                    $worldRadius = $sphere['radius'] * self::maxAxisScale($matrix);
-
-                    // Screen-size LOD: drop far entities that project to a
-                    // sub-pixel sliver.
-                    $cdx = $tx - $cameraPos->x;
-                    $cdy = $ty - $cameraPos->y;
-                    $cdz = $tz - $cameraPos->z;
-                    $camDistSq = $cdx * $cdx + $cdy * $cdy + $cdz * $cdz;
-                    if ($camDistSq > $this->lodNearDistance * $this->lodNearDistance
-                        && $worldRadius * $worldRadius
-                            < $this->minScreenRatio * $this->minScreenRatio * $camDistSq) {
-                        continue;
-                    }
+                }
+            }
+            if ($lodCamera !== null && $entry !== null) {
+                // World radius carries the parents' scale (the entry was built from the
+                // world matrix), so a child of a scaled parent is not culled with its
+                // unscaled radius.
+                $cdx = $entry['x'] - $lodCamera->x;
+                $cdy = $entry['y'] - $lodCamera->y;
+                $cdz = $entry['z'] - $lodCamera->z;
+                $camDistSq = $cdx * $cdx + $cdy * $cdy + $cdz * $cdz;
+                if ($camDistSq > $lodNearSq && $entry['radius'] * $entry['radius'] < $lodRatioSq * $camDistSq) {
+                    continue;
                 }
             }
 
@@ -604,6 +601,27 @@ class Renderer3DSystem extends AbstractSystem
 
         $this->lastDrawnMatrix = $drawnNow;
 
+        // Static chunks (see StaticChunks): the cached records of every chunk the visibility
+        // service found in view, culled and LOD-tested as one unit. Nothing runs without chunks.
+        $chunks = StaticChunks::existing($world);
+        if ($chunks !== null) {
+            foreach ($visibility->visibleChunks() as $chunkHandle) {
+                if ($lodCamera !== null && $chunks->lodDrops($chunkHandle, $lodCamera, $this->lodNearDistance, $this->minScreenRatio)) {
+                    continue;
+                }
+                foreach ($chunks->commands($chunkHandle) as $chunkCommand) {
+                    $this->commandList->add($chunkCommand);
+                }
+                foreach ($chunks->batches($chunkHandle) as $batchKey => $chunkBatch) {
+                    if (!isset($batches[$batchKey])) {
+                        $batches[$batchKey] = $chunkBatch;
+                    } else {
+                        array_push($batches[$batchKey][1], ...$chunkBatch[1]);
+                    }
+                }
+            }
+        }
+
         // Shadow casters outside the view but inside the sun's caster volume
         // (VisibilityService::shadowOnlyEntities() - Phase 3's shadow-
         // correctness fix: these entities never got a draw command at all
@@ -632,6 +650,14 @@ class Renderer3DSystem extends AbstractSystem
             ));
         }
 
+        if ($chunks !== null) {
+            foreach ($visibility->shadowOnlyChunks() as $chunkHandle) {
+                foreach ($chunks->shadowCommands($chunkHandle) as $chunkCommand) {
+                    $this->commandList->add($chunkCommand);
+                }
+            }
+        }
+
         // A planar mirror shows what lies behind the camera, which the camera's own
         // cull dropped before any command existed: add the entities that the
         // mirror's frustum sees and neither the camera nor the sun draws, as
@@ -642,7 +668,15 @@ class Renderer3DSystem extends AbstractSystem
         if ($mirror instanceof SetPlanarMirror && $camera instanceof SetCamera) {
             $mirroredView = MirrorPlane::mirroredView($camera->viewMatrix, $mirror->center, $mirror->normal);
             $mirrorProjection = MirrorPlane::obliqueProjection($camera->projectionMatrix, $mirroredView, $mirror->center, $mirror->normal, $mirror->clipBias);
-            foreach ($visibility->entitiesInVolume(Frustum::planes($mirrorProjection, $mirroredView)) as $entityId) {
+            $mirrorPlanes = Frustum::planes($mirrorProjection, $mirroredView);
+            if ($chunks !== null) {
+                foreach ($visibility->chunksInVolume($mirrorPlanes) as $chunkHandle) {
+                    foreach ($chunks->mirrorCommands($chunkHandle, $mirror->layerMask) as $chunkCommand) {
+                        $this->commandList->add($chunkCommand);
+                    }
+                }
+            }
+            foreach ($visibility->entitiesInVolume($mirrorPlanes) as $entityId) {
                 $mesh = $meshes[$entityId] ?? null;
                 $transform = $transforms[$entityId] ?? null;
                 if ($mesh === null || $transform === null || $mesh->hiddenFromMainCamera || ($mesh->renderLayers & $mirror->layerMask) === 0) {
@@ -750,31 +784,5 @@ class Renderer3DSystem extends AbstractSystem
         $dz = $pos->z - $cameraPos->z;
         $dist = sqrt($dx * $dx + $dy * $dy + $dz * $dz);
         return [max(0.0, $dist - $r), $dist];
-    }
-
-    /**
-     * Largest axis scale of a world matrix (column lengths of its 3x3 part),
-     * so a bounding sphere scaled by it contains the mesh under any rotation
-     * and any parent scale.
-     */
-    private static function maxAxisScale(Mat4 $matrix): float
-    {
-        $m = $matrix->toArray();
-        $sx = $m[0] * $m[0] + $m[1] * $m[1] + $m[2] * $m[2];
-        $sy = $m[4] * $m[4] + $m[5] * $m[5] + $m[6] * $m[6];
-        $sz = $m[8] * $m[8] + $m[9] * $m[9] + $m[10] * $m[10];
-        return sqrt($sx > $sy ? ($sx > $sz ? $sx : $sz) : ($sy > $sz ? $sy : $sz));
-    }
-
-    /**
-     * Local-space bounding sphere of a mesh, or null if it isn't registered
-     * yet. Delegates to {@see MeshBounds}, shared with VisibilityService's
-     * SpatialIndex entries so both derive the same sphere from one place.
-     *
-     * @return array{cx:float, cy:float, cz:float, radius:float}|null
-     */
-    private static function getMeshSphere(string $meshId): ?array
-    {
-        return MeshBounds::localSphere($meshId);
     }
 }

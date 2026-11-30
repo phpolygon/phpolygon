@@ -17,6 +17,7 @@ use PHPolygon\Rendering\Command\SetFog;
 use PHPolygon\Rendering\Frustum;
 use PHPolygon\Rendering\MeshBounds;
 use PHPolygon\Rendering\RenderCommandList;
+use PHPolygon\Rendering\StaticChunks;
 use PHPolygon\Rendering\SunCasterVolume;
 use PHPolygon\Rendering\ViewVolume;
 use PHPolygon\Runtime\PerfProfiler;
@@ -74,6 +75,24 @@ final class VisibilityService
     private MeshRendererChangeQueue $meshChangeQueue;
 
     private bool $bound = false;
+
+    /** The static-chunk registry of this World, when one exists (see {@see StaticChunks}). */
+    private ?StaticChunks $chunks = null;
+
+    /**
+     * Entity id => chunk handle for every entity a static chunk owns. Such an entity has no
+     * SpatialIndex entry of its own: the chunk's entry stands for it.
+     *
+     * @var array<int, int>
+     */
+    private array $chunkOf = [];
+
+    /**
+     * Handles of the chunk entries in the index (negative, never an entity id).
+     *
+     * @var array<int, true>
+     */
+    private array $chunkHandles = [];
 
     private ?World $boundWorld = null;
 
@@ -169,6 +188,7 @@ final class VisibilityService
         PerfProfiler::begin('visibility.begin_frame');
         try {
             $this->syncFromWorld();
+            $this->chunks?->refresh();
             $indexVersion = $this->index->version();
             $noCull = getenv('PHPOLYGON_NO_CULL') === '1';
 
@@ -290,6 +310,140 @@ final class VisibilityService
                 continue;
             }
             $out[] = $handle;
+        }
+        return $out;
+    }
+
+    /**
+     * Binds the static-chunk registry of this World; called once by {@see StaticChunks::forWorld()}.
+     */
+    public function attachChunks(StaticChunks $chunks): void
+    {
+        $this->chunks = $chunks;
+    }
+
+    /**
+     * A static chunk takes these entities over: their own index entries go, the chunk's entry
+     * (registered by the caller under $handle) stands for them. Later change notifications of
+     * the entities reach the chunk instead of the index.
+     *
+     * @param list<int> $entityIds
+     */
+    public function claimMembers(array $entityIds, int $handle): void
+    {
+        $this->chunkHandles[$handle] = true;
+        foreach ($entityIds as $id) {
+            $this->chunkOf[$id] = $handle;
+            $this->index->remove($id);
+        }
+    }
+
+    /** Hands one entity back to the per-entity path (it was moved, or its chunk was released). */
+    public function releaseMember(int $entityId): void
+    {
+        unset($this->chunkOf[$entityId]);
+        $this->tryRegister($entityId);
+    }
+
+    /** A chunk entry is gone from the index (the caller removed it); forget its handle. */
+    public function forgetChunk(int $handle): void
+    {
+        unset($this->chunkHandles[$handle]);
+        $this->index->remove($handle);
+    }
+
+    /**
+     * Chunk handles visible this frame (dormancy plays no part: a chunk is not an entity).
+     * O(number of chunks), empty and O(1) without any.
+     *
+     * @return list<int>
+     */
+    public function visibleChunks(): array
+    {
+        if ($this->chunkHandles === []) {
+            return [];
+        }
+        if ($this->visibleSet === null) {
+            return array_keys($this->chunkHandles);
+        }
+        $out = [];
+        foreach ($this->chunkHandles as $handle => $_) {
+            if (isset($this->visibleSet[$handle])) {
+                $out[] = $handle;
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * Chunk handles outside {@see visibleChunks()} that still reach the sun's caster volume:
+     * what the renderer draws as shadow-only records.
+     *
+     * @return list<int>
+     */
+    public function shadowOnlyChunks(): array
+    {
+        if ($this->chunkHandles === [] || $this->shadowOnlySet === []) {
+            return [];
+        }
+        $out = [];
+        foreach ($this->chunkHandles as $handle => $_) {
+            if (isset($this->shadowOnlySet[$handle])) {
+                $out[] = $handle;
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * Chunk handles a second view (a planar mirror, $planes in world space) sees that neither
+     * the camera nor the sun's shadow-only set already holds; empty when nothing is culled.
+     *
+     * @param list<array{0: float, 1: float, 2: float, 3: float}> $planes
+     * @return list<int>
+     */
+    public function chunksInVolume(array $planes): array
+    {
+        if ($this->chunkHandles === [] || $this->visibleSet === null) {
+            return [];
+        }
+        $out = [];
+        foreach ($this->chunkHandles as $handle => $_) {
+            if (isset($this->visibleSet[$handle]) || isset($this->shadowOnlySet[$handle])) {
+                continue;
+            }
+            $entry = $this->index->entry($handle);
+            if ($entry === null || Frustum::sphereOutside($planes, $entry['x'], $entry['y'], $entry['z'], $entry['radius'])) {
+                continue;
+            }
+            $out[] = $handle;
+        }
+        return $out;
+    }
+
+    /**
+     * {@see visibleEntities()} with each entity's index entry (world sphere, flags) as the value:
+     * what Renderer3DSystem reads instead of deriving the sphere of every entity again. The
+     * entries are the index's own arrays (shared, not copied).
+     *
+     * @return array<int, array{kind: EntryKind, owner: ?int, cellKey: string, x: float, y: float, z: float, radius: float, unbounded: bool, alwaysVisible: bool, castsShadow: bool}>
+     */
+    public function visibleEntries(): array
+    {
+        $world = $this->boundWorld;
+        $checkDormant = $world !== null && $world->hasDormantEntities();
+        $candidates = $this->visibleSet === null ? $this->index->allHandles() : array_keys($this->visibleSet);
+
+        $out = [];
+        foreach ($candidates as $handle) {
+            $entry = $this->index->entry($handle);
+            if ($entry === null || $entry['kind'] !== EntryKind::Entity) {
+                continue;
+            }
+            if ($checkDormant && $world->isDormant($handle)) {
+                continue;
+            }
+            $out[$handle] = $entry;
         }
         return $out;
     }
@@ -513,6 +667,7 @@ final class VisibilityService
             },
             function (int $id, ComponentInterface $component): void {
                 $this->index->remove($id);
+                $this->chunks?->memberChanged($id);
             },
         );
         $world->observe(
@@ -526,6 +681,7 @@ final class VisibilityService
                 /** @var MeshRenderer $component */
                 $component->unbindChangeQueue();
                 $this->index->remove($id);
+                $this->chunks?->memberChanged($id);
             },
         );
 
@@ -557,6 +713,11 @@ final class VisibilityService
         foreach ($world->getSystems() as $system) {
             if ($system instanceof Transform3DSystem) {
                 foreach ($system->drainMovedSinceLastDrain() as $id) {
+                    if ($this->chunkOf !== [] && isset($this->chunkOf[$id])) {
+                        // A member that really moved leaves its chunk and is an ordinary entity again.
+                        $this->chunks?->memberMoved($id);
+                        continue;
+                    }
                     $this->tryRegister($id);
                 }
                 break;
@@ -565,6 +726,12 @@ final class VisibilityService
 
         foreach ($this->meshChangeQueue->drain() as $id => $_) {
             $this->tryRegister($id);
+        }
+        $recordChanged = $this->meshChangeQueue->drainRecord();
+        if ($this->chunkOf !== []) {
+            foreach ($recordChanged as $id => $_) {
+                $this->chunks?->memberChanged($id);
+            }
         }
     }
 
@@ -578,6 +745,12 @@ final class VisibilityService
     private function tryRegister(int $id): void
     {
         $world = $this->boundWorld;
+        if ($this->chunkOf !== [] && isset($this->chunkOf[$id])) {
+            // Owned by a static chunk: no entry of its own, the chunk rebuilds its records.
+            $this->index->remove($id);
+            $this->chunks?->memberChanged($id);
+            return;
+        }
         if ($world === null || !$world->isAlive($id)) {
             $this->index->remove($id);
             return;
@@ -736,7 +909,7 @@ final class VisibilityService
             return; // already drawn in the main pass - no extra shadow-only draw needed
         }
         $entry = $this->index->entry($handle);
-        if ($entry === null || $entry['kind'] !== EntryKind::Entity || !$entry['castsShadow']) {
+        if ($entry === null || ($entry['kind'] !== EntryKind::Entity && $entry['kind'] !== EntryKind::Chunk) || !$entry['castsShadow']) {
             return;
         }
         if (!$entry['unbounded'] && $this->minShadowCasterRadius > 0.0 && $entry['radius'] < $this->minShadowCasterRadius) {

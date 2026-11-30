@@ -2486,6 +2486,31 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         return $m->albedoTexture === null && $m->fadeDistance[1] == 0.0 && !$m->grass && $m->alpha >= 1.0 && $m->furLength <= 0.0 && $m->tessellation <= 0.0;
     }
 
+    /**
+     * Whether $m is a distance-faded material the depth prepass can draw with its fade twin
+     * ({@see setFadePrepass()}): it discards only through the dithered fade, nothing else.
+     */
+    private static function prepassFadeEligible(Material $m): bool
+    {
+        return $m->albedoTexture === null && $m->fadeDistance[1] != 0.0 && $m->alphaCutoff <= 0.0 && !$m->grass && $m->alpha >= 1.0 && $m->furLength <= 0.0 && $m->tessellation <= 0.0;
+    }
+
+    /**
+     * Draw distance-faded opaque materials into the depth prepass too, with a depth-only twin that
+     * runs the same dither as their shading pass. Without it a faded draw writes no prepass depth,
+     * so the base geometry behind it is shaded in full and the fade pass shades over it. Off by
+     * default (frames are those of earlier versions); effective only while the depth prepass runs.
+     */
+    public function setFadePrepass(bool $on): void
+    {
+        $this->fadePrepass = $on;
+    }
+
+    private bool $fadePrepass = false;
+
+    /** The prepass currently draws faded materials with the fade twin of the depth-only program. */
+    private bool $fadePrepassMode = false;
+
     private int $ssaoFrame = 0;
     /** @var array{0: \VioRenderTarget, 1: \VioRenderTarget}|null */
     private ?array $ssaoHistory = null;
@@ -4903,8 +4928,12 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             $this->uploadSnippetInputs();
             $this->uploadMotionUniforms();
             $meshletDraws = [];
+            $fadeDraws = [];
             foreach ($opaque as [$materialId, , $cmd, $material]) {
                 if (!self::prepassEligible($material)) {
+                    if ($this->fadePrepass && self::prepassFadeEligible($material)) {
+                        $fadeDraws[] = [$cmd, $material];
+                    }
                     continue;
                 }
                 if ($meshletsOn && $cmd instanceof DrawMeshInstanced && $this->meshletEligible($cmd, $material, $materialId)) {
@@ -4919,6 +4948,9 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             }
             $this->drawMeshletRun($meshletDraws, 'prepass');
             $this->drawSkinnedPrepass();
+            if ($fadeDraws !== []) {
+                $this->drawFadePrepass($fadeDraws);
+            }
             $this->gpuMark('prepass');
             $this->hizReady = $meshletsOn && $this->hizUnitBuilt >= 0 && $this->buildHiZ($hdrTarget, $sceneViewportW, $sceneViewportH);
             $this->bindPipeline('opaque');
@@ -5757,7 +5789,43 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
                 $wanted[$variant] = true;
             }
         }
+        if ($this->warmCutoutTwins) {
+            foreach (array_keys($wanted) as $variant) {
+                $variant = (string) $variant;
+                if (!str_ends_with($variant, self::CUTOUT_SUFFIX)) {
+                    $wanted[$variant . self::CUTOUT_SUFFIX] ??= false;
+                }
+            }
+        }
         return $wanted;
+    }
+
+    /**
+     * Build the cut-out twin (`+cutout`: the program with the discards compiled in) of every program the
+     * registered materials draw with, whether or not a registered material needs it yet. A material that
+     * fades by distance, or a swap to one, then finds its program compiled instead of building it inside a
+     * frame (a mesh program takes seconds on a cold shader cache). Off by default: the twins double the
+     * program count a warm builds. Takes effect with the next warm ({@see warmMaterialPrograms()}) or frame.
+     */
+    public function setWarmCutoutTwins(bool $on): void
+    {
+        $this->warmCutoutTwins = $on;
+    }
+
+    private bool $warmCutoutTwins = false;
+
+    /** Whether a registered material would draw into the fade prepass ({@see setFadePrepass()}). */
+    private function fadePrepassWanted(): bool
+    {
+        if (!$this->fadePrepass || !$this->settings->depthPrepass) {
+            return false;
+        }
+        foreach (MaterialRegistry::all() as $material) {
+            if (self::prepassFadeEligible($material)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -6011,7 +6079,49 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
                 });
             }
         }
+        if ($this->fadePrepassWanted()) {
+            foreach (array_keys($programs) as $program) {
+                $add($program . '#pzf', function () use ($program): void {
+                    if (isset($this->shaderCache[$program])) {
+                        $this->depthOnlyShader($program, true);
+                    }
+                });
+            }
+        }
         return $jobs;
+    }
+
+    /**
+     * The faded opaque draws of the prepass, after the plain ones: the depth-only fade twin with the
+     * frame's uniforms (its constants start empty), then back to the plain twin.
+     *
+     * @param list<array{0: DrawMesh|DrawMeshInstanced, 1: Material}> $draws
+     */
+    private function drawFadePrepass(array $draws): void
+    {
+        if ($this->sceneUniformInputs === null) {
+            return;
+        }
+        [$frameState, $hasShadowMap, $dirLights] = $this->sceneUniformInputs;
+        $this->fadePrepassMode = true;
+        try {
+            if (!$this->bindPipeline('prepass')) {
+                return;
+            }
+            $this->uploadFrameUniforms($frameState);
+            $this->uploadShadowUniforms($hasShadowMap, $dirLights);
+            $this->uploadSnippetInputs();
+            $this->uploadMotionUniforms();
+            foreach ($draws as [$cmd, $material]) {
+                if ($cmd instanceof DrawMesh) {
+                    $this->drawMeshCommand($cmd->meshId, $material, $cmd->modelMatrix, $cmd->materialId, true, $cmd->prevModelMatrix, $cmd->params);
+                } else {
+                    $this->drawMeshInstancedCommand($cmd, $material);
+                }
+            }
+        } finally {
+            $this->fadePrepassMode = false;
+        }
     }
 
     /** Longest synchronous program build in a frame that goes without a warning, in milliseconds. */
@@ -6169,16 +6279,17 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
      * fragment stage compiled with PHPOLYGON_DEPTH_ONLY so it returns at once. Null
      * when the program's sources are unknown or the twin does not compile.
      */
-    private function depthOnlyShader(string $id): ?\VioShader
+    private function depthOnlyShader(string $id, bool $fade = false): ?\VioShader
     {
-        $twin = $id . '#pz';
+        $twin = $id . ($fade ? '#pzf' : '#pz');
         if (!isset($this->shaderCache[$twin])) {
             $src = $this->programSources[$id] ?? null;
             if ($src === null) {
                 return null;
             }
             try {
-                $this->compileShader($twin, $src[0], self::withDefine($src[1], 'PHPOLYGON_DEPTH_ONLY'));
+                $fragment = $fade ? self::withDefine($src[1], 'PHPOLYGON_DEPTH_FADE') : $src[1];
+                $this->compileShader($twin, $src[0], self::withDefine($fragment, 'PHPOLYGON_DEPTH_ONLY'));
             } catch (\RuntimeException) {
                 return null;
             }
@@ -6283,6 +6394,9 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         }
         if ($pass === 'opaque' && $this->prepassThisFrame) {
             $key .= ':pz';
+        }
+        if ($pass === 'prepass' && $this->fadePrepassMode) {
+            $key .= ':pzf';
         }
         $meshlets = $this->meshletMode && !$storageInstances;
         if ($meshlets) {
@@ -6396,7 +6510,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         if ($meshlets) {
             return $this->meshletShader($program, $pass === 'prepass');
         }
-        return ($pass === 'prepass' ? $this->depthOnlyShader($program) : null) ?? $this->shaderCache[$program];
+        return ($pass === 'prepass' ? $this->depthOnlyShader($program, $this->fadePrepassMode) : null) ?? $this->shaderCache[$program];
     }
 
     /**
