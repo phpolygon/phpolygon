@@ -14,7 +14,7 @@ final readonly class MaterialWarmStep
     public function __construct(
         public int $done,
         public int $total,
-        /** Program id: `default`, `default_mrt@ns_hologram+cutout`, `default#pz`, `default#tess`, ... */
+        /** Program id: `default`, `default_mrt@hologram+cutout`, `default#pz`, `default#tess`, ... */
         public string $program,
         /** Wall time of this step in milliseconds. */
         public float $ms,

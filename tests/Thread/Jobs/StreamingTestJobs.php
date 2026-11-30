@@ -67,7 +67,7 @@ final class StreamingTestJobs
     {
         $out = [];
         for ($i = 0; $i < (int) $payload; $i++) {
-            $out[] = ['mat' => 'ns_glass_blue_literal', 'tag' => 'plain_literal', 'nested' => ['inner_key' => 'inner_literal_value'], 'n' => $i];
+            $out[] = ['mat' => 'mat_glass_blue_literal', 'tag' => 'plain_literal', 'nested' => ['inner_key' => 'inner_literal_value'], 'n' => $i];
         }
 
         return $out;

@@ -39,7 +39,7 @@ class RuntimePoolTest extends TestCase
             $this->assertCount(5 + $k, $list);
             foreach ($list as $entry) {
                 $this->assertSame(['mat', 'tag', 'nested', 'n'], array_keys($entry));
-                $this->assertSame('ns_glass_blue_literal', $entry['mat']);
+                $this->assertSame('mat_glass_blue_literal', $entry['mat']);
                 $this->assertSame(['inner_key' => 'inner_literal_value'], $entry['nested']);
             }
         }

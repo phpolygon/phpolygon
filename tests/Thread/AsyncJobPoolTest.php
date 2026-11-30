@@ -383,7 +383,7 @@ class AsyncJobPoolTest extends TestCase
         $this->assertCount(20, $r->value);
         foreach ($r->value as $i => $entry) {
             $this->assertSame(['mat', 'tag', 'nested', 'n'], array_keys($entry));
-            $this->assertSame('ns_glass_blue_literal', $entry['mat']);
+            $this->assertSame('mat_glass_blue_literal', $entry['mat']);
             $this->assertSame('plain_literal', $entry['tag']);
             $this->assertSame(['inner_key' => 'inner_literal_value'], $entry['nested']);
             $this->assertSame($i, $entry['n']);

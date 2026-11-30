@@ -80,7 +80,7 @@ class WorkerValueTest extends TestCase
             $this->assertIsArray($list);
             $this->assertCount(4, $list);
             foreach ($list as $entry) {
-                $this->assertSame('ns_glass_blue_literal', $entry['mat']);
+                $this->assertSame('mat_glass_blue_literal', $entry['mat']);
                 $this->assertSame('plain_literal', $entry['tag']);
             }
         }

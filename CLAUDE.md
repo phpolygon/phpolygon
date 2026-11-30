@@ -4419,7 +4419,7 @@ free side (like a mesh collider). Grid colliders are ground under negative entit
 ext-parallel 1.2.13 (PHP 8.5.5 ZTS, Windows) hands a worker's request-interned strings (compile-time literals of every file the
 worker loaded: array keys such as `'mat'`, ids, class constants) to the receiving thread BY POINTER into the worker's own interned
 table, which is freed with the worker. After `Runtime::close()`, a kill or a recycle the receiver holds dangling strings: they read as
-whatever reuses the page (measured: a `'ns_glass_blue_literal'` read back as `zzzz...33599`), and a static cache keyed by one crashed
+whatever reuses the page (measured: a `'mat_glass_blue_literal'` read back as `zzzz...33599`), and a static cache keyed by one crashed
 the process at exit with 0xC0000005 inside `zend_array_destroy` (the headless smoke run with `Camera3DSystem` + `Renderer3DSystem` +
 workers, where `ProcModeRegistry::$cache` kept a material id; every run crashed before, 3 of 3 exited 0 after, and a unit test fails
 before the fix). `AsyncJobPool` now rebuilds every handler result in the worker with `Thread\WorkerValue::own()` (every string and string key
@@ -4943,7 +4943,7 @@ Materials registered **after** `warmShaders()` (a game's `onInit`) change the au
 - **Order matters for cost:** materials registered *before* `warmShaders()` are in the omission set from the first
   compile, so each mesh program is built once. Registered after it, the mesh `default`/`default_mrt` with every path is
   compiled first and thrown away by the rebuild: about 35 s of 562 s cold on D3D11/FXC, about 3 s on D3D12/DXC.
-- **Measured 2026-11-14** (netrunner materials: 3 variants base, `+cutout`, `ns_hologram`; i9-9900K, not idle: ~46 %
+- **Measured 2026-11-14** (a consuming game's materials: 3 variants base, `+cutout`, one game-registered variant; i9-9900K, not idle: ~46 %
   CPU load from other work before the runs; cold = empty `shaderCachePath`):
   - D3D12, SM6/DXC: cold, 6 variant programs 3.7-5.1 s each (about 26 s), `warmShaders()` 4.3 s; one blocking first
     frame (without the API) 26.5 s, warm cache 3.3-3.6 s. Stepped: same total, in 0.4 s steps when warm.
@@ -5342,7 +5342,7 @@ Pure PHP, deterministic, no renderer change; works on every backend and needs no
   characters = 10.1 / 11.1 / 64.7 ms instanced with a shared palette, 9.5 / 11.7 / 85.6 ms as one command per character; D3D11 14.1 /
   17.5 / 71.8 ms instanced, 15.9 / 20.1 / 86.8 ms one command each. 500 characters = 25.6 M triangles per camera pass plus the shadow
   cascades. One character posed on the CPU in PHP (25,921 vertices): 67-81 ms.
-- Look-at/Blink conventions: root space of the character builders (netrunner `BodyModel`): +Y up, +Z forward, +X = the character's LEFT;
+- Look-at/Blink conventions: root space of the character builders: +Y up, +Z forward, +X = the character's LEFT;
   `LookAt` yaw is positive toward +X (left), pitch positive up.
 
 ### Skinning round 2, baked crowds, window variation - 2026-11-12
@@ -5437,8 +5437,8 @@ acts where its feature was already switched on.
 ### Realism round 2 (branch `feat/photoreal-engine-2`, 2026-11-13): glass, rain, banding, sky SH, grime
 
 Same rules as round 1: procedural, backend-agnostic, D3D12 SM6 + D3D11 hardware tests, default frames byte-identical (hashes of 3 frames x 2 settings equal
-to the v0.105.0-kit base on both backends), everything opt-in. Before/after picture: `E:\ClaudeTemp\netrunner\element-preview\lookdev-realism2\glass_wet_{before,after}.png`
-(the engine script `char-e-a\look2.php`: facade with window cells, two glass panes, ledges, wet street; "after" turns the options below on).
+to the v0.105.0-kit base on both backends), everything opt-in.
+(a manual look script: facade with window cells, two glass panes, ledges, wet street; "after" turns the options below on).
 
 - **Glow banding (the rings round point lights)**: cause = 8-bit quantisation of the slow halo gradient; the finish pass dithered by only `deband` steps and the games asked for 0.5
   (measured on a bloomed lamp in the dark, 512 px: 67 px bands without dither, 0.5 left runs of 5-7 px, 1.0 left one, 2.0 none). `VioImageChain::debandAmplitude()` now raises any
@@ -5521,8 +5521,7 @@ commit before the branch (`ddeb302`). A change rebuilds the targets at the next 
 - **Image tests:** cache-on / multiview against the plain loop differ by 0 pixels (threshold 40 per channel) on WARP, against shadow areas of 487-700 pixels;
   `assertSameShadows()` allows 5 % of the area and demands the area be above 300 pixels. With the copy pass disabled (`copyStaticShadow()` /
   `copyShadowLayer()` returning at once) the same tests fail with 237-342 differing pixels: they do see a missing or misplaced copy.
-- **Default render:** a manual capture (`shadow_capture.php`, 3 frames each at Low and Medium, 160x96, WARP D3D12; files in
-  `E:\ClaudeTemp\phpolygon\shadow-baseline\`), hash-identical to `ddeb302` after items 1, 2, 4 and 6 - not a repo test, no spot/point light in it.
+- **Default render:** a manual capture (`shadow_capture.php`, 3 frames each at Low and Medium, 160x96, WARP D3D12), hash-identical to `ddeb302` after items 1, 2, 4 and 6 - not a repo test, no spot/point light in it.
 - Tests: `ShadowCascadesTest`, `InstancedBatchCullerCascadeTest` (no GPU); `VioShadowCascadeConfigTest`, `VioShadowCascadeCullTest`,
   `VioShadowCasterFlagsTest`, `VioShadowVatTest`, `VioShadowStaticCacheTest`, `VioShadowMultiviewTest` (`native-gpu`, shared harness
   `ShadowRenderHarness`: one renderer per class, shader cache on disk so a run takes seconds instead of minutes on WARP).

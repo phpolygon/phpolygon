@@ -8,7 +8,7 @@ namespace PHPolygon\Thread;
  * Makes a value safe to hand back from a worker thread.
  *
  * ext-parallel (1.2.13, measured on PHP 8.5.5 ZTS, Windows) returns a worker's request-interned strings, the compile-time
- * literals of every file the worker loaded (array keys such as `'mat'`, ids such as `'ns_glass'`, class constants), to the
+ * literals of every file the worker loaded (array keys such as `'mat'`, ids such as `'mat_glass'`, class constants), to the
  * receiving thread BY POINTER into the worker's own interned table. The table is freed when the worker's runtime ends
  * (`Runtime::close()`, a kill, a recycle, process exit): from then on the receiver holds dangling strings. They read as
  * whatever reuses the page, and a static cache keyed by one (`$cache[$id] = ...`) crashes the process at exit
