@@ -63,13 +63,17 @@ final class ConformingSurfaceSet
     /** @var list<RegionShape> */
     private array $cuts = [];
 
+    /** @var list<array{RegionShape, float, float, bool}> neighbour, lap, minimum width of a remnant outside it, close the wedge edges */
+    private array $abuts = [];
+
     /** @var array<string, float> */
     private array $uvScales = [];
 
     private ?ConformingRegionMesh $grid = null;
 
     /**
-     * @param callable(float, float): float $ground terrain height at (x, z)
+     * @param callable(float, float): float $ground terrain height at (x, z); pass one
+     *        {@see GroundMemo} to several sets (a staged family) and they share the samples
      * @param float $cell grid size (m); smaller follows terrain creases closer, costs more vertices
      * @param float $lift surface height above the ground (m)
      * @param float $hemWidth width of the hem outside the outline (m); 0 = no hem (bare edge)
@@ -87,12 +91,7 @@ final class ConformingSurfaceSet
         if ($cell <= 0.0 || $hemWidth < 0.0 || $hemSink < 0.0) {
             throw new \InvalidArgumentException('ConformingSurfaceSet: cell must be > 0, hem width and sink >= 0');
         }
-        $memo = [];
-        $this->ground = static function (float $x, float $z) use ($ground, &$memo): float {
-            $k = round($x, 4) . '|' . round($z, 4);
-
-            return $memo[$k] ??= (float) $ground($x, $z);
-        };
+        $this->ground = ($ground instanceof GroundMemo ? $ground : new GroundMemo($ground))(...);
     }
 
     /** Key of a surface's hem in {@see build()}. */
@@ -130,6 +129,60 @@ final class ConformingSurfaceSet
         $this->assertFree($name, 'inlay');
         $this->inlays[$name] ??= ['layer' => $layer, 'order' => count($this->inlays), 'shapes' => []];
         $this->inlays[$name]['shapes'][] = $shape;
+        $this->grid = null;
+
+        return $this;
+    }
+
+    /**
+     * Let the set end flush against a neighbour surface – an imported road, a
+     * quay, a floor – whose VISIBLE ground the ground function already reports
+     * (the set rises $lift over that ground, so a neighbour that is not in the
+     * ground would leave a $lift step). Shapes of the set should reach into the
+     * neighbour by at least $lap. Inside the neighbour, over $lap:
+     * - the surface's lift fades from $lift to 0 (smoothstep), so there is no
+     *   step and no slab edge at the neighbour's edge;
+     * - at $lap inside, where the lift has reached 0, the surface ends (as a
+     *   {@see cut()} of the neighbour shrunk by $lap): a closed, flush edge, no
+     *   gap and no strip of bare ground (the old feathered cut left one);
+     * - the outline for border() and the hem is formed WITHOUT the stretches
+     *   inside the neighbour: no kerb and no hem along the abutting edge, and a
+     *   kerb band opens where a path joins the neighbour.
+     * Several neighbours may be added; where they overlap the nearest one rules.
+     * Without abut() nothing changes (bit for bit). The shapes' distances must
+     * be exact (circle, rect, polygon, polyline): the ramp is measured with them.
+     *
+     * $minWidth (default 0 = off) removes thin remnants: a surface that runs out
+     * tangentially along the neighbour's outer edge (a tapering fillet, a mouth
+     * shape) leaves a strip OUTSIDE the neighbour. Along every line perpendicular
+     * to the neighbour's edge, a surface whose outer outline lies less than
+     * $minWidth beyond the edge is removed there – also its lap zone inside the
+     * neighbour, its kerb and its hem – and the surface that stays fades its lift
+     * to 0 towards the cut over max(0.2, $minWidth / 4), so the cut is flush: no
+     * step, no open slab end. A path that meets the edge head on is not touched
+     * (it is long along the perpendicular), and neither is a surface wider than
+     * $minWidth + that fade. Surfaces between $minWidth and $minWidth + fade wide
+     * beside the neighbour are a little lower where they are that narrow.
+     *
+     * $closeWedge (default false = as before) closes the two side edges of the wedge
+     * on which the surface fades inside the neighbour (up to $lift high, a few
+     * decimetres long each, open to the side): the hem runs along them too,
+     * starting at the faded lift and falling to $hemSink below the ground, under
+     * the neighbour's own surface. It has no effect without a hem. Kerb is not
+     * added there.
+     *
+     * A MeshSetCache key built for a set with abut() must contain the neighbour
+     * shapes, $lap, $minWidth and $closeWedge, like every other input of the build.
+     */
+    public function abut(RegionShape $neighbour, float $lap = 0.3, float $minWidth = 0.0, bool $closeWedge = false): self
+    {
+        if ($lap <= 0.0) {
+            throw new \InvalidArgumentException('ConformingSurfaceSet::abut: lap must be > 0');
+        }
+        if ($minWidth < 0.0) {
+            throw new \InvalidArgumentException('ConformingSurfaceSet::abut: minWidth must be >= 0');
+        }
+        $this->abuts[] = [$neighbour, $lap, $minWidth, $closeWedge];
         $this->grid = null;
 
         return $this;
@@ -177,10 +230,29 @@ final class ConformingSurfaceSet
         $grid = $this->grid();
         $order = array_keys($this->surfaces);
         $g = $this->ground;
-        $common = $this->cuts !== [] ? [['cut', -1]] : [];
+        $common = $this->cuts !== [] || $this->abuts !== [] ? [['cut', -1]] : [];
+        $slivers = false;
+        foreach ($this->abuts as [, , $minWidth]) {
+            $slivers = $slivers || $minWidth > 0.0;
+        }
+        if ($slivers) {
+            $common[] = ['sliv', -1];
+        }
         $inlayNames = $this->inlayOrder();
         $notInlay = $inlayNames !== [] ? [['inlay', -1]] : [];
-        $top = ConformingRegionMesh::onGround($g, $this->lift);
+        $abutting = $this->abuts !== [];
+        $top = $abutting
+            ? ConformingRegionMesh::onGroundRamped($g, $this->lift, 'abutn', $slivers ? 'sliv' : null)
+            : ConformingRegionMesh::onGround($g, $this->lift);
+        $topCarry = $abutting ? ($slivers ? ['abutn', 'sliv'] : ['abutn']) : [];
+        // Hem along the wedge edges: some neighbour asks for it. Its hem field then leaves out only the others.
+        $closing = false;
+        $leaving = false;
+        foreach ($this->abuts as [, , , $close]) {
+            $closing = $closing || $close;
+            $leaving = $leaving || !$close;
+        }
+        $hemOutside = !$abutting ? 'union' : (!$closing ? 'unionx' : ($leaving ? 'unionh' : 'union'));
         $jobs = [];
 
         // Surfaces: the union, partitioned by priority (the last one takes the rest).
@@ -196,10 +268,10 @@ final class ConformingSurfaceSet
             $cond = [...$cond, ...$notInlay, ...$common];
             if (isset($this->borders[$s])) {
                 [, $name] = $this->borders[$s];
-                $jobs[$name] = [[...$cond, ['border:' . $s, -1]], $top, []];
+                $jobs[$name] = [[...$cond, ['border:' . $s, -1]], $top, $topCarry];
                 $cond[] = ['border:' . $s, 1];
             }
-            $jobs[$s] = [$cond, $top, []];
+            $jobs[$s] = [$cond, $top, $topCarry];
         }
 
         // Inlays: inside the union, partitioned by layer/order.
@@ -212,14 +284,18 @@ final class ConformingSurfaceSet
             if ($k < $lastInlay) {
                 $cond[] = ['inlay:' . $name, 1];
             }
-            $jobs[$name] = [[...$cond, ...$common], $top, []];
+            $jobs[$name] = [[...$cond, ...$common], $top, $topCarry];
         }
 
         // Hems: outside the union, each point to the nearest surface.
         if ($this->hemWidth > 0.0) {
-            $hem = ConformingRegionMesh::hem($g, 'union', $this->lift, $this->hemWidth, $this->hemSink);
+            $hem = $closing
+                ? ConformingRegionMesh::hemRamped($g, 'union', $this->lift, $this->hemWidth, $this->hemSink, 'abutn', $slivers ? 'sliv' : null)
+                : ConformingRegionMesh::hem($g, 'union', $this->lift, $this->hemWidth, $this->hemSink);
+            $hemCarry = $closing ? ($slivers ? ['union', 'abutn', 'sliv'] : ['union', 'abutn']) : ['union'];
             foreach ($order as $k => $s) {
-                $cond = [['hem', 1], ['union', -1]];
+                // Outside the surfaces, and outside the neighbours they abut (no hem along an abutting edge).
+                $cond = [['hem', 1], [$hemOutside, -1]];
                 if ($last > 0) {
                     for ($h = 0; $h < $k; $h++) {
                         $cond[] = ['near:' . $order[$h], -1];
@@ -229,7 +305,7 @@ final class ConformingSurfaceSet
                     }
                 }
                 $key = self::hemOf($s);
-                $jobs[$key] = [[...$cond, ...$common], $hem, ['union']];
+                $jobs[$key] = [[...$cond, ...$common], $hem, $hemCarry];
             }
         }
 
@@ -240,6 +316,9 @@ final class ConformingSurfaceSet
             foreach ($cond as [$f]) {
                 $splits[$f] = true;
             }
+        }
+        if ($abutting) {
+            $splits['nd'] = true; // a vertex row on the neighbour's edge, where the lift starts to fade
         }
         $splits = array_keys($splits);
         $out = [];
@@ -314,6 +393,43 @@ final class ConformingSurfaceSet
                 }
             }
         }
+        if ($this->abuts !== [] && $dFields !== []) {
+            // nd: signed distance to the nearest neighbour; abutn: the same in laps (the lift ramp);
+            // unionx: surfaces and neighbours together, the outline kerb and hem are formed from.
+            $names = [];
+            $laps = [];
+            foreach ($this->abuts as $i => [$shape, $lap]) {
+                $grid->stampShape('nd:' . $i, $shape, $margin);
+                $names[] = 'nd:' . $i;
+                $laps['nd:' . $i] = $lap;
+            }
+            $grid->derive('nd', $names, self::minOf(...));
+            $grid->derive('abutn', $names, static function (array $v) use ($laps): float {
+                $m = ConformingRegionMesh::FAR;
+                foreach ($v as $name => $d) {
+                    $m = min($m, $d / $laps[$name]);
+                }
+
+                return $m;
+            });
+            $grid->derive('unionx', ['union', 'nd'], self::minOf(...));
+            $others = [];
+            foreach ($this->abuts as $i => [, , , $close]) {
+                if (!$close) {
+                    $others[] = 'nd:' . $i;
+                }
+            }
+            if ($others !== [] && $others !== $names) {
+                // The hem leaves out only the neighbours that do not close their wedge edges.
+                $grid->derive('ndh', $others, self::minOf(...));
+                $grid->derive('unionh', ['union', 'ndh'], self::minOf(...));
+            }
+            foreach ($this->abuts as $i => [$shape, $lap, $minWidth]) {
+                if ($minWidth > 0.0) {
+                    $this->stampSlivers($grid, $shape, 'nd:' . $i, $lap, $minWidth);
+                }
+            }
+        }
         if ($this->borders !== []) {
             $reach = 0.0;
             foreach ($this->borders as [$width]) {
@@ -321,7 +437,7 @@ final class ConformingSurfaceSet
             }
             // min() of the surfaces is exact outside; inside it would measure to
             // joints between surfaces too – the border needs the outer outline.
-            $grid->redistance('outline', 'union', $reach + $this->cell);
+            $grid->redistance('outline', $this->abuts !== [] ? 'unionx' : 'union', $reach + $this->cell);
             foreach ($this->borders as $s => [$width]) {
                 $grid->derive('border:' . $s, ['outline'], static fn (array $v): float => $v['outline'] + $width);
             }
@@ -339,8 +455,65 @@ final class ConformingSurfaceSet
         foreach ($this->cuts as $shape) {
             $grid->stampShape('cut', $shape, $margin);
         }
+        foreach ($this->abuts as [$shape, $lap]) {
+            // The neighbour shrunk by its lap: where the lift has faded to 0 the surface ends.
+            [$x0, $z0, $x1, $z1] = $shape->bounds();
+            $grid->stampShape('cut', RegionShape::field($x0, $z0, $x1, $z1, static fn (float $x, float $z): float => $shape->distance($x, $z) + $lap), $margin);
+        }
 
         return $this->grid = $grid;
+    }
+
+    /**
+     * The field `sliv` for one neighbour: along the line perpendicular to the
+     * neighbour's edge through each corner near it, how far the surfaces reach
+     * beyond the edge (w, by marching the `union` field). Value
+     * (w - minWidth) / fade where w is known and below minWidth + fade, with a
+     * steep wall far behind the remnant's outer edge (its hem), so negative =
+     * remove this spot, 0 = the cut line, 1 and more = clear of it. Corners not
+     * written keep FAR: nothing to remove.
+     */
+    private function stampSlivers(ConformingRegionMesh $grid, RegionShape $neighbour, string $field, float $lap, float $minWidth): void
+    {
+        $fade = max(0.2, 0.25 * $minWidth);
+        $reach = $minWidth + $fade;
+        $far = $this->hemWidth + $this->cell;
+        $step = $this->cell * 0.25;
+        $h = 1.0e-4;
+        foreach ($grid->corners($field) as [$ix, $iz, $x, $z, $dn]) {
+            if ($dn < -$lap - $this->cell || $dn > $reach + $far + $this->cell) {
+                continue;
+            }
+            $gx = ($neighbour->distance($x + $h, $z) - $neighbour->distance($x - $h, $z)) / (2.0 * $h);
+            $gz = ($neighbour->distance($x, $z + $h) - $neighbour->distance($x, $z - $h)) / (2.0 * $h);
+            $len = hypot($gx, $gz);
+            if ($len < 1.0e-9) {
+                continue;
+            }
+            $gx /= $len;
+            $gz /= $len;
+            // The foot of the perpendicular on the neighbour's edge; the surface has to cover it.
+            $bx = $x - $dn * $gx;
+            $bz = $z - $dn * $gz;
+            $prev = $grid->sample('union', $bx, $bz);
+            if ($prev > 0.0) {
+                continue;
+            }
+            $w = null;
+            for ($d = $step; $d <= $reach + $step; $d += $step) {
+                $u = $grid->sample('union', $bx + $d * $gx, $bz + $d * $gz);
+                if ($u > 0.0) {
+                    $w = $d - $step + $step * $prev / ($prev - $u);
+                    break;
+                }
+                $prev = $u;
+            }
+            if ($w === null) {
+                continue; // wide enough: untouched
+            }
+            $s = max($w - $minWidth, 50.0 * ($dn - ($w + $far)));
+            $grid->merge('sliv', $ix, $iz, $s / $fade);
+        }
     }
 
     /** @param array<string, float> $v */

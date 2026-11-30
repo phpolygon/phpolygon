@@ -9,6 +9,8 @@ use PHPolygon\Audio\AudioManager;
 use PHPolygon\Audio\GLFWAudioBackend;
 use PHPolygon\Audio\VioAudioBackend;
 use PHPolygon\Branding\StudioSplashInterface;
+use PHPolygon\Runtime\Warmup\WarmupRunner;
+use PHPolygon\Runtime\Warmup\WarmupTask;
 use PHPolygon\ECS\World;
 use PHPolygon\Event\EventDispatcher;
 use PHPolygon\Geometry\MeshCache;
@@ -144,7 +146,12 @@ class Engine
      * Updated once per render frame; safe to read from PerfOverlay or game code.
      *
      * frameTimesMs is a ring buffer (newest at the end) of the last
-     * self::FRAME_HISTORY render frames in milliseconds. lastGcDelta is the
+     * self::FRAME_HISTORY render frames in milliseconds – RENDER WORK ONLY, the
+     * time inside the render callback (it feeds the thermal and adaptive quality
+     * controllers, so it keeps that meaning). It leaves out update ticks, the
+     * FPS-cap wait and events: for the whole frame interval use
+     * {@see frameIntervalsMs()} / {@see lastFrameIntervalMs()}, or
+     * {@see renderTimesMs()} for the explicit name of this one. lastGcDelta is the
      * delta of `gc_status()` runs / collected since the previous frame.
      *
      * @var list<float>
@@ -207,12 +214,18 @@ class Engine
      */
     private array $splashTasks = [];
 
+    /** Start-up work the game registered; see {@see addWarmupTask()}. */
+    private readonly WarmupRunner $warmup;
+
     public function __construct(
         private readonly EngineConfig $config = new EngineConfig(),
     ) {
         self::log('Engine init - PHP ' . PHP_VERSION . ', OS: ' . PHP_OS . ' (' . php_uname('r') . ')');
         self::log('Config: ' . $config->width . 'x' . $config->height . ', vsync=' . ($config->vsync ? 'on' : 'off') . ', 3D=' . ($config->is3D ? $config->renderBackend3D : 'off'));
 
+        $this->warmup = new WarmupRunner(null, static function (string $line): void {
+            self::log($line);
+        });
         $this->headless = $config->headless;
         $this->useVio = !$config->headless && extension_loaded('vio');
 
@@ -900,6 +913,30 @@ class Engine
     }
 
     /**
+     * Register start-up work that only speeds the game up later (bake a cache, open
+     * audio, warm a pipeline). The engine runs it after onInit and before the game
+     * starts, in slices of EngineConfig::$warmupFrameBudget behind the splash, and
+     * never fails the start because of it. Call from onInit or before run().
+     * See {@see WarmupTask}.
+     */
+    public function addWarmupTask(WarmupTask $task): self
+    {
+        $this->warmup->add($task);
+        return $this;
+    }
+
+    /**
+     * The warm-up runner: progress, current label key, results. A game with a
+     * screen of its own that shows the progress can drive it ({@see WarmupRunner::step()},
+     * one step per `yield`) from an `onInit` generator; the engine runs whatever is
+     * still pending after `onInit` and never runs a finished task again.
+     */
+    public function warmup(): WarmupRunner
+    {
+        return $this->warmup;
+    }
+
+    /**
      * Update the splash screen progress bar during init.
      * Call from the onInit callback to show loading progress.
      *
@@ -1075,7 +1112,7 @@ class Engine
             $this->window->setVsync($event->current->vsync);
             $this->applyRenderFpsCap($event->current);
             $this->textures->applySettings($event->current);
-            $this->syncFieldtracingToSystems($event->current);
+            $this->syncSettingsToSystems($event->current);
         });
         $this->textures->applySettings($this->graphics->settings());
 
@@ -1170,10 +1207,12 @@ class Engine
             }
         }
 
-        // Now that game systems are registered, push the persisted Fieldtracing
-        // tier into any Renderer3DSystem so it emits the matching SetFieldtracing
-        // command each frame (runtime changes are handled by the listener below).
-        $this->syncFieldtracingToSystems($this->graphics->settings());
+        // The splash path ran the warm-up inside showSplashScreen(); this is then a no-op.
+        $this->runWarmup(false);
+
+        // Now that game systems are registered, push the persisted Fieldtracing tier and
+        // light budget into any Renderer3DSystem (runtime changes are handled by the listener).
+        $this->syncSettingsToSystems($this->graphics->settings());
 
         // Hardware-aware targetFps ceiling: on known throttle-prone Macs
         // (e.g. 2018/2019 15" MBP i9) lower the calibration target so the
@@ -1522,6 +1561,41 @@ class Engine
         return $recorder;
     }
 
+    /**
+     * Render work per frame in milliseconds, newest last – the same data as
+     * {@see $frameTimesMs}, under the name that says what it measures.
+     *
+     * @return list<float>
+     */
+    public function renderTimesMs(): array
+    {
+        return $this->frameTimesMs;
+    }
+
+    /**
+     * The last whole frame intervals in milliseconds, oldest first (at most 60),
+     * loop top to loop top: update ticks, render, present, events and the FPS-cap
+     * wait of each frame. The first sample is the loop's own start-up (nearly
+     * zero), a blocking load inside a frame is one long interval (raw, not
+     * clamped), work before run() is in none. See {@see GameLoop::frameIntervalsMs()}.
+     *
+     * @return list<float>
+     */
+    public function frameIntervalsMs(): array
+    {
+        return $this->gameLoop->frameIntervalsMs();
+    }
+
+    /**
+     * The frame that ended at the latest loop top, in milliseconds (0.0 before
+     * the first iteration). Inside onUpdate/onRender that is the previous frame,
+     * not the running one.
+     */
+    public function lastFrameIntervalMs(): float
+    {
+        return $this->gameLoop->lastFrameIntervalMs();
+    }
+
     private function beginFrameStats(): void
     {
         $this->lastFrameStartNs = (int) hrtime(true);
@@ -1851,17 +1925,18 @@ class Engine
      *      higher rates by setting an explicit `fpsCap`.
      */
     /**
-     * Push the active Fieldtracing tier into every registered Renderer3DSystem so
-     * it emits a matching SetFieldtracing command each frame. The 3D backends are
-     * the authority (they read GraphicsSettings::$fieldtracing directly too), so
-     * this only matters for the canonical command-list path; it is a no-op for
-     * 2D-only games (no Renderer3DSystem present).
+     * Push the graphics settings a Renderer3DSystem acts on into every registered one: the
+     * Fieldtracing tier (it emits a matching SetFieldtracing command each frame; the 3D
+     * backends are the authority and read GraphicsSettings::$fieldtracing directly too) and the
+     * per-kind local-light budget (GraphicsSettings::$pointLightBudget and its siblings, which only
+     * the system can apply). A no-op for 2D-only games (no Renderer3DSystem present). A system
+     * added after startup takes the settings with the next change.
      */
-    private function syncFieldtracingToSystems(\PHPolygon\Rendering\GraphicsSettings $settings): void
+    private function syncSettingsToSystems(\PHPolygon\Rendering\GraphicsSettings $settings): void
     {
         foreach ($this->world->getSystems() as $system) {
             if ($system instanceof \PHPolygon\System\Renderer3DSystem) {
-                $system->setFieldtracingMode($settings->fieldtracing);
+                $system->applyGraphicsSettings($settings);
             }
         }
     }
@@ -1991,6 +2066,72 @@ class Engine
             $this->renderer2D->loadFont('noto-sans-thai', $thaiFont);
             $this->window->pollEvents();
         }
+    }
+
+    /**
+     * Run the registered warm-up tasks, once, after onInit. With nothing registered
+     * (or all of it done already, e.g. by the game's own screen) this does not
+     * touch the splash, the log or the clock.
+     *
+     * @param bool $onSplash draw splash frames between slices; false = no splash
+     *     (skipSplash, or no onInit to run behind it): events are pumped, no frame
+     *     is drawn, and headless runs the work to its end at once
+     */
+    private function runWarmup(bool $onSplash): void
+    {
+        $runner = $this->warmup;
+        if ($runner->finished()) {
+            return;
+        }
+        if (!$this->config->warmupEnabled || self::warmupDisabledByEnv()) {
+            self::log('warmup: disabled, ' . count($runner->results()) . ' task(s) not run');
+            $runner->cancel('warm-up disabled');
+            return;
+        }
+        if ($this->headless) {
+            $runner->drain();
+            return;
+        }
+
+        $budget = max(0.0, $this->config->warmupFrameBudget);
+        $from = $this->splashProgress;
+        $to = max($from, 0.98);
+        while ($runner->step($budget)) {
+            if ($this->window->shouldClose()) {
+                $runner->cancel('window closed');
+                return;
+            }
+            if ($onSplash) {
+                $this->splashProgress = $from + ($to - $from) * $runner->fraction();
+                $this->splashLabel = $this->warmupLabel($runner->labelKey());
+                $this->renderSplashFrame();
+            } else {
+                $this->window->pollEvents();
+            }
+        }
+        if ($onSplash) {
+            $this->splashProgress = $to;
+        }
+    }
+
+    private function warmupLabel(?string $key): string
+    {
+        $resolver = $this->config->warmupLabelResolver;
+        if ($key === null || $resolver === null) {
+            return 'Warming up';
+        }
+        try {
+            $text = $resolver($key);
+        } catch (\Throwable) {
+            return 'Warming up';
+        }
+        return $text !== '' ? $text : 'Warming up';
+    }
+
+    private static function warmupDisabledByEnv(): bool
+    {
+        $env = getenv('PHPOLYGON_WARMUP');
+        return is_string($env) && in_array(strtolower(trim($env)), ['0', 'off', 'false', 'no'], true);
     }
 
     /**
@@ -2129,6 +2270,8 @@ class Engine
                     }
                 }
             }
+
+            $this->runWarmup(true);
 
             $this->splashProgress = 0.98;
             $this->splashLabel = 'Starting...';

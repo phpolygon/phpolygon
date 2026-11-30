@@ -200,12 +200,48 @@ final class GraphicsSettings
          */
         public readonly bool $bakedLight = false,
         /**
+         * Point lights with a shadow (PointLight::$castsShadow) drawn per frame, 0..
+         * {@see self::POINT_SHADOW_LIGHTS_MAX}. 1 (the default) is the single depth cube
+         * with its own sampler; more render one cube per ranked light into a layered
+         * depth target, re-rendered only when the light or a caster in its sphere changed.
+         * 0 switches point shadows off. Without a layered depth target on the backend the
+         * renderer stays at one light.
+         */
+        public readonly int $pointShadowLights = 1,
+        /**
+         * Local lights per kind that Renderer3DSystem emits per frame, the nearest ones
+         * ({@see \PHPolygon\Rendering\Lighting\LocalLightBudget}); 0 (the default) = no
+         * budget of its own, the system's limits apply (point: the renderer's, up to 512
+         * with the light grid; spot 8; rect 4). A budget above a limit changes nothing; a
+         * lowest quality tier sets small ones, e.g. 8 point lights keep the frame on the
+         * uniform lights and off the light grid.
+         */
+        public readonly int $pointLightBudget = 0,
+        public readonly int $spotLightBudget = 0,
+        public readonly int $rectLightBudget = 0,
+        /**
          * Layout of the sun's shadow cascades (count, half extents, resolution per
          * cascade, whether $shadowDistance caps them). The defaults are the renderer's
          * historic three cascades; see {@see ShadowCascades}. Saved only when changed.
          */
         public readonly ShadowCascades $shadowCascades = new ShadowCascades(),
     ) {
+    }
+
+    /** Largest local-light budget a setting may hold (the light grid's own limit). */
+    public const LIGHT_BUDGET_MAX = 512;
+
+    private static function clampLightBudget(int $v): int
+    {
+        return max(0, min(self::LIGHT_BUDGET_MAX, $v));
+    }
+
+    /** Shadowed point lights at most: six layers each in one 2D array target (64 layers). */
+    public const POINT_SHADOW_LIGHTS_MAX = 8;
+
+    private static function clampPointShadowLights(int $v): int
+    {
+        return max(0, min(self::POINT_SHADOW_LIGHTS_MAX, $v));
     }
 
     public function effectEnabled(string $name, bool $default = true): bool
@@ -272,6 +308,10 @@ final class GraphicsSettings
         ?bool $microShadows = null,
         ?bool $screenSpaceSss = null,
         ?bool $bakedLight = null,
+        ?int $pointShadowLights = null,
+        ?int $pointLightBudget = null,
+        ?int $spotLightBudget = null,
+        ?int $rectLightBudget = null,
         ?ShadowCascades $shadowCascades = null,
     ): self {
         $nextUpscaler = $upscaler ?? $this->upscaler;
@@ -331,6 +371,10 @@ final class GraphicsSettings
             microShadows: $microShadows ?? $this->microShadows,
             screenSpaceSss: $screenSpaceSss ?? $this->screenSpaceSss,
             bakedLight: $bakedLight ?? $this->bakedLight,
+            pointShadowLights: $pointShadowLights !== null ? self::clampPointShadowLights($pointShadowLights) : $this->pointShadowLights,
+            pointLightBudget: $pointLightBudget !== null ? self::clampLightBudget($pointLightBudget) : $this->pointLightBudget,
+            spotLightBudget: $spotLightBudget !== null ? self::clampLightBudget($spotLightBudget) : $this->spotLightBudget,
+            rectLightBudget: $rectLightBudget !== null ? self::clampLightBudget($rectLightBudget) : $this->rectLightBudget,
             shadowCascades: $shadowCascades ?? $this->shadowCascades,
         );
     }
@@ -399,6 +443,14 @@ final class GraphicsSettings
         if ($this->gpu !== '') {
             $json['gpu'] = $this->gpu;
         }
+        if ($this->pointShadowLights !== 1) {
+            $json['pointShadowLights'] = $this->pointShadowLights;
+        }
+        foreach (['pointLightBudget', 'spotLightBudget', 'rectLightBudget'] as $field) {
+            if ($this->{$field} !== 0) {
+                $json[$field] = $this->{$field};
+            }
+        }
         if (!$this->shadowCascades->isDefault()) {
             $json['shadowCascades'] = $this->shadowCascades->toJson();
         }
@@ -464,6 +516,10 @@ final class GraphicsSettings
             microShadows: self::asBool($data['microShadows'] ?? null) ?? $defaults->microShadows,
             screenSpaceSss: self::asBool($data['screenSpaceSss'] ?? null) ?? $defaults->screenSpaceSss,
             bakedLight: self::asBool($data['bakedLight'] ?? null) ?? $defaults->bakedLight,
+            pointShadowLights: ($v = self::asInt($data['pointShadowLights'] ?? null)) !== null ? self::clampPointShadowLights($v) : $defaults->pointShadowLights,
+            pointLightBudget: ($v = self::asInt($data['pointLightBudget'] ?? null)) !== null ? self::clampLightBudget($v) : $defaults->pointLightBudget,
+            spotLightBudget: ($v = self::asInt($data['spotLightBudget'] ?? null)) !== null ? self::clampLightBudget($v) : $defaults->spotLightBudget,
+            rectLightBudget: ($v = self::asInt($data['rectLightBudget'] ?? null)) !== null ? self::clampLightBudget($v) : $defaults->rectLightBudget,
             shadowCascades: ShadowCascades::fromJson($data['shadowCascades'] ?? null),
         );
     }

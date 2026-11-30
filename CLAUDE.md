@@ -115,6 +115,19 @@ collides as an oriented box only with its own rotation; turned through a parent 
 as its world AABB. Sockets the prefab hands back go through `point()`, `direction()` and
 `yaw()` (object yaw as in `Quaternion::fromEuler(0, yaw, 0)`).
 
+### Scene load memory – declarations are released
+`SceneManager::loadScene()` / `loadSceneProgressive()` materialize with `SceneBuilder::materializeAndRelease()`:
+each top-level declaration is cloned into the World and then `EntityDeclaration::dispose()`d (components, children
+and the parent links that would keep the tree for the cycle collector), so the builder is empty when `onLoad`
+runs and the declarations of a 90,000-entity scene no longer stay alive through the loader. Nothing in the engine
+reads declarations after materialization (editor/serialisation paths build their own builder), but a scene that
+stashes `$builder` or a declaration in `build()` and reads it later finds it empty: copy what it needs instead.
+Persistent tracking uses the names `materializeAndRelease()` collects. `SceneBuilder::release()` does the same
+for a builder materialized by hand. The components are still cloned (a component object a scene kept is not the
+one in the world; skipping the clone changed no measured number). `benchmarks/scenarios/SceneLoadMemory.php`
+(90,000 entities, Transform3D + MeshRenderer + BoxCollider3D, every tenth with a child; PHP 8.5.12, 2026-11-26):
+peak +434.8 -> +331.6 MB, heap during `onLoad` +433.4 -> +327.6 MB (3 runs each, progressive and sync, identical) (the rest is the World itself).
+
 ### Render interface: Layered
 - `RenderContextInterface` — base: `beginFrame()`, `endFrame()`, `clear()`,
   `setViewport()`
@@ -225,7 +238,7 @@ Built-in shaders (registered automatically by the renderer):
 | Shader ID | Purpose | Source files |
 |---|---|---|
 | `default` | Full PBR: lighting, shadows, fog, 10 procedural modes | `mesh3d.vert/frag.glsl` |
-| `unlit` | Albedo + emission + fog only, no lighting (perf baseline) | `unlit.vert/frag.glsl` |
+| `unlit` | Albedo + emission + fog only, no lighting (perf baseline); draws instanced batches (`u_use_instancing`, since the Lite change: before, every instance collapsed onto the origin) | `unlit.vert/frag.glsl` |
 | `normals` | Debug: visualize surface normals as RGB | `normals.vert/frag.glsl` |
 | `depth` | Debug: visualize depth buffer (white=near, black=far) | `depth.vert/frag.glsl` |
 | `shadow` | Depth-only pass for shadow maps (used internally by renderer) | `shadow.vert/frag.glsl` |
@@ -303,6 +316,11 @@ The parity test measures centre and size of each effect against D3D12 numbers wr
   `PHPOLYGON_SSAO_FILTER=0` restores the sampler (frames of v0.96.1 on Direct3D), `=1` forces the filter on every backend.
   Cost at 1920x1080, `ssao` GPU mark (occlusion + blur), median of 279 frames, 3 runs each, measured 2026-11-03: Vulkan 0.137 ->
   0.154 ms, D3D12 0.180 -> 0.215 ms (RTX 2080, idle GPU), Metal 0.293 -> 0.316 ms (M5, php-vio 2.40.0).
+- **SSAO rotation noise is a 4x4 ordered-dither tile** (`NOISE_TILE` in `ssao.frag`: 16 evenly spaced angles, one per half-res
+  texel). It used to be a hash of `floor(uv * noise_scale)`, i.e. ONE random angle per 4x4 block, so the 4x4 blur window saw at
+  most four angles and the residue showed as a dark mottled seam along concave interior corners (D3D12, RTX 2080, Medium).
+  Now an aligned 4x4 window holds each rotation once and the noise cancels. `VioSsaoConcaveCornerTest` measures the row-to-row
+  standard deviation of the blurred AO along a vertical wall corner (forward/MRT path, measured 2026-11-26: D3D12 RTX 0.0233 -> 0.0000, Vulkan RTX 0.0215 -> 0.0000, D3D12 UHD 630 0.0227 -> 0.0000, Vulkan UHD 630 0.0215 -> 0.0000; the temporal path 0.0077-0.0088 -> 0.0000; the contact shadow stays, corner darkening 0.38-0.40 before, 0.3804 after).
 - **Stored depth:** `BackendConventions::forContext()` asks Metal (only Metal: `vio_backend_info()` costs
   ~200 ms on D3D12) for `conventions.clip_z_remap`. Up to php-vio 2.39 the key is missing: Metal stores raw
   ndc z and clips what lies below 0 (`depthStoredRaw()`); from 2.40 it stores (ndc z + 1) / 2 like the others.
@@ -393,6 +411,14 @@ not the old one and not nowhere.
   water planes) keeps one unculled draw. The OpenGL backend does the same with `glCullFace`. Winding
   must be CCW-outward for transparent closed meshes; a mesh with flipped winding layers inside out
   (it never disappears).
+- Runs of identical panes: `Renderer3DSystem::$batchTransparentRuns = true` (default false) merges, AFTER the
+  sort, neighbouring transparent `DrawMesh` commands of one flat one-sided mesh + material + shadow flag into one
+  non-static `DrawMeshInstanced` (`TransparentDrawBatcher`; only draws next to each other in the sorted order
+  join, so nothing else is drawn between them and the instances keep their back-to-front order). A draw with a
+  previous matrix (mover), `params`, `excludeFromGbuffer` or `shadowOnly`, a closed mesh (far faces then near
+  faces per draw cannot be one instanced draw), another command or another transparent draw in between all stay
+  separate. `$transparentDrawsSaved` = draws saved by the last render(). Tests: `TransparentDrawBatcherTest`,
+  GPU `VioTransparentBatchTest` (batched = separate pixels, within 1 per byte).
 - The vio mesh shader lights transparent fragments with the viewer-facing normal (a pane's back face
   shades like its front). Clearcoat IBL honours `Material::$useEnvironmentMap` like the base IBL.
 
@@ -627,6 +653,55 @@ without a definition the program is the v0.92.0 shader (the test pins its hash w
   and Vulkan on an Apple M5 (php-vio 2.35.0): repeat compiles 16-52 ms and 25-95 ms; a first compile on Metal took 1.1-1.6 s,
   one sample per case, so nothing to compare. Compile time is a D3D12 problem.
 
+**Shader quality tier `Lite`** (`ShaderQuality::Lite`, `GraphicsSettings::$shaderQuality`; `VioShaderQualityLiteTest`, `benchmarks/shader-tier-lite.php`).
+A lit tier between `Full` and `Unlit`. It is the base program compiled as the variant `ProcModeShaderRegistry::LITE_VARIANT`
+(`PHPOLYGON_LITE`), not a shader override: instancing, the proc-mode ladder, the surface hook, MRT/motion twins and cut-outs keep working,
+and a game selects it with `with(shaderQuality: ShaderQuality::Lite)` (no `Shader::use`; a game's own override still wins). It keeps albedo,
+emission, distance fog, a hemispherical ambient term, the sun as Lambert plus a Blinn-Phong highlight with one shadow tap (hard cascade
+switch), up to 8 point / 4 spot / 2 sun lights without shadows or specular, and the three accumulators of the shared tail. It drops IBL,
+clearcoat, area lights, curvature AO, micro shadows, probes, ray queries, cloud shadows, height fog/rain/sand, decals, rain, the world
+drift of albedo and `ShaderPath::liteOmissions()` (normal and surface patterns, wetness, weathering, subsurface, material and figure
+looks, snow, volumetrics); a game's own `defineVariant` programs keep their looks (they take the grid-less twin below). **The program has no light grid**: a fragment shader that
+touches a storage buffer (a UAV on Direct3D) loses the early depth test there, so every hidden fragment of an opaque pass is shaded. That
+alone is the cost: Intel UHD 630, D3D12, 1280x720, 1024 instanced draws / 65 536 instances, opaque GPU ms (median of 100 frames, 3 runs in
+rotating order, 2026-11-27): Full 372.7, Lite 3.6, Unlit 3.5 (Lite with 8 lights 3.6); with MRT + SSAO Medium 379.9 / 12.7 / (Unlit never takes MRT) 3.6;
+Vulkan 254.2 / 11.2 / 4.8; Full with `PHPOLYGON_LIGHT_GRID=0` 3.4 (MRT + SSAO 35.3). RTX 2080 D3D12 is not fill-bound there: 0.49 / 0.49 / 0.50
+(MRT + SSAO 2.11 / 0.83 / 0.30; 4K: Full 2.71, without the grid 2.11, Lite 2.71, Unlit 2.07). The sun shadow pass (about 28 ms on the UHD in this
+scene) is the same in every tier. Only the vio renderers apply Lite (the GL family and native Vulkan draw Full, so the adaptive
+Full -> Lite step does nothing there); Metal is untested. `AdaptiveTierStack` steps Full -> Lite -> Unlit.
+
+**Light grid gate** (`Rendering\Lighting\LightGridGate`, `ProcModeShaderRegistry::NOGRID_VARIANT`, `VioLightGridGateTest`, `VioBindlessWithoutGridTest`).
+The Full mesh program declares the light grid's three storage buffers, and a fragment shader that touches a storage buffer (a UAV on Direct3D) loses
+the early depth test, so an opaque pass shaded every hidden fragment even with at most eight point lights (the grid is off then). Each frame
+now asks the gate: more than eight `AddPointLight` take the grid at once, a frame is released from it after 60 quiet frames (no flip around
+the limit). A grid-less frame draws base materials with `tier:nogrid` (`tier:nogrid_cut` under a surface cut), the base program compiled without
+`PHPOLYGON_LIGHT_GRID`, and a game's own `defineVariant` programs with their `<name>+nogrid` twin (`water+nogrid+cutout` is a name too), in the Full
+and the Lite tier. The shader text is untouched: the base program and its pinned preprocess hash are as before, the twins only leave out the
+grid define (so an image with at most eight lights is the old one, pixel for pixel: forward, MRT + SSAO, shadows, cut-outs, surface cut,
+variants, Lite; d3d12 on RTX 2080 and UHD 630, vulkan, d3d11, opengl). A twin that fails to compile falls back to the program with the grid,
+not to plain PBR. The twins are compiled behind the splash with the other warm programs (their cost: see below); storage-instance twins
+(`default_storage@...`) still compile at their first draw, as in Lite. **Shader profiles** (`ShaderProfiles`) switch the base program per material
+and are built from the grid program, so a frame with a profile registered keeps the grid program (the gate is off for it).
+`PHPOLYGON_LIGHT_GRID_GATE=0` restores the grid program in every frame. `GraphicsSettings::$pointLightBudget` (8 on a lowest tier) keeps a frame
+under the limit: the budget caps only what `Renderer3DSystem` emits, a light a game puts into the command list itself still counts.
+Measured 2026-11-27, Intel UHD 630, D3D12, 1280x720, `benchmarks/shader-tier-lite.php` (1024 instanced draws / 65 536 instances, Full tier, opaque GPU ms,
+median of 60 frames, 3 runs each): 6 point lights 3.46-3.52 with the gate (`base_variant` `tier:nogrid`) against 360.9 without it; 12 lights 298.8-302.2 and
+24 lights 299.0-300.9 with or without it (the grid program in both: the switch costs nothing and gains nothing). In a real scene of a consuming game
+(same engine, gate off / on, single runs of 60 samples): frame / opaque ms 153.3 / 117.6 -> 89.7 / 55.3 (open yard), 363.3 / 330.7 -> 90.1 / 57.8 (interior),
+unchanged 105.7 / 70.7 vs 106.0 / 70.6 in a view that emits more than eight point lights, which with `pointLightBudget` 8 gives 83.1 / 50.1 (81.8 / 49.8 again).
+What stays (50-58 ms opaque, `tier:nogrid`, forward path) is the Full shading itself: the same game views in Lite measure 12-26 ms opaque.
+`PHPOLYGON_LIGHT_GRID=0` used to fail to compile when `bindlessMaterials` was on (the bindless table needs `GL_ARB_shading_language_420pack`, which only the
+grid block emitted); fixed together with the gate.
+Cost: the twins double the mesh programs compiled behind the splash. Cold shader cache, a consuming game's program set (proc-mode variants, surface hook,
+bindless on), `new VioRenderer3D` + first frame, single runs 2026-11-27: UHD 630 / D3D12 121.5 s -> 188.5 s, RTX 2080 / D3D12 99.6 s -> 181.6 s; warm cache 4.0 -> 7.4 s
+and 1.5 -> 2.6 s. The cache persists, so it is a first-start cost; a **point light budget of 1..8** (`GraphicsSettings::$pointLightBudget`) takes that cost away: the mesh programs are then built WITHOUT the grid (`gridSkipMode()`, no twins, nothing with the grid compiled behind the splash), and a frame that still carries more than eight point lights (lights a game puts into the command list itself) compiles `tier:grid` / `tier:grid_cut` / `<name>+grid` at the start of the first such frame. Same cold cache and game program set, budget 8, 2026-11-27, single runs: UHD 630 120.4 s (without twins 121.5 s, with twins 188.5 s), warm 4.0 s; RTX 2080 100.5 s (99.6 s / 181.6 s), warm 1.5 s. A changed budget rebuilds the mesh programs at the next frame; no budget, a budget above 8, `PHPOLYGON_LIGHT_GRID_GATE=0` and registered shader profiles keep the twin scheme above.
+RTX 2080 is not fill bound in the synthetic scene: opaque 0.49 ms with and without the gate at 6, 12 and 24 lights (3 runs).
+
+**Local light budget** (`GraphicsSettings::$pointLightBudget`, `$spotLightBudget`, `$rectLightBudget`, `Rendering\Lighting\LocalLightBudget`, `Renderer3DSystemLightBudgetTest`).
+Per kind, `Renderer3DSystem` keeps at most that many of the lights that reach the view: the nearest by the distance to the light's sphere, a light that was in last frame keeps its
+slot against a challenger less than 6 m nearer. 0 (default, and what an old save loads) = no budget of its own: point lights up to the renderer's limit (512 with the grid), spot 8, rect 4.
+The Engine pushes the settings into every `Renderer3DSystem` at start and on a change (`applyGraphicsSettings()`; a system added later takes them with the next change). A game's lowest
+tier sets 8 / 4 / 4: that also keeps every frame under the light grid gate above. No options-panel entry; see `docs/graphics-settings.md`.
 **Snippet uniforms and samplers** (`SnippetUniformRegistryTest`, `VioSnippetUniformTest`). `ProcModeShaderRegistry::declareUniform('u_fx_level', 'float')`
 and `declareSampler('u_fx_map', $programs)` add file-scope declarations at `// PHPOLYGON:SNIPPET_UNIFORMS` (both `mesh3d.frag` copies)
 to every mesh program: forward, MRT, motion, storage, each variant. Values travel in the command list, `SetShaderParameter(name,
@@ -916,7 +991,7 @@ Components follow the same ECS discipline as 2D. 3D-specific components:
 | `Camera3DComponent` | `fov: float`, `near: float`, `far: float`, projection type |
 | `MeshRenderer` | `meshId: string`, `materialId: string`, `castShadows: bool` |
 | `DirectionalLight` | `direction: Vec3`, `color: Color`, `intensity: float` |
-| `PointLight` | `color: Color`, `intensity: float`, `radius: float` |
+| `PointLight` | `color: Color`, `intensity: float`, `radius: float`, `castsShadow`, `shadowPriority`, `shadowResolution` (see "Shadowed point lights") |
 | `CharacterController3D` | Capsule collision, gravity, slope detection, `stepHeight` (on every collider, see "Character collision"); `groundEntityId` names what it stands on (see "Physics queries") |
 | `Outline` | `enabled`, `color`, `widthPx`, `includeChildren` — outline this entity's mesh (and its children's) |
 | `SurfaceText` | Text fixed on a surface in world space, by literal or translation key (see "Text on surfaces") |
@@ -1481,6 +1556,7 @@ once a scene holds more than a handful of entities.
 | `WaterDisturbanceSystem` | Wake trails and swimmer rings of every `WaterDisturber` as water-shader uniforms (see "Water building blocks"); register after the systems that move them, BEFORE `Renderer3DSystem` |
 | `SurfaceTextSystem` | Keeps every `SurfaceText` on its current text and language, the only writer of those materials; register BEFORE `Renderer3DSystem` |
 | `SignalMotionSystem` | Drives `SignalTrack` / `SignalSpin` / `SignalSwitch` from `Signals` channels (see "Signal motion"); BEFORE `Transform3DSystem`, with a command list also after `Camera3DSystem` and before `Renderer3DSystem` |
+| `StagedSceneSystem` | Switches `StagedPart`s and drives `StagedMover`s from the game's progress keys, with demonstrations (see "Staged scenes"); after whatever records the progress, BEFORE `Transform3DSystem` and `Physics3DSystem` |
 | `LightConeSystem` | `DrawLightCone` for every lit `LightCone` + `SpotLight` in view, nearest 16 (see "Light cones"); after `Camera3DSystem`, BEFORE `Renderer3DSystem` |
 | `PosePlayerSystem` | Plays `PosePlayer` clips onto bound figure parts (see "Pose clips"); after navigation and the game's figure logic, BEFORE `Transform3DSystem`; command list as with `SignalMotionSystem` |
 
@@ -1810,6 +1886,83 @@ $signals->pulse('spawn', 4.0);                                       // one more
   10 belts with 50 items on them, 80 following rollers, 10 blinking switches: 0.44 ms per update without
   OPcache; a plain loop over the same scene 0.49 ms without and 0.19 ms with tracing JIT (median of 5 × 3000).
 
+### Staged scenes — the world changes with the progress (`StagedPart` + `StagedSceneSystem`)
+
+Parts of a scene switch state when a progress condition is met, and a short demonstration plays when
+it was just met (`tests/System/StagedSceneSystemTest.php`, `StagedSceneDataTest.php`, no GPU).
+Progress is a set of opaque string keys the game answers for; all content is data on components.
+
+```php
+$staged = new StagedSceneSystem(
+    progress: fn (string $key): bool => $save->isDone($key),
+    events: $engine->events,
+    hold: fn (): bool => $editor->isOpen(),          // demonstrations wait
+    paused: fn (): bool => $menu->isOpen(),          // demonstrations stand still
+    drivers: ['crane' => new CraneDriver($save)],    // only for what data cannot say
+);
+$world->addSystem($staged);
+$engine->events->listen(TaskDone::class, fn (TaskDone $e) => $staged->completed($e->key)); // AFTER the save knows it
+$engine->events->listen(GameLoaded::class, fn () => $staged->restore());
+
+$builder->entity('Hall_Deck')->with(new Transform3D($at))->with(new MeshRenderer('deck', 'wood', visible: false))
+    ->with(new BoxCollider3D($size, isTrigger: true))->with(new StagedPart('hall.bridge', group: 'hall_bridge'));
+$builder->entity('Hall_Barrier')/* ... */->with(new StagedPart('hall.bridge', shownWhenOn: false, group: 'hall_bridge'));
+$builder->entity('Hall_Lamp')/* ... */->with(new StagedPart('hall.bridge', late: true));
+$builder->entity('Hall_Crate2')/* ... */->with(new StagedPart('hall.bridge', onAt: 1.0));   // one after another
+$builder->entity('Hall_Cart')->with(new Transform3D($rest))->with(new StagedMover('hall.bridge', end: $end,
+    delay: 0.3, duration: 4.0, waypoints: [StagedMover::waypoint(2.0, $mid)], repeats: true));
+$builder->entity('Hall_Stage')->with(new StagedDemonstration('hall.bridge', anchor: $centre, duration: 5.0));
+```
+
+- **States of a key:** rest (not reached, or waiting for its demonstration), demonstrating (`completed()`),
+  settled. Progress found any other way (scene load, `restore()`, a jump, an area that appears) settles
+  at once and silently; a repeated completion changes nothing; progress going back is reverted. One
+  demonstration at a time for the whole world, in order of completion; they wait while `hold`, stand
+  still while `paused`. A player further than `farDistance` (40 m, XZ) from the anchor gets the end state
+  at once, also mid-demonstration; reduced motion (default: `EffectRegistry::reducedMotion()`) shows end
+  states and no repeats. Every `repeatInterval` (20 s) one settled key with `repeats` movers within
+  `repeatDistance` (25 m) replays quietly, keys taking turns.
+- **`StagedPart`:** ON = `key` reached (if set) and at least `minCount` of `countKeys`; shown (visible and
+  solid) while ON equals `shownWhenOn`. Counts see a key from the start of its demonstration; `late`
+  parts only once it ended. `onAt` / `offAt` (exclusive) = ON window on the demonstration of `key`; a
+  part with an `offAt` is OFF when settled (`settledShown` overrides). `group` = switch together or not
+  at all (names are global: prefix them). `switchCollider: false` keeps a real trigger volume.
+- **Standing guard:** a switched collider never flips while the player stands on it (`groundEntityId`) or
+  its box (own axes, `standingMargin` / `standingReach`) holds the player; a `MeshCollider3D` is only
+  guarded through the ground entity. Skipped for a part's first apply, after `restore()` / `SceneLoaded`
+  and for progress found without a completion or taken back: only the parts that use that key, or every
+  held flip with `$releaseAllOnSilentChange = true` (default off, so a change in one area flips nothing
+  under a player in another).
+- **`StagedMover`:** local rest → way points `[seconds, x, y, z]` → end, linear, after `delay` for
+  `duration`; rotation turns evenly rest → end. Null rest = authored pose. Repeat: back along the path in
+  `repeatSeconds` (0 = `duration`), `repeatPause`, forward.
+- **Duration:** a driver's answer, else `StagedDemonstration::$duration`, else the last `onAt` / `offAt` /
+  arrival of the key + `tailSeconds` (0.5). **Anchor:** declared, else the mean position of the key's
+  entities — declare it for meshes baked in world space around an identity transform.
+- **`StagedDriver`** (named by `driver` on parts and movers; `tag` is free data for it): `duration()`,
+  `repeatDuration()`, `shown()`, `pose()`, `bind()`; null = as declared. Asked every update.
+- **Events:** `StagedDemonstrationStarted(key, duration)`, then exactly one of
+  `StagedDemonstrationFinished(key, cut)` or `StagedProgressReverted(key)`; `Reverted` also for a settled
+  key that is lost. Silent settles emit nothing. Dispatched at the end of the update.
+- **Sole writer** of `MeshRenderer::$visible` and `isTrigger` (unless `switchCollider` is off) of every
+  part's entity (not its children) and of every mover's local position and rotation. No `SignalSwitch` on a staged part. Nothing is
+  written while nothing can change, so another writer's value stays: call `invalidate()` after editing a
+  staged component at run time.
+- **Player:** `player: fn (World $w): ?int`; default = the first awake entity with
+  `CharacterController3D` + `Transform3D`. Name it when other characters exist.
+- **Not `Signals`/`SignalSwitch`:** those drive per-machine channels (visibility of a subtree, belts,
+  spins) with no progress states, colliders, groups, guard or timeline. `PosePlayer` is figure animation,
+  `Mover` constant velocity, `ActivityRegion` dormancy, trigger events overlap notifications.
+- **Cost:** the world is searched only when staged entities change (observers; `dormancyVersion()` with a
+  compare of the staged pools). Every update asks `progress` once per key. All parts are evaluated only
+  after a state change; a running demonstration evaluates its timed, driven and held-back parts.
+  Measured 2026-11-29 (PHP 8.5.12 CLI, i9-9900K with other test runs on the machine, no GPU, median of
+  5 × 2000 updates, 3 runs, `benchmarks/micro/System/StagedSceneBench.php` driven by a plain loop:
+  3,000 parts with box colliders, 40 keys, 40 movers), without OPcache / with tracing JIT: settled
+  0.024 / 0.007 ms, one demonstration running 0.08-0.11 / 0.030 ms. One index rebuild with the full
+  pass after it: 6.7-7.4 / 3.2-6.1 ms. The attach observers make attaching 20,000 unstaged entities
+  with three observed components each slower by 9-32 / 8-18 ms (on 144-174 / 102-117 ms).
+
 ### Navigation agents — NavMesh paths and authored waypoints (`NavMeshAgent` + `NavigationSystem`)
 
 ```php
@@ -1886,6 +2039,90 @@ $player->play('work_lift', blend: 0.4);
   0.38 / 0.17 ms, 10 waypoint walkers 0.08 / 0.03 ms. Transform propagation and drawing of the moved
   parts come on top and are not in these numbers.
 
+### Camera flights — cinematic fly-bys (`PHPolygon\Camera`)
+
+Pure, headless-testable path math plus a small state machine; the game owns the camera and applies each
+pose to it (`tests/Camera/CameraFlightTest.php`).
+
+```php
+$flight = CameraFlight::orbitArc($landmark, radius: 60.0, height: 25.0, startAngle: 0.0, sweepAngle: M_PI, duration: 8.0);
+// or CameraFlight::approach($from, $to, $lookAt, 5.0), or new CameraFlight($waypoints, $lookAtOrPerWaypointList, 10.0, CameraEasing::Smoothstep)
+$player = new CameraFlightPlayer($flight, new CameraPose($pos, $yaw, $pitch), blendIn: 0.6, blendOut: 0.6);
+$player->start();
+// per frame:  $pose = $player->advance($dt);  → $pose->position / ->yaw / ->pitch (or ->toQuaternion())
+// Escape:     $player->cancel() (or skip());   → returns origin(), the exact pose the flight started from
+```
+
+- `CameraPose`: position + yaw + pitch in radians, the engine's convention: yaw 0 looks along -Z, positive
+  yaw turns counter-clockwise seen from above, positive pitch looks up; `forward = (-sin yaw·cos pitch,
+  sin pitch, -cos yaw·cos pitch)`, identical to `Quaternion::fromEuler($pitch, $yaw, 0)` applied to (0, 0, -1).
+  `CameraPose::lookingAt($pos, $target)` / `anglesFor($dir)` convert a look target to yaw/pitch.
+  Yaw is not wrapped (a flight circling its target never jumps); compare with `equivalentTo()`.
+- `CameraFlight` (immutable): >= 2 distinct waypoints, one fixed look point or one per waypoint (spline-
+  interpolated), duration, `CameraEasing` (Linear / Smoothstep / EaseInOut, default EaseInOut). Centripetal
+  Catmull-Rom through the waypoints (C1, no loops), flown at constant speed before easing. `evaluate($t)` is
+  a pure function of t in 0..1. Bad input (< 2 waypoints, coincident neighbours, duration <= 0, wrong look
+  count, non-finite) throws `InvalidArgumentException`. `orbitArc()` angle 0 is the +Z side of the centre,
+  positive angles go towards +X; the first/last segment of an arc can dip up to 0.5% inside the radius.
+- `CameraFlightPlayer`: `poseAt($elapsed)` is pure, `advance($dt)` only accumulates time, so 60 and 144 fps
+  agree. Timeline = blendIn + flight + blendOut (smoothstep blends from/to the origin, yaw the short way;
+  0 = cut). Finish, `cancel()` and `skip()` all end exactly at `origin()` (yaw may differ from the last
+  flight frame by whole turns only if the flight turned further than half a turn net). `start()` while
+  running throws. Use EaseInOut or Smoothstep so the flight starts at rest after the blend-in.
+
+### Orbit camera — free view around a target (`PHPolygon\Camera`)
+
+The same shape as the flights: pure, headless-testable classes, the game owns the camera and pushes
+`SetCamera` (`tests/Camera/{OrbitCamera,CameraPointerControl,SmoothGroundView}Test.php`). Not a component or
+system; `IsometricCamera` / `IsometricCameraSystem` stay the ECS route for a fixed orthographic view.
+
+```php
+$camera  = new OrbitCamera(new OrbitCameraConfig(fov: 40.0, minDistance: 5.0, maxDistance: 120.0), distance: 40.0);
+$pointer = new CameraPointerControl(new CameraPointerConfig());
+
+// per update:
+$camera->setSubject(new OrbitSubject($center, $halfX, $halfZ, rise: 6.0, margin: 2.0, homeYaw: 20.0)); // optional
+$camera->fit();                      // only when the subject is a NEW one
+$camera->setViewArea($freeRect);     // screen space left free by panels; null = whole viewport
+$camera->setBounds($subject->groundBounds(30.0));
+$camera->setGroundHeight($floorY);
+$camera->update($dt, $width, $height);
+
+// per rendered frame, render phase: SetCamera first, then the pointer
+$view = $camera->viewMatrix();
+$projection = $camera->projectionMatrix($width, $height);
+$commands->add(new SetCamera($view, $projection, $camera->consumeCut()));
+$click = $pointer->update($camera, $input, new ScreenPointUnprojector($view, $projection, $width, $height),
+    overUi: $overPanel, pixelScale: $uiScale, canGrab: $notClaimedByAnEditor, view: $screenId);
+```
+
+- Angles in degrees. Yaw as `CameraPose` (0 looks along -Z, counter-clockwise seen from above, kept in
+  [0, 360)); pitch is the elevation of the eye, positive looking down = `-CameraPose::$pitch`. `pose()`
+  gives the `CameraPose`, e.g. as the origin of a `CameraFlightPlayer`.
+- `zoomBy(steps, ?anchor)`, `pan(dx, dz)`, `orbit(yaw, pitch)` (at once), `rotate(steps)` / `tilt(steps)`
+  (smooth), `toggleTopView()`, `centerOn()`, `fit()` / `isFitted()`, `snapTo()` (start where another camera
+  stands, then fly), `forgetHistory()` (next update jumps), `eye()`, `target()`, `groundRight()` /
+  `groundForward()` (for keyboard panning). Every limit, step and rate is in `OrbitCameraConfig`.
+- Framing holds while nobody zoomed, panned or centred; turning and tilting keep it. A framed distance may
+  exceed `maxDistance`. Bounds apply in `update()`, so a pan can leave them until then.
+- Pitch limits must lie strictly inside (-90, 90): `lookAt` with up (0, 1, 0) has no basis straight down.
+- The anchor of a zoom stays on its pixel only when it lies on the plane at the target's height and yaw,
+  pitch and height are at rest. An anchor farther than `anchorReach` x distance from the centre is ignored.
+- `consumeCut()` reports jumps only. A `CameraCutDetector` on the eye would report a cut on every fast drag
+  of a distant orbit camera (the eye travels past its 5 unit threshold) and reset temporal history. A switch
+  from another camera is the caller's to flag.
+- Viewport size, view area, pointer position and unprojector must share one coordinate space (window units).
+- **Open limit:** the view area shifts the projection (`projection[2][0]` / `[2][1]`, off-centre frustum).
+  The vio SSAO, SDF-AO, SSR and bounce / contact passes rebuild view positions from `u_proj00` / `u_proj11`
+  alone, i.e. as if it were centred (read from the shaders, not measured).
+- `GroundCamera` (zoom, pan, ground height) and `OrbitingCamera` (+ orbit) are what `CameraPointerControl`
+  drives; a game's own orthographic map camera implements the first and can build on `SmoothGroundView`.
+- `CameraPointerControl::update()` once per rendered frame (press edges, wheel). Buttons, modifier keys,
+  threshold, sensitivity and wheel cap are `CameraPointerConfig`; defaults: left pans and clicks, right
+  orbits, middle pans at once and orbits with Shift. A drag ends when the camera or the `view` key changes.
+
+---
+
 ### Physics queries — rays and line of sight
 
 `Raycaster3D` answers two kinds of question:
@@ -1898,7 +2135,9 @@ $player->play('work_lift', blend: 0.4);
   sight, camera/anchor checks). Tests mesh colliders and boxes (rotated ones
   exactly, via their triangles) against the data `Physics3DSystem` already
   caches on them (`MeshCollider3D::$bvh`, `BoxCollider3D::$cachedWorldAabb` /
-  `$bvh` / `$cachedRotated`) — it never transforms or rebuilds anything.
+  `$bvh` / `$cachedRotated`) — it never transforms or rebuilds anything (a turned box's 12-triangle tree is built by
+  `BoxCollider3D::worldBvh()` on first use, a deferred mesh BVH on first reach). Boxes come from the `BoxColliderIndex` grid
+  when the world has a physics system (see "Box-collider index").
   Triggers never block, a box containing `$from` does not block, touching a
   surface counts, heightmaps are ignored, and a collider the physics system has
   not processed yet is invisible to it.
@@ -1989,6 +2228,95 @@ How `Physics3DSystem` moves a `CharacterController3D` (`Physics3DBoxCollisionTes
   Under 0.5 m/s it is standing, over 1 m in a tick a warp; both stay out. Nothing runs for those, so a
   crowd at rest costs one comparison each.
   A wrapper calling `update()` several times per frame is fine: every call sees its own part.
+
+### Box-collider index – what `Physics3DSystem` costs per tick
+
+`Physics3DSystem` no longer scans every `BoxCollider3D` each tick. `Physics\BoxColliderIndex`
+(`BoxColliderIndexTest`, bench `benchmarks/physics-static-colliders.php`) keeps the collision data of every
+box (aligned: AABB; turned: `OrientedBox`; the 12-triangle BVH for `Raycaster3D::segmentBlocked()` is built lazily by `BoxCollider3D::worldBvh()`, see below) and an
+XZ grid over it (cell 8 m, `BoxColliderIndex::CELL_SIZE`). Per tick `physics.collect` is `sync()`: drain
+the changes, nothing else. A character asks the index for the boxes near it (`boxesIn()` / `rotatedIn()`:
+footprint touching an XZ rectangle), and so does every `StepAssist` probe.
+
+- **What counts as a change:** an assignment of `Transform3D::$worldMatrix` (it has a set hook that marks the
+  entity in a sink, `Transform3D::watchWorldMatrix()`, bound by the index for collider entities only: the
+  matrix is the identity the old cache keyed on, and `Transform3DSystem`, doors, `StepAssist` and games all
+  write it by assignment, with or without a `Transform3DSystem`); attach/detach of a `BoxCollider3D` or a
+  `Transform3D` (through `World::observe()`, so destroy and `clear()` count); dormancy
+  (`World::dormancyVersion()`, bumped by `setEntityDormant()`): that rebuilds the index once, because it fires no
+  attach and a woken entity lands at the END of the pool.
+- **`isTrigger` is not a change.** Triggers stay in the index with their caches built; the flag is read per
+  candidate at query time. Flipping 1,500 colliders between trigger and solid costs nothing and needs no
+  prewarm in a game. The price: the caches of triggers are built in the first
+  tick, not at the flip.
+- **Order is behaviour.** Resolution is sequential (each push moves the capsule for the next box), so queries
+  return candidates in pool order (attach order, a woken entity last). The AABB loop in `resolveCharacters()`
+  queries the area `radius + QUERY_REACH` (2 m) around the character and repeats the query from the new spot,
+  continuing after the box just handled, when a push carried it further than `QUERY_REACH` (a thick box is
+  pushed out of the whole way): the result is that of testing every box.
+- **Boxes without a component** (`setStaticBoxes(list<{entityId, min, max}>)`, an empty list clears it): one
+  static layer next to the ECS entries, used by `Physics3DSystem` for the region of its `CellColliderGrid` (see
+  `setColliderSource()`). `boxesIn()` returns them after the ECS boxes, in the order given (sequence numbers from
+  `STATIC_SEQ_BASE`), found by a linear XZ test, so the layer is meant for a region, not a world;
+  `boxesIn(..., withStatic: false)` leaves them out (the void guard and the push-out read the grid itself, the
+  layer still holds the last tick's region then). They are no triggers, no `segmentBlocked()` candidates, not
+  turned boxes and not in `stats()`.
+- **Oversized boxes** (more than `MAX_CELLS` = 64 grid cells: a floor slab) are not put into the grid but
+  returned by every query.
+- **`new Physics3DSystem(broadphase: false)`** makes every character test every box, in the same order: the
+  behaviour before the index. For comparing results (the equivalence test runs random worlds both ways and
+  asserts identical positions, velocities, `isGrounded` and `groundEntityId`) and for ruling the grid out.
+- **The BVH of a turned box is lazy:** `BoxCollider3D::worldBvh()` builds the 12-triangle tree from the world matrix
+  the caches were made from, on the first `segmentBlocked()` that reaches the box; a move drops it (`bvh = null`).
+  Only `Raycaster3D` reads it, so moving a turned box no longer pays for it: index sync per moved turned box
+  103-105 us -> 20-22 us (2026-11-26, PHP 8.5.12, no GPU, 3 runs, 2,000 turned boxes moved 10 times each; at
+  8,500 boxes with 8 % turned `benchmarks/scenarios/BoxColliderQueries.php` gives 20.7-23.0 us). Read it through
+  `worldBvh()`, not `BoxCollider3D::$bvh` (null until asked).
+- **Line of sight uses the index:** `Raycaster3D::segmentBlocked()` finds the index of the world's physics system itself
+  (`BoxColliderIndex::forWorld()`, a weak per-world registration made when the index binds; or pass one as the 4th
+  argument) and asks `segmentCandidates($from, $to)`: the boxes in the grid cells the segment passes through, plus
+  the oversized ones. The tests are the same caches as before (`cachedWorldAabb`, `worldBvh()`), so the answer is
+  identical (`Raycaster3DSegmentBlockedTest` compares it with the full scan on random fields, mutation-checked).
+  The pool is walked as before when no index exists, when it is the `broadphase: false` one, or while it is behind
+  the world (`isCurrentFor()`: an entity went dormant or woke since its last sync). Measured (2026-11-26, PHP 8.5.12,
+  no GPU, 3 runs, `benchmarks/scenarios/BoxColliderQueries.php`, 8,500 boxes, 8 % turned, 2,000 camera-length segments,
+  1,122 blocked either way): 1.22-1.53 ms -> 0.014-0.017 ms per `segmentBlocked()`.
+- **Not covered:** `MeshCollider3D`s are still collected per tick (one matrix-identity check each); mesh colliders in
+  `segmentBlocked()` are still all asked (a root-bounds miss each, 214 of them cost little).
+- **Measured** (2026-11-25, PHP 8.5.12 CLI, `benchmarks/physics-static-colliders.php`, 8,500 boxes, 8 % turned,
+  1 walking + 1 standing character, 3 runs each, no GPU): tick 7.6-8.6 ms -> 0.045 ms
+  (`physics.collect` 2.9-3.2 ms -> 0.001 ms, `physics.resolve` 4.4-5.1 ms -> 0.04 ms); one tick flipping
+  1,500 colliders to solid 46-60 ms -> 0.06-0.12 ms; first tick 150-270 ms -> 185-205 ms (it now also builds
+  the caches of the 1,500 triggers). With 40 % turned boxes the flip took 83-87 ms before and 0.06 ms after.
+
+### Collider BVH – packed triangles, lazy build
+
+`Physics\BVH` (`BVHTest`, `Physics3DLazyMeshBvhTest`, bench `benchmarks/scenarios/BvhMemory.php`) keeps its
+triangles as ONE packed string (nine doubles each, leaf order) instead of an object graph per triangle
+(`Triangle` + 3 `Vec3` + normal = ~600 B). `query()` still returns `Triangle` objects: made on first use from the
+packed doubles (the exact values that went in, so every downstream answer is identical to the old tree; the tests
+compare against a copy of the old class, `tests/Physics/Fixtures/LegacyBvh.php`, for the returned triangles in
+order, segment and capsule tests) and kept in a cache whose budget is 20,000 objects (~12 MB) summed over ALL trees
+(when it is spent, every tree drops its cache at its next query); `StepAssist` therefore compares the tread triangle by value, not identity). The build passes id lists
+down the recursion instead of splicing one big array: O(n log n) (the old in-place reorder was quadratic: 200k triangles
+took 47-65 s).
+
+- **`BVH::fromMesh($vertices, $indices, ?Mat4 $world = null, bool $dropDegenerate = false)`** builds straight from
+  `MeshData` arrays; with `$world` each vertex is moved once, with `$dropDegenerate` flat triangles are left out (what
+  `Triangle::isDegenerate()` said). `Physics3DSystem` builds mesh colliders this way (no Triangle list in between).
+  `BVH::build(Triangle[])` is unchanged for callers.
+- **`new Physics3DSystem(lazyMeshBvh: true)`** (default false: build in the first tick, as before): a `MeshCollider3D`
+  gets `BVH::deferred()` – the world AABB of the mesh's local bounds, padded – and builds its tree the first time a
+  query reaches that box. A collider nobody comes near costs one bounds pass over its vertices and nothing else
+  (`BVH::isBuilt()` tells). Query results are identical; the build moves to the first approach, one collider at a
+  time (a collider of 2,600 triangles builds in ~12 ms). `Raycaster3D::segmentBlocked()` builds a deferred tree when
+  its segment reaches it.
+- **Measured** (2026-11-26, PHP 8.5.12 CLI, no GPU, 2 runs each): 167 mesh colliders of 2,592 triangles (432,864 in
+  total): old tree build 5.05 s, retained 279.3 MB (677 B/triangle); packed tree 2.0 s, 58.3 MB (141 B/triangle), peak
+  during the build 59.1 MB (old 280.2 MB). One mesh of 200,978 triangles: old 47-65 s / 637 B per triangle retained,
+  packed 1.9-2.0 s / 136 B (`BvhMemory.php 200000 mesh`). 423,200 triangles in one mesh: 3.4-4.0 s, 139 B/triangle.
+  The first 200 character-sized queries on a fresh tree cost 22-37 ms in total (objects made on first touch) against
+  2.3-5.9 ms with the old always-resident objects; repeated queries hit the cache.
 
 ### Procedural geometry — code-driven worlds
 
@@ -2113,6 +2441,52 @@ unlike older generators, to stay free of shared state).
   on `PolygonExtrude` cap edges (needs a robust polygon inset incl. holes; model a bevelled
   slab with `BevelBoxMesh(topOnly)` or sweep a chamfered `Profile`).
 
+**Ship hulls — `HullLoftMesh` + `HullStation`.** `EllipseLoftMesh` stacks horizontal rings
+along Y, so it cannot make a hull whose top edge (sheer) rises toward one end, whose keel
+rocks up toward both ends and whose sides flare. `HullLoftMesh::generate(list<HullStation>,
+fromRow, toRow, wall)` lofts transverse sections along Z: each `HullStation(z, points)` lists
+the half-outline `[halfBreadth, y]` from keel to sheer (same point count at every station,
+increasing z, the lowest point on the centre plane x = 0); the mesh mirrors it about x = 0.
+End stations may be knife edges (all half-breadths 0); a lower level that closes on the
+centre line before the upper ones gives a raked stem for free. The shell is smooth-shaded,
+the keel line shares one normal across the centre plane, winding matches `LatheMesh`. The
+top edge stays open (a deck closes it) unless `wall > 0`, which adds the inner skin inset
+by `wall` and a crisp rim over the top edge (a bulwark with real thickness). `fromRow` /
+`toRow` cut a band out of the profile so one loft can be split per paint (antifouling,
+boot-top stripe, topsides) with shared border vertices and no seams. Generate the stations
+from analytic functions of z (dense near the ends) – the mesh does not interpolate.
+
+**Faceted solids — `MeshAccumulator`, `PlanarFrame`, `PrismClip`, `EllipsoidShell`, `DiscMesh`.**
+Flat-shaded plates, shafts, pads and shells with exact, parameter-only geometry (no registry,
+no random state). `MeshAccumulator(uvScale = 0.5)` collects faces with their own vertices:
+`quad(a, b, c, d, hint)` / `fan(poly, hint)` wind to face `hint` (flat normal), `fanSmooth(poly,
+normalAt)` winds to the per-vertex normals; planar UVs along the dominant normal axis;
+degenerate triangles are skipped; `build()` → `MeshData`. With a `PlanarFrame(originX, originZ,
+dirX, dirZ)` (a turned XZ frame: `point(u, y, w)`, `local(x, z)`) it also builds axis-aligned
+pieces of a turned object: `rect`, `box`, `walls(..., inward)`, `bevel(top, base)`.
+`PrismClip(frame, half, reach = 30)` cuts a convex polygon against a square prism:
+`outside(poly)` → convex pieces (untouched polygons come back whole, no T-junctions);
+`clipHalfSpace(poly, nx, nz, offset)` is the Sutherland-Hodgman step. `EllipsoidShell(cx, cy,
+cz, radius, height, segments, bands)` is a faceted ellipsoid of panes (`k` azimuth, `b` band,
+upper half `b >= bands / 2`) with smooth gradient normals: `point`, `normal`, `panePolys`,
+`topAtRadius` / `topAt` (smooth height, the faceted panes lie a little under it),
+`upperPaneAt(x, z)`, `build(keep, lowerHalf, pierce)` – `keep` selects panes, `pierce` cuts a
+`PrismClip` hole out of the upper half only. `DiscMesh::generate(cx, cz, radius, segments, top,
+bottom, hole)` is a thick regular disc with an optional prism hole (first vertex towards -Z).
+The frame direction is normalised on construction.
+`CircularHole(centreU, centreV, radius, sides = 24, axis = 'y')` is the round counterpart of `PrismClip`
+(regular n-gon; `axis` 'y' = a vertical hole with centre (x, z), 'x' = centre (y, z), 'z' = centre (x, y);
+corner k at angle 2 pi k / sides from the first in-plane axis towards the second): `outside(poly)` → convex
+wedge pieces (piece k = beyond side k inside the wedge between the rays through its two corners, so
+neighbours share a whole ray and the rim has no T-junction; a polygon that does not reach the circle
+comes back whole), `contains(x, z)`, `reaches(poly)`, `cutMesh(MeshData)` (untouched triangles are copied,
+cut ones become flat pieces with the triangles' mean vertex normal) and `addWall(acc, y0, y1)` (the
+rim wall facing the axis, to keep a cut plate closed).
+`RectCut::pieces([u0, u1, v0, v1], $holes, $minSize = 1e-3)` is "rectangle minus holes" for wall boxes
+around doors and windows: a pure function returning non-overlapping `[u0, u1, v0, v1]` rectangles sorted
+by u then v that cover exactly the rectangle minus the union of the holes (holes may overlap each other
+or stick out; slabs with identical cover are merged, pieces thinner than `$minSize` dropped). Property
+tests: area conservation, no overlap, holes uncovered. `RectCut::area($rects)` sums rectangles.
 **Ground-following surfaces — `ConformingSurfaceSet` / `ConformingRegionMesh`.** Paths,
 plazas, yards, borders and inlays that lie ON a terrain (no floating slab, no slab edge seen
 from the side, no gap at joints). `RegionShape` gives outlines as signed distance fields
@@ -2132,12 +2506,178 @@ the ground collider carries the player); merge parts per material for few draws.
 grid (`ConformingRegionMesh`: `covering()` snaps the origin to the cell, `stamp`/`stampShape`
 with min, `derive`, `sample`, `mesh(conditions [field, ±1], height, carry, uvScale, splits)`,
 height helpers `onGround()` / `hem()`) builds other regions on the same corners.
+**Running out against a neighbour — `ConformingSurfaceSet::abut(RegionShape $neighbour, float $lap = 0.3)`.**
+For a path that ends at an imported road, a quay, a floor whose VISIBLE ground the ground function already
+reports (a neighbour missing from the ground leaves a `lift` step). The shapes of the set must reach into the
+neighbour by at least `$lap`. Inside the neighbour, over `$lap`: the lift fades from `lift` to 0 (smoothstep of
+the depth, `onGroundRamped()`); at `$lap` inside, where it has reached 0, the surface ends exactly (a `cut` of
+the neighbour shrunk by `$lap`): a closed flush edge, no bare-ground strip and no 2.5 cm end edge (the old
+`cut()` with a feather left 15 cm of ground and a 25 mm open end, a negative feather closed that but ran kerb
+and hem along the neighbour); and the outline kerb and hem are formed from surfaces + neighbours together
+(`unionx`), so there is no kerb and no hem inside the neighbour and a kerb band opens where a path joins it
+from outside (it wraps round the two corners by its own width). Several `abut()` calls are fine (the nearest
+neighbour rules the ramp). A vertex row sits on the neighbour's edge (split field `nd`), where the fade starts.
+Without `abut()` the build is bit for bit the old one (`ConformingSurfaceSetGoldenTest`); a neighbour outside
+the grid changes nothing. Limits: the side edges of the surface INSIDE the neighbour stay open as a wedge
+that tapers from `lift` to 0 over the lap (no hem there); the neighbour must be a `RegionShape` with exact
+distances (circle, rect, polygon, polyline; a `field()` must be a true distance); the kerb band ends in a
+square cut where it meets the neighbour region; `GroundMemo` works as before. A `MeshSetCache` key must
+contain the neighbour shapes and `$lap` like any other input (the engine stamp covers the code, not the
+parameters). Game use: one `abut()` per import edge a net ends at (avenue, quay, bridge deck), shapes
+overlapping that edge by >= `$lap` instead of a feathered `cut()`; keep the ground function = visible ground.
+Tests: `ConformingSurfaceAbutTest`; numbers: `php examples/conforming_abut.php` (end height 25 mm / 25 mm / 0 mm,
+bare ground 0.15 m / 0 / 0, kerb vertices inside the neighbour 0 / 4 / 0 for feather +0.15 / -0.15 / abut).
+**Thin remnants beside a neighbour — `abut($neighbour, $lap, $minWidth)`.** A fillet that runs out TANGENTIALLY
+along the neighbour's outer edge (a `blend()` mouth, a tapering shape) leaves a thin strip outside the neighbour,
+with kerb and hem. `$minWidth` (default 0 = off, bit for bit v0.110.0) removes it: along each line perpendicular
+to the neighbour's edge, the surfaces' reach beyond the edge `w` is measured (marching the `union` field from the
+foot of the perpendicular; field `sliv`); where `w < $minWidth` the surface, its lap zone inside the neighbour, its
+kerb and its hem are cut away (the cut is part of every part's conditions, like `cut()`), and where `w` is between
+`$minWidth` and `$minWidth + fade` the lift fades to 0 towards the cut (fade = max(0.2, `$minWidth` / 4)), so the cut
+is flush: no step, no open slab end. A path that meets the edge head on is untouched (it is long along the
+perpendicular, so its corners stay), as is any surface whose reach is `$minWidth + fade` or more. Side effects: a
+surface that is `$minWidth` to `$minWidth + fade` wide beside the neighbour sits a little lower where it is that
+narrow; the measure uses the neighbour's perpendicular, so on a strongly curved neighbour edge it is approximate;
+a strip separated from the neighbour by bare ground (`union` does not cover the edge) is not seen; with several
+neighbours the nearest removal rules. `$minWidth` belongs into a `MeshSetCache` key with `$lap` and the neighbour
+shapes. Game use: `CityPaths::surfaceSet()` / `AcademyPathsPrefab`: `abut($avenue, lap, minWidth)` with
+`minWidth` about the kerb band plus hem plus a hand (for the 0.9 m strips and 0.5 m corner bands seen, 1.2-1.5 m),
+and never above the half width of the narrowest real path that runs along a neighbour edge (a path 2 m wide
+beside the edge would be removed below 2.0). `examples/conforming_abut.php` prints the strip before/after
+(0.96 m2, 17 kerb / 18 hem vertices, 25 mm -> 0 m2, 0, 0, 0 mm), `ConformingSurfaceSliverTest` checks it.
+**Closing the wedge edges — `abut($neighbour, $lap, $minWidth, bool $closeWedge = false)`.** The surface that fades
+inside the neighbour ends on both sides in an open wedge edge (up to `lift` = 25 mm high, as long as the fade, a few
+decimetres). `$closeWedge: true` lets the hem run along those edges too (the hem field leaves out only neighbours
+that do NOT close; `hemRamped()` starts the hem at the FADED lift of the surface and falls to `hemSink` below the
+ground, under the neighbour's own surface). Kerb is not added there; surface and kerb meshes are unchanged, only the
+hem part grows. Default false = v0.110.0 bit for bit (`ConformingSurfaceWedgeTest`). Needs a hem (`hemWidth > 0`);
+works with `$minWidth` (the sliver cut lines are closed the same way: the hem carries the sliver fade). Per
+neighbour: with several `abut()` only those with `closeWedge` get the hem inside them. In the key of a `MeshSetCache`
+put `$closeWedge` with `$lap` and `$minWidth`. Measured (`examples/conforming_abut.php`, synthetic): open edges higher
+than 12 mm 4 (25 mm) -> 0. Game use: pass `true` at every `abut()` of `CityPaths::surfaceSet()` /
+`AcademyPathsPrefab` / the harbour bridges; the audit script's wedge edges should then be gone.
+**Cost of a staged family** (one set per district stage, each laying the paving of the stages before it
+again). `mesh()` skips the clip and split work for a cell wholly inside every condition and crossed by no
+split line, rejects pieces on one side of a split line without allocating, and keys vertices by integer:
+identical meshes (`ConformingSurfaceSetGoldenTest`), 5.9 s -> 4.8 s for a synthetic 5-stage family
+(`php -d memory_limit=-1 benchmarks/conforming-stages.php 5 3`, 265 658 vertices, cheap ground,
+2026-11-23, no OPcache). `GroundMemo` (integer-keyed 0.1 mm memo, `queries()`/`misses()`) passed to
+several sets instead of a plain callable makes them share the ground samples: 198 k -> 74 k ground
+calls in the same benchmark; with a ground costing ~15 us per query (`... 5 1 plain|shared 300`,
+interleaved A/B on a loaded machine, 2026-11-23, synthetic): before 10.85 / 10.42 s, meshing fast
+paths 9.04 / 9.13 s, plus shared memo 6.89 / 7.14 s (`shared` mode; a point within 0.1 mm of an earlier one takes its height, so
+the meshes match the unshared build to ~1e-5, not bit for bit – a lone set given a callable is unchanged).
+`MeshSetCache` (below) turns the whole build into one file read on the second start. NOT done: a
+cross-stage cell cache (the fields differ per stage, so a cell is reusable only when all its corner
+values match; estimated gain ~25-30 % of the meshing, not measured).
 `SurfaceFit::measure(mesh, ground)` is the audit: lift max/min (+ position) over corners, edge
 midpoints and centroids, shares above/below thresholds, and the highest OPEN edge above the
 ground (= the visible slab edge; ≤ −hemSink when the hem closes everything). Between two grid
 corners a cell is planar: a convex 3 m hill sags ~6 mm at `cell = 0.5`; small inlays (< 1 m)
 read polygonal at 0.5 m – use a finer cell for them. `examples/conforming_surfaces.php`
 renders a review set.
+
+**Terrain ground meshes — `HeightfieldGrid` / `HeightfieldGround` / `HeightfieldHole`.** A height
+function becomes ground meshes: `HeightfieldGrid::sample(minX, minZ, maxX, maxZ, cell, $height)` calls
+the function once per lattice corner (+ one-cell halo) and keeps plain data (`i0, j0, nx, nz, cell,
+heights`; also the constructor, `contentHash()`, `heightAt()` on exactly the meshed surface). Corners sit
+at `index * cell` (absolute index, same snapping as `ConformingRegionMesh::covering`), so tiles of one cell
+size share border positions, heights and normals bit for bit.
+`HeightfieldGround::build($grid, $holes = [], ?\Closure $zone = null, $uvScale = 1.0, $snap = 0.05)` →
+`array<zone name, MeshData>` (default zone `'ground'`; `$zone(x, z)` is asked once per triangle at its
+centroid; result sorted by name). Pure and static: the same plain-data call gives the same bits, in a
+worker too. `HeightfieldGround::contentKey($grid, $holes, $zoneKey, $uvScale, $snap)` folds everything
+into one `MeshSetCache::fingerprint` key (a height or zone FUNCTION cannot be hashed: the grid stands for
+the height function, the caller's `$zoneKey` for the zone function). Holes are plain convex outlines:
+`HeightfieldHole::rect(x, z, width, depth, yaw)`, `circle(x, z, r, segments)`, `convex(points)`; they are
+cut exactly into the triangles they touch (pieces welded with the points the cut leaves on neighbouring
+lattice edges – no T-junctions; open edges remain only on the outer border and the hole outlines). Every
+vertex lies on the grid's triangulated surface, faces are CCW from above, normals come from central
+differences over the grid (zone seams and tile borders shade alike), UV = world XZ x scale. `$snap` (a
+share of the cell, < 0.5): a cut closer than that to a triangle corner moves onto it; the hole outline
+then moves by at most `snap * cell`. Measured on a 40 x 40 m patch at cell 2: smallest triangle angle
+1.7° at the default 0.05 (circle hole), 7° at 0.2 – raise it for fewer slivers at the cost of outline
+accuracy. Cost, measured on a 1400 x 1400 m grid with one hole and two zones: cell 2 m = 980k triangles in
+5–9 s (noisy host) and ~0.4 GB peak; cell 11 m = 33k triangles in ~0.2 s. Bake it and cache with
+`MeshSetCache`. Not covered: radial grids, concave holes (use several convex ones). A
+`HeightmapCollider3D` cannot represent a hole – ground with a shaft needs a mesh collider.
+*Flat blocks (opt-in).* `HeightfieldGround::build(..., $snap, $flatBlock = 0, $flatTolerance = 1e-6)`: with
+`$flatBlock = B >= 2`, a square block of B x B cells (on absolute lattice multiples of B, so tiles agree)
+whose corners all lie on one plane (within `$flatTolerance` m), have ground, share one zone and sit a cell
+clear of every hole becomes ONE polygon fanned from its centre – 4 B triangles instead of 2 B^2 – with
+EVERY lattice corner of its border kept as a vertex (collinear points included), so borders stay
+watertight against blocks and single cells alike; interior corners are dropped (the surface inside
+deviates from the grid by at most the tolerance, not at all for an exactly flat block). Tested: same open
+edges as the cell-by-cell build, no edge in more than two triangles, shared tile borders carry the same
+vertices. Measured 2026-11-25 on one 1.4 km field of a consuming game (2 m cell, grass/sand zones, 466 178
+triangles): B = 8 (16 m) -25.3 %, B = 16 (32 m) -25.1 %, B = 16 with 2 cm tolerance -29.2 %; build time
+unchanged (about 3.7 s, one run per variant). `contentKey()` takes the two options (only when used). *Best-fit diagonals (opt-in).*
+`HeightfieldGrid::sample(..., $height, $bestFitDiagonal = true)` evaluates the function once more at every
+cell centre (one halo ring of cells included) and keeps, per cell, the diagonal whose centre height (mean of
+its two end corners) is closer to it – a crease along a diagonal is followed by the edge instead of cut
+across (a kerb wave where a conforming path surface of finer cells meets a coarse crease). Stored in the
+grid (`$diagonals`, one byte per cell, in the content hash), asked through `risingAt(i, j)`; the mesh,
+`heightAt()`, `groundHeightAt()`, `triangleHasGround()` and `HeightfieldZones::closure($cell, $names,
+$grid)` all follow it, tiles sampling the same function pick alike on shared borders. Ties and cells
+without ground keep the chessboard. Tested: never worse than the chessboard at any cell centre. Stored corners alone cannot say which diagonal
+fits the real surface (a symmetric crease ties on the four corners): derive the bytes once from the real
+function with `HeightfieldGrid::bestFitDiagonals(minX, minZ, maxX, maxZ, cell, $height)` (one byte per cell,
+row-major), keep them beside the corners (`LatticeCodec::packBytes`) and pass them as the last argument of
+`fromCorners(...)`. `fromCorners` is for ONE grid: two tiles cut from a stored lattice with it fill their halo
+corners from different neighbours and shade a shared border differently – for tiles call `sample()` with a
+function that looks into the whole lattice.
+*Masked ground (coasts, voids).* The height function given to `HeightfieldGrid::sample()` may return `null`
+for a corner without ground: the grid then carries `$ground` (one byte per height, `isMasked()`,
+`hasGround(i, j)`), and **a triangle exists only if all three corners have ground**
+(`triangleHasGround(i, j, which)`; `HeightfieldGround` leaves the others out, hole cutting works as before).
+A groundless corner stores a FILL height (mean of the nearest ground corners, ring by ring up to
+`FILL_RINGS = 4`, corners beyond the halo asked from the function so tiles fill a shared border alike; 0 when
+none), so normals along the edge of the ground follow the land and not a made-up cliff. `fromCorners(i0, j0,
+nx, nz, cell, list<?float>)` builds a grid from stored corners. `groundHeightAt(x, z, $holes = [])` is the
+point query on exactly the meshed triangles (`?float`: null outside, over a void triangle or strictly inside
+a hole; a point on a cell edge counts for both sides, highest wins); `triangleCorners(i, j, which)` /
+`triangleAt(i, j, x, z)` expose the chessboard triangulation. A grid without nulls has no mask and hashes and
+meshes as before (`heightAt()` stays the clamped total function). `HeightfieldZones(i0, j0, width, height,
+bytes)` holds one zone number per corner (0 = void): `triangleZone(ia, ja, which)` = void if a corner is
+void, the zone if the three agree, else the most frequent zone in the 6 x 6 corner window round the cell
+(ties to the lower number) – a straight border stays straight, a plain 3-corner majority saws it into
+teeth; `closure($cell, [1 => 'grass', 2 => 'sand'])` is the `$zone` function for `build()`. `LatticeCodec`
+stores such lattices as text: `packHeights(list<?float>, width, offset, scale = 10000)` (uint16 per corner,
+0.1 mm, 0xFFFF = void, row delta to the previous ground corner, zlib, base64), `unpackHeights`,
+`unpackQuantised` + `quantisedAt` (2 bytes per corner, no PHP array), `packBytes` / `unpackBytes` (zone bytes).
+
+**Design note (not built): stair and ramp collider primitive.** A consuming game builds straight, L, U
+and spiral stairs as one `BoxCollider3D` per tread plus one invisible sloped walk collider per flight, so
+that the character glides while every single rise stays under `stepHeight`. A generic primitive would
+cover this without a box per tread: `StairCollider3D` / `RampCollider3D` components (data only: `kind`
+straight | spiral, `width`, `rise`, `going`, `risers`, spiral: `innerRadius`, `outerRadius`, `turn` in
+radians, `clockwise`; ramp: `length`, `width`, `height`) that the physics step answers as ONE support
+surface: the ground query for a capsule returns the height of the surface under the capsule centre
+(piecewise linear along the walk line, `heightAt(u, w)` in the primitive's frame, null outside it), the
+controller treats it like a slope up to a configured maximum angle (no step-up probing, no `StepAssist`
+body test per tread), and the sides and the underside stay solid through the usual box colliders of the
+walls. Open points before building: a spiral's support height depends on the angle, so the broadphase
+needs the primitive's AABB plus an exact per-point query (the same interface `HeightmapCollider3D`
+already has); a head-clearance check (`minHeadroom`) belongs to the planner in the game, not the
+engine; the landing between flights stays a plain box. Not implemented; decide together with the
+`CharacterController3D` ground-query refactor.
+
+**Disk cache for procedural meshes — `Geometry\MeshSetCache`.** `remember($name, $key, fn () => $set->build())`
+returns `array<int|string, MeshData>` from `<dir>/<name>.<hash>.meshset` when the caller's content key
+(plus an engine stamp over `src/Geometry/*.php` and the format number) matches, else builds and stores.
+The CALLER's key must change whenever the result can: build it with `MeshSetCache::fingerprint(...strings)` /
+`fingerprintFiles(...paths)` over the terrain/asset files, the parameters and the files of the code that builds
+(the cache cannot see a ground closure). Those hash ABSOLUTE paths, so a moved install changes the key; for
+a key that survives a move use `fingerprintTree($dir, ['php', 'json'], $extraFiles)` (every file below `$dir`
+by RELATIVE path + content, sorted, listed with scandir so it works under `phar://`; `$extra` = single files
+under `$dir`) and `fingerprintRelative($base, ...$paths)`. File contents are hashed raw (other line endings =
+another key). Doubles on disk, so a hit is bit for bit the build; crc32 + length + key
+digest checked on read (damaged, short or foreign file = miss and rebuild; disk errors never reach the caller);
+temp file + rename; a new key retires the old file of that name; `zlibLevel` 0 (default, fastest read) to 9.
+Off with `enabled: false`, `MeshSetCache::disabled()`, no directory, or `PHPOLYGON_MESH_CACHE=0` through
+`MeshSetCache::fromEnvironment($dir)`. Measured (2026-11-23, `benchmarks/conforming-stages.php 5 3 cache`,
+5 stages, 265 658 vertices, 21 MB on disk): cold 4.79 s (includes the write), warm 0.08-0.09 s, identical checksum.
+`hits()`/`misses()` for the log. Tests: `MeshSetCacheTest`.
 
 **Colour spaces — material albedo is LINEAR.** The lit shaders multiply light by
 `Material::$albedo` as a linear value and gamma-encode (ACES, then 1/2.2) at the end.
@@ -2448,6 +2988,58 @@ uploads, no extra passes. All are documented in
 | `ScreenSpaceReflections` | Quality enum (Off/Low/High). On OpenGL the `OpenGLSsrPass` runs a 24-step world-space ray-march from the resolved depth buffer (via `OpenGLOffscreenTarget::depthTextureId()`); on Vio the ray-marched pass runs on D3D, Vulkan and Metal; without it (tier Off, OpenGL) `u_ssr_intensity` scales the wetness IBL lobe. |
 | `AntiAliasing::Taa` | Temporal AA. OpenGL ships a real `OpenGLTaaPass` with per-frame Halton jitter on the projection matrix, neighbourhood-clamped composite, and a private history color target. Vio/Metal still fall back to FXAA via `AntiAliasing::fallback()` until their post-process chains are migrated. |
 
+### Shadowed point lights (`GraphicsSettings::$pointShadowLights`)
+
+`PointLight::$castsShadow` lights draw a depth cube around the light. How many per frame is
+`GraphicsSettings::$pointShadowLights` (0..`POINT_SHADOW_LIGHTS_MAX` = 8, default **1**, saved in
+graphics.json only when it is not 1). With 1 nothing changed: one `samplerCube`, the best-ranked
+light only. A light the budget leaves out is lit without a shadow.
+
+- **Ranking** (`Rendering\Shadow\PointShadowPlanner`, pure PHP): `PointLight::$shadowPriority`
+  (higher first), then the nearer influence sphere to the camera (0 inside it), then the nearer
+  centre. Lights outside the view frustum never reach the renderer (`Renderer3DSystem` drops them
+  before the light slots). `PointShadowPlanner::rank()` is the one ranking: the single cube (budget 1,
+  and the fallback without layered targets) takes its first entry, so `shadowPriority` works there too;
+  with equal priorities the winner is chosen by sphere distance, no longer by centre distance alone.
+  `shadowResolution` only applies with several lights. A light keeps its slot while it stays inside the
+  budget (the ranking of the others may change); lights are told apart by position, so a moving light
+  is a new light each frame.
+- **Storage**: more than one light switches the scene programs (define `PHPOLYGON_POINT_SHADOW_ARRAY`,
+  decided when they are built and latched there, so `applySettings()` mid-frame only takes effect at the
+  next frame boundary; a change of the budget between 1 and more rebuilds them) from the cube
+  to ONE depth 2D array with six layers per light (`+X -X +Y -Y +Z -Z`) on the same sampler unit 5, so
+  the sampler budget (12 registers) is unchanged. The shader maps a direction to face and uv itself
+  (cube-map convention), the same depth compare, bias and 6-tap rotated PCF as the cube. php-vio has no
+  cube-map array; without `VIO_FEATURE_RENDER_TARGET_LAYERED` (or when the target cannot be created) the
+  budget is ignored and the single cube remains. Face size: the tier's cube size (shadow resolution / 4,
+  at least 128) capped at 512; `PointLight::$shadowResolution` (or `AddPointLight::$shadowResolution`)
+  lowers it per light to a power of two, down to 64 (small rooms), rendered into the corner of the layer.
+- **Casters**: only the casters whose bounding sphere touches the light's sphere are drawn into a cube
+  (`ShadowCasterGrid` over the frame's individual casters, `InstancedBatchCuller` for batches). The
+  same light-emitting-surface exclusion as the single cube applies.
+- **Cache**: a cube is redrawn only when its light (position, radius, face size) or the set or matrices of
+  the casters inside its sphere changed; the signature is a hash of those. Rooms are static, so a warm
+  frame costs the query, the hash and one sampler fetch set, no depth pass; one moved piece of furniture
+  redraws only the cubes whose sphere contains it. The matrices of individual casters are compared by
+  object identity first (the same `Mat4` objects as last frame keep the grid), instanced batches by the
+  CRC of their packed matrices. `VioRenderer3D::pointShadowStats()` = lights / cubes drawn / cubes kept.
+- **Relative cost** (internal measurement 2026-11-25: synthetic row of 8 rooms with 40 casters each, one
+  RTX 2080, D3D12 and Vulkan, three runs per backend, median frame including readback, unshadowed frame =
+  100 %; the scene is small, so a fixed per-frame cost dominates and these are not scene-independent):
+  the single cube is within a few percent; with the cache warm 4 lights cost about +15 % and 8 lights about
+  +15-25 % (the per-pixel lookups and the per-frame planner/caster query, no depth pass); with every cube
+  redrawn every frame 4 lights cost about +55-65 % and 8 lights about +75-85 %. The cache is what keeps several
+  lights affordable: static rooms should stay warm, and the number of simultaneously MOVING casters inside
+  light spheres is what costs.
+- **Not done**: spot lights still have one shadow map (`renderSpotShadowPass`); a spot array needs the same
+  slot/cache machinery with a perspective map per light and is the follow-up.
+
+### Weather darkness (`Weather::lightDarkness()`)
+
+`Weather::lightDarkness()` (0..1) = max(clamp((cloudCoverage - 0.5) / 0.5) * 0.75, rainIntensity,
+snowIntensity, stormIntensity, fogDensity), clamped: how much the weather darkens the day, for gating
+artificial light (room lamps that switch on when it gets dark enough) independent of the time of day.
+
 ### Anti-patterns
 
 - **Do not** mutate `GraphicsSettings` fields directly - use `with(...)` and
@@ -2527,8 +3119,8 @@ classic per-target build.
 > Phases 1–3 are PHAR-producing and identical across desktop targets of the same
 > variant/build-type. With `--phar PATH`, they run once for the first target and
 > are skipped on every later target (the cached PHAR is reused).
-4. **micro.sfx** — resolve static PHP binary (explicit path → cache
-   `~/.phpolygon/build-cache/` → download from GitHub Release)
+4. **micro.sfx** — resolve static PHP binary (explicit `--micro-sfx` path, else
+   the asset the runtime release publishes now, see "Runtime cache")
 5. **Combine** — concatenate micro.sfx + game.phar into single executable
    (macOS: micro.sfx + a small launcher, see "macOS bundle layout")
 6. **Package** — platform-specific: macOS `.app` bundle with Info.plist,
@@ -2709,11 +3301,46 @@ shows a plain-line status block per app (label = `uploads.<t>.label` or the targ
 name) parsed from this run's `depot_build_*/app_build_*` logs (mtime ≥ start),
 upload MB/s from `/proc/net/dev`, then a per-depot summary (manifest, chunks,
 files, duration) and the log tail on failure. Tested without Steam by
-`docker/tests/steam-upload-test.sh` + `fake-steamcmd.sh`; details in `docker/README.md` §4. Signing (`docker/build-all.sh`): the bare micro.sfx is
-ad-hoc signed before the launcher is appended, with JIT/library entitlements
+`docker/tests/steam-upload-test.sh` + `fake-steamcmd.sh`; details in `docker/README.md` §4. Signing (`docker/build-all.sh`): a copy of the bare micro.sfx (outside the cache,
+passed as `--micro-sfx`) is ad-hoc signed before the launcher is appended, with JIT/library entitlements
 (`allow-jit`, `allow-unsigned-executable-memory`, `disable-library-validation`);
 `MAC_HARDENED=1` adds the hardened-runtime flag. **Unverified on hardware** -
 run a build once on an Apple Silicon Mac.
+
+### Runtime cache
+
+Everything a build downloads from a GitHub release (micro.sfx, vulkan-1,
+d3dcompiler_47, the Steam API library, DXC, a DLSS release) follows one rule
+(`Build\ReleaseAssetCache`): **a cached file is used only while the release still
+publishes what it was made from.**
+
+- Next to every cached file lies `<file>.asset.json` with the published asset
+  (release, name, id, `updated_at`, size, digest). Validity never depends on the
+  file existing, on its mtime or on its content - signing or touching it changes
+  nothing. The digest decides when known (an identical re-published asset stays
+  current), else id + `updated_at` + size. **No sidecar = stale**; a file copied
+  into the cache by hand is replaced (use `--micro-sfx`).
+- Downloads are checked against the release's size and digest and written via a
+  temp file; the sidecar is written last.
+- Release index unreadable (offline, rate limit, a tag being re-published) =
+  the build **fails**, also for optional libraries. `PHPOLYGON_RUNTIME_OFFLINE=1`
+  allows the cached files that have a sidecar of the same release, with a
+  `WARNING ... UNVERIFIED` log line; an index that answers is always obeyed.
+- An asset the release publishes but that cannot be downloaded fails the build
+  (DLSS: warning, built without it). An asset it does not publish is left out
+  (micro.sfx: error), even when a cached copy exists.
+- `phpolygon runtime:fetch <target> [--variant] [--php-version] [--path-file]` runs
+  the same resolution on its own; `docker/build-all.sh` prefetches with it and
+  never writes into the cache. It exports `PHPOLYGON_BUILD_HARNESS`; inside a
+  build image without it (older script, which signed the cache in place) macOS
+  targets are refused until the image is rebuilt.
+- The log says per file `downloaded and cached` or `verified current`, and per
+  runtime the php-vio version. Only a runtime of the build host can say it (it is
+  run, `Build\RuntimeProbe`); for the others the log says `unknown` - the release
+  states no version and the binaries carry no marker that holds across compilers.
+- Cache dir: `$PHPOLYGON_HOME/build-cache`, else `~/.phpolygon/build-cache`.
+  Releases repository: `$SPC_REPO`, else `hmennen90/static-php-cli`. FSR 3 files
+  are pinned by SHA-256 instead.
 
 ### Build classes
 
@@ -2724,7 +3351,9 @@ run a build once on an Apple Silicon Mac.
 | `PharBuilder` | Stages sources (minus external/excluded paths), builds PHAR with custom stub + build id, macOS launcher |
 | `PathGlob` | build.json path patterns (`resources.external` / `resources.exclude`): validation + matching |
 | `Runtime\BundleExtractor` | Stub-side: extract PHAR assets/resources once per build id (marker, atomic, cache fallback with links) |
-| `StaticPhpResolver` | Finds/downloads/caches micro.sfx binary + Windows runtime libs (vulkan-1, d3dcompiler_47, DXC `dxcompiler.dll`/`dxil.dll` from the latest DirectXShaderCompiler release for Shader Model 6, Steam API) |
+| `StaticPhpResolver` | Resolves micro.sfx binary + Windows runtime libs (vulkan-1, d3dcompiler_47, DXC `dxcompiler.dll`/`dxil.dll` from the latest DirectXShaderCompiler release for Shader Model 6, Steam API) through the runtime cache |
+| `ReleaseAssetCache` / `ReleaseAsset` | The one rule for cached release files: identity sidecar, verified download, offline opt-in (see "Runtime cache") |
+| `RuntimeProbe` | Asks a runtime of the build host for its php-vio version |
 | `PlatformPackager` | Creates .app bundle, Linux dir, Windows .exe |
 | `Icon\AppIconConfig` / `Icon\AppIconBuilder` | build.json `icon` + `platforms.<os>.icon`; makes the .ico entries, .icns, Linux PNG and window icon set (see "Application icon") |
 | `Icon\IcoFile` / `Icon\IcnsFile` / `Icon\PeIconWriter` / `Icon\PeImage` | .ico and .icns writers/readers; icon resources in a PE runtime |
@@ -2734,7 +3363,7 @@ run a build once on an Apple Silicon Mac.
 | `BuildVerifier` / `BuildVerification` | Checks a built PHAR / package against build.json (see "Build verification") |
 | `MicroIni` | Encodes build.json `php.ini` as the ini section between micro.sfx and PHAR (see below) |
 | `UpscalerConfig` | Parses/validates build.json `upscalers` (see below) |
-| `NativeUpscalerResolver` | FSR 3 / DLSS runtimes for a target: FidelityFX SDK tag (checksummed) or folder; DLSS plugin from a folder or a private GitHub release; cached; warnings, never a failed build |
+| `NativeUpscalerResolver` | FSR 3 / DLSS runtimes for a target: FidelityFX SDK tag (checksummed) or folder; DLSS plugin from a folder or a private GitHub release; cached; warnings, except a cached DLSS release that cannot be verified (build fails, see "Runtime cache") |
 | `ThirdPartyNotices` | `THIRD-PARTY-NOTICES.txt` next to the binary (AMD MIT text, NVIDIA notices) |
 | `HttpClient` / `StreamHttpClient` | GET without auto-redirect (the resolver decides who gets the token); fake it in tests |
 | `PrebakeProgress` | Progress lines of a pre-bake hook (see "Pre-bake progress and worker pool") |
@@ -2854,7 +3483,7 @@ $remove, $keep, $dryRun)`, or declaratively for external resources in the packag
 ```
 
 - `fsr`: `true` = `amd_fidelityfx_dx12.dll` / `_vk.dll` (MIT) from the FidelityFX SDK tag `v1.1.4` (`PrebuiltSignedDLL/`, fetched raw by tag; the release asset is the whole 470 MB SDK), SHA-256 pinned, cached in `~/.phpolygon/build-cache/upscalers/`. A folder string / `{"path"}` = from there. Windows only, unless a folder has `libamd_fidelityfx_vk.so`.
-- `dlss.plugin`: a folder with `vio_dlss.dll` + `nvngx_dlss.dll`, or `github:owner/repo@tag`: a release of a private repository (`GITHUB_TOKEN` / `GH_TOKEN` / `gh auth token`; a public repository is refused; the token never goes to the redirect host; cached per tag). Linux only with `libvio_dlss.so` + `libnvidia-ngx-dlss.so.*`, otherwise "not supported"; never macOS.
+- `dlss.plugin`: a folder with `vio_dlss.dll` + `nvngx_dlss.dll`, or `github:owner/repo@tag`: a release of a private repository (`GITHUB_TOKEN` / `GH_TOKEN` / `gh auth token`; a public repository is refused; the token never goes to the redirect host; cached, and checked against the release on every build). Linux only with `libvio_dlss.so` + `libnvidia-ngx-dlss.so.*`, otherwise "not supported"; never macOS.
 - `dlss.projectId` -> embedded ini `vio.dlss_project_id`. `EngineConfig::$dlssProjectId` overrides it when set; it must not contradict `php.ini`.
 - Anything missing is a warning, and the game builds without that upscaler.
 - `THIRD-PARTY-NOTICES.txt` lands next to the binary: the AMD MIT text, plus for DLSS NVIDIA's copyright and trademark lines, "This software contains source code provided by NVIDIA Corporation." and the RTX SDK restrictions passed on to users.
@@ -3194,6 +3823,131 @@ Effect2DRegistry::draw($renderer, 'panel_glow', $x, $y, $w, $h, ['u_glow_color' 
   draws +0.01 ms for one effect, +0.03 ms for four; `render2d.effects` 0.018 ms (one) / 0.037 ms (four). Vulkan: GPU frame
   0.80 ms with a run-to-run spread of +-0.04 ms, so one glow did not show; four +0.04 ms, scanlines +0.04-0.05 ms;
   `render2d.effects` 0.039 / 0.062 ms.
+
+---
+
+## Widget accessibility — keyboard focus and screen reader (`PHPolygon\UI\Widget`, `PHPolygon\UI\Accessibility`)
+
+Two independent, opt-in layers on the retained `WidgetTree`. Both are off by default: a tree that is never told
+otherwise reads no extra keys, draws no extra pixel and sends nothing anywhere.
+
+**Keyboard focus** (`$tree->setKeyboardNavigation(true)`):
+- Tab / Shift+Tab walk `getFocusOrder()`: visible, enabled, focusable widgets in document order (Button, Checkbox,
+  Toggle, Slider, Dropdown, TextInput/TextArea, TabView tab bar), wrapping at the ends. `Widget::$focusable` (null = by
+  type) forces it either way; `Widget::$focusOrder` > 0 moves a widget to the front like HTML tabindex.
+  `setFocusScope($subtree)` keeps traversal inside a dialog. Only the shown tab of a `TabView` is reachable.
+- Enter / Space activate (`activate()` fires the mouse's events: `press` + `click`, or flip + `change`). Arrows work
+  inside a slider (`Slider::$keyStep`, default 1/20 of the range), a tab bar and an open dropdown (`highlightedIndex`
+  cursor, Enter commits, Esc cancels). Esc closes an open dropdown, otherwise clears focus. `setArrowsMoveFocus(true)`
+  also lets the arrows move between plain controls.
+- A focused TextInput/TextArea keeps every key except Tab and Esc; typed text and caret keys are untouched.
+- Suppression: a keyboard-focused button does NOT swallow the game's keys (unlike a focused text field); only a key
+  the tree actually used is suppressed for that frame.
+- Focus ring: drawn after the whole tree, only when focus came from the keyboard (`setFocus($w, true)`; a click never
+  shows it), from `FocusStyle` (colour, width, offset, radius); off the widget geometry, clipped to the enclosing
+  `ScrollView`. Focus moving into a scroll view scrolls the widget into view.
+- A host that builds a new `WidgetTree` (or new row widgets) every frame must keep one `FocusState` and pass it as the
+  last constructor argument (one state per tree, never shared between different trees); focus is then re-found by
+  `focusKeyOf()` (explicit `accessibleId`, else the child-index path). `onFocusChange(fn(?Widget $now, ?Widget $before))` reports changes.
+- The game must adopt it: call `setKeyboardNavigation(true)` (Tab, Enter, Space, Esc and the arrows are common game
+  keys, which is why it is not the default) and share a `FocusState` if it rebuilds trees.
+
+**Screen reader** (`AccessibilityBridge` over an `AccessibilitySink`; `VioAccessibilitySink` = php-vio's
+`vio_a11y_update` / `vio_on_a11y_action`):
+- `new AccessibilityBridge(VioAccessibilitySink::forWindow($window), 'Window title', $boundsTransform)`, then
+  `$bridge->sync($tree)` once per frame after layout. `$boundsTransform(Rect): Rect` maps design-space bounds to
+  logical window coordinates (letterboxing, UI scale); identity if null. Gated per feature: without
+  `vio_a11y_update` or with `vio_platform_info()['accessibility']` false the bridge is a silent no-op.
+- `WidgetAccessibilityMapper` ids are the focus keys (stable per position, or `Widget::$accessibleId`); layout
+  containers contribute no node; roles button, check_box, switch, slider, combo_box (+ list_box_option when open),
+  text_input / multiline_text_input, tab_list/tab, progress_indicator, label, image, group (Panel or any widget with an
+  accessibleLabel). Name: `accessibleLabel`, then the widget's own text, then the first tooltip line; description:
+  `accessibleDescription`, else the tooltip. Widgets with no text of their own (icon or flat overlay buttons) need an
+  `accessibleLabel`.
+- Only changed nodes and a changed `focus` are sent (focus rests on `root` when nothing is focused). A rejected update
+  (a mapping bug) switches the bridge off and keeps the message in `getLastError()`.
+- Requests from assistive technology (click, focus, blur, set_value, increment, decrement, expand, collapse) are queued
+  by the `vio_on_a11y_action` callback and applied in the next `sync()` against that frame's tree by node id.
+- `announce(string $text, bool $polite = true)`: two permanent children of the window, a `status` node (polite) and an
+  `alert` node (assertive), whose label is the message; a repeat flips a trailing zero-width space. vio has no `live`
+  property, so whether a platform speaks the change by itself is unverified (see below).
+- Tests are headless: `PHPolygon\Testing\RecordingAccessibilitySink` enforces vio's contract (roles, actions,
+  unique ids, references). One test runs the mapped tree through the real `vio_a11y_update` of a headless window and
+  skips when that is not available; it proves the contract, not what a screen reader says.
+- `Widget::$accessibleRole` overrides the role (any role of `WidgetAccessibilityMapper::ROLES`, unknown names are
+  ignored). A container marked `list`, `list_box`, `menu`, `tree`, `table` reports its rows as `list_item`,
+  `list_box_option`, `menu_item`, `tree_item`, `row` even when a row is a plain layout box (`Repeater` included).
+  `accessibleLabel`, `accessibleDescription`, `accessibleRole`, `accessibleId`, `focusable`, `focusOrder` are on every
+  widget type and round-trip through `WidgetSerializer` and `WidgetCodeGenerator`.
+- A toast like "Research finished" is `$bridge->announce($text)`; it leaves focus alone.
+
+**Several trees per window (layers)** — opt-in, `sync(WidgetTree)` stays the one-tree case with unchanged ids:
+- `$bridge->syncLayers([new AccessibilityLayer($tree, 'panel'), new AccessibilityLayer($dialog, 'dialog', modal: true,
+  label: 'Settings'), ...])`, lowest layer first. `AccessibilityLayer(WidgetTree $tree, string $name, bool $modal = false,
+  ?callable $boundsTransform = null, string $label = '')`; a bare `WidgetTree` in the list is named `layerN` by position
+  (not stable when layers come and go: name them).
+- One window root, one subtree per layer under a node `layer:<name>` (role `pane`, `dialog` when modal); every widget id
+  in it is prefixed `layer:<name>/`. Ids therefore depend on the layer name only, not on position or on the other layers:
+  a layer appearing, vanishing or moving in the order resends the root's child list (plus that layer's nodes when new).
+  Reuse the same name for the same logical layer every frame, also when the tree object is rebuilt. Two layers with one
+  name get `#2`.
+- Modal: every layer below the topmost modal layer is left out of the window's children. This is "not referencing" rather
+  than `disabled`, because vio's update has no way to hide or disable a subtree and a disabled subtree would still be
+  walked by a screen reader. Focus is the focused widget of the topmost visible layer that has one (else the window);
+  requests for nodes of a hidden layer are dropped; requests for a visible node go to that layer's own tree.
+- `boundsTransform` of a layer maps its tree into the space of the bridge's transform; the bridge's transform is applied
+  after it. `announce()` stays global (two children of the window root).
+- Limit: php-vio's update adds and replaces nodes but has no removal (src/vio_a11y.c, checked 2026-11). A removed or hidden
+  layer is detached from the root's children, so assistive technology cannot reach it, but its nodes stay allocated in
+  vio's table for the life of the window (a returning layer reuses them). Layer names should come from a bounded set.
+- Verified headlessly with `RecordingAccessibilitySink` only (`tests/UI/Accessibility/AccessibilityLayersTest`).
+
+**Test doubles a game can use** (in `src/Testing`, so they are vendored; the engine's `tests/` are not):
+`PHPolygon\Testing\RecordingAccessibilitySink` (records `updates`, keeps the merged `tree`/`root`/`focus`, enforces vio's
+contract, `refuse = true` makes `update()` answer false, `request($id, $action, $value)` plays an action from assistive
+technology, `sentIds($i)`) and `PHPolygon\Testing\ScriptedInput` (non-final `InputInterface`: `press`, `release`, `hold`,
+`repeat`, `type`, `setMouse`, `clickMouse`, `setScroll`, `endFrame()` clears the one-frame state).
+
+**Text size in the immediate-mode `UIContext`** — opt-in, `$ui->setTextScale($settings->textScale)`:
+- Clamped 0.75..3.0 (like `AccessibilitySettings`). `getStyle()` then returns the style with the scaled `fontSize`
+  (`getBaseStyle()` the unscaled one; `setStyle()` takes the unscaled one and re-applies the scale). Everything the widgets
+  derive from `fontSize` scales with it: label/button/checkbox/dropdown/text field/slider/progress/panel heights, auto-sized
+  label and horizontal-button widths, text area line height and wheel steps. Paddings, borders and region widths stay.
+- Fixed width rule: a button (given a width, or filling a vertical region) and a dropdown keep their width; their text
+  shrinks to fit (shrink-to-fit by measuring) but never below the unscaled size, so at the limit it overflows exactly as it
+  does at 1.0. Auto-sized horizontal buttons grow instead. Text fields clip as before. Sizes the caller passes explicitly
+  (`wrapButton($fontSize)`, `fitButtonLabels($minFontSize)`, hand-drawn text) are used as given.
+- `getTextScale(): float` and `textScale(): TextScale` give the game the effective factor for its own text
+  (`font()`, `measure()`, `box()`). At 1.0 (default) `getStyle()` is the same object and the draw calls are identical to
+  the code before the option existed (md5 of a recorded scene compared on the old code, 2026-11-16).
+- A game that lays out on hard-coded rectangles still has to give the grown text room itself (see Text size above).
+- RTL: the engine has no mirroring renderer (only `UIContext::$rtlMirrorWidth` for hit-tests); a game's own mirroring
+  decorator using `ForwardsEffects` must mirror `drawEffect()` itself by overriding it.
+
+**Text size** (`AccessibilitySettings::$textScale`, 0.75..3.0, default 1.0, saved with the accessibility settings):
+- `WidgetTree::setTextScale($settings->textScale)` multiplies the font size of all widget text (`UIStyle::withTextScale`);
+  widgets that size from their text, wrapped text and the tooltip grow, fixed-size widgets and widgets with their own
+  `styleOverride` do not. At 1.0 the style object is the same and layout and draw calls are identical.
+- It composes with `UIScale` (screen size) rather than replacing it: `ScaledRenderer2D` multiplies the font size it is
+  asked for, which already includes the text factor.
+- A game on a fixed design grid (every rectangle at hard-coded pixel coordinates) cannot reflow: scaling only its text
+  overflows its boxes. For those games `PHPolygon\UI\TextScale` is the API: `fromSettings()`, `->factor`, `font()`,
+  `box()`, `measure()` / `measureBox()` (measure at the scaled size), `capped($max)` for spots with no room, `apply($style)`.
+  Giving the text room is the game's layout work; the engine cannot do it for a fixed grid.
+
+**Rebinding and colour vision**
+- `InputBinding` has `MOD_SHIFT/CONTROL/ALT/SUPER` bits (`InputBinding::key(258, MOD_SHIFT)`): the binding fires while
+  those modifiers are held; 0 ignores modifiers as before. Saved overrides gain a `modifiers` field only when set.
+  `KeyCapture::start(withModifiers: true)` captures them, `KeyLabel` prints `Shift+Tab`. `InputMap::exportOverrides()` /
+  `importOverrides()` already carried the player's rebinds as a plain array (game stores it), with reserved keys,
+  locked actions, conflict policy and a bindable filter.
+- The engine hands colour-vision correction to `$engine->renderer2D` only if it is an `EffectRenderer2DInterface`
+  (`GraphicsSettingsManager::applyToRenderer()`). A game decorator that wraps the renderer must implement it; the
+  `ForwardsEffects` trait does that by forwarding, and after swapping the renderer call `applyToRenderer()` once.
+- Not verified on a real screen reader (Narrator, NVDA, VoiceOver, Orca). Open php-vio wishes: a `live` node property
+  (polite / assertive) for `announce()`, `selected` (tabs, list options) and `expanded` (combo box) instead of the
+  `checked` stand-in, and node removal (src/vio_a11y.c has none that a grep finds; the bridge only unlinks a gone
+  widget from its parent's children, so its node stays unreferenced in vio's table).
 
 ---
 
@@ -3871,6 +4625,13 @@ $menuPlayer->adopt($handoffs[0]);                 // the new owner fades it out 
   on the player's clock (amplitude-linear, separate down/up times) – for code
   that runs where `AudioManager::update()` does not tick yet, or per stem.
   Never duck the same reason in both places.
+- `preload()` loads every stem and, on a backend that opens at the first play (php-vio), warms it:
+  `AudioManager::warm(...$clipIds)` (no ids = does nothing, so a spread empty list opens nothing;
+  `warmAll()` = every loaded clip) calls
+  `WarmableAudioBackendInterface::warm()`; `VioAudioBackend` then keeps ready `VioSound` instances that the
+  next play consumes (re-loading a clip id drops them; `warm($id, $copies)` for overlapping plays). Before this
+  `load()` only noted the path and every play ran `vio_audio_load` inside the frame (2.1-2.4 ms for a 3 MB,
+  60 s stereo Vorbis file, 2026-11-23, offline engine, warm disk cache). `loadClip()` keeps its signature.
 - `release()` stops silent stems and stops driving the rest; `reset()` starts
   a new run (loaded clips stay). Marks, gains and the composition belong to
   the game.
@@ -4348,6 +5109,69 @@ would otherwise block the main thread for >5 s, so Linux compositors
 startup work (font atlas pre-warming, large content generation, Steam
 runtime handshake, etc.) on slow GPUs (e.g. Intel HD 3000 + Mesa).
 
+### Warm-up tasks (`Runtime\Warmup`)
+
+Start-up work that only makes the game faster later (bake a cache, open audio, warm a pipeline) is registered as
+tasks. The engine runs them **after `onInit`, before `Scheduler::boot()` / the first update**, behind the splash and in
+slices of a time budget, so the splash keeps moving. Nothing here knows a game: ids and label keys are opaque.
+
+```php
+$engine->onInit(function (Engine $e) {
+    $e->addWarmupTask(new CallbackWarmupTask(
+        'paths',
+        static function (): \Generator {          // a generator = work in slices
+            foreach ($regions as $r) { bakePaths($r); yield; }   // yield 0.5; = "half done"
+        },
+        labelKey: 'loading.warm.paths',           // game-side key, null = "Warming up"
+        weight: 3.0,                              // share of the bar, relative to the others
+    ));
+    $e->addWarmupTask(new CallbackWarmupTask('audio', fn() => $e->audio->warm(...$ids), 'loading.warm.audio', 1.0, ['paths']));
+});
+```
+
+- **Contract (`WarmupTask`):** `id()`, `labelKey()`, `weight()` (> 0), `dependsOn()`, `run(): ?\Generator`. A task is a
+  **pure acceleration**: the game must work unchanged when it never runs (opt-out, failure, window closed), so it must not
+  be the only place something is initialised. `CallbackWarmupTask` wraps a closure; a returned generator is sliced, any
+  other return value means done.
+- **`WarmupRunner`** (pull-based like `LoadingSequence`; `Engine::warmup()` is the engine's own instance):
+  `step($budgetSeconds): bool` runs units until the budget is used and **always at least one** (a unit = one atomic task or
+  one slice of a generator; a unit cannot be interrupted, so a longer one overruns the budget and `results()` keeps the
+  longest unit of every task). `fraction()` (0..1, weighted, never backwards, 1.0 only when the work ran to its end),
+  `currentTask()` / `labelKey()` (running or next), `onProgress(fn(float, ?string, ?string))` (once per `step()`),
+  `results()` (status, seconds, longest unit, error/skip reason), `drain()` (to the end, no budget), `cancel()` (destroys
+  the running generator so its `finally` runs, skips the rest). The clock is a `\Closure(): float` for tests.
+  A generator that yields a float reports its own fraction (clamped to [last, 1]); a generator needs one more slice after its
+  last `yield` to end.
+- **Order and failure:** registration order, dependencies first (stable). An exception from `run()` or from a slice is
+  logged (`warmup: task 'x' failed: ...`) and ends that task only; dependents, unknown dependencies and cycles are skipped
+  and logged. Failed and skipped weight counts as passed so the bar reaches its end. A progress listener that throws is
+  dropped. One summary line per run (`warmup: 3 done, 0 failed, 0 skipped in 0.412 s (longest unit 6.1 ms)`). Tasks cannot
+  be added once the first `step()` ran.
+- **Engine drive:** splash path = one `step(EngineConfig::$warmupFrameBudget)` plus one splash frame per loop, the bar
+  runs from where `onInit` left it up to 0.98, the label is `warmupLabelResolver(labelKey)` or "Warming up". The frame
+  budget (default 8 ms) is a chosen value, not measured; the splash draw comes on top. skipSplash / no onInit: `pollEvents()`
+  between slices, no frame; headless: `drain()`. The window closing cancels what is left.
+  The engine always runs what is pending right after `onInit`: a game whose own screen should show the progress drives
+  `Engine::warmup()` from an **`onInit` generator** (one `step()` per `yield`); a screen that is drawn in the game loop
+  finds nothing left. What was finished is not run again, and with no tasks registered (or all done) the engine touches
+  neither splash, log nor clock.
+- **Opt-out:** `EngineConfig::$warmupEnabled = false` or env `PHPOLYGON_WARMUP=0|off|false|no`: no task runs (logged,
+  tasks report `skipped`).
+- **Limits:**
+  - The engine splash loads no CJK font, so a resolved label in CJK shows `.notdef` boxes; such a game draws the label on
+    its own screen from `Engine::warmup()->labelKey()`.
+  - With `setSplashTasks()` the label under the bar is suppressed, so the warm-up label does not show; if
+    `completeSplashTasks()` already filled the bar, it does not move during the warm-up (and "Starting..." sets it to 0.98, as before).
+  - One splash present per `step()`: with vsync that is about one frame of work per frame time, so the warm-up takes
+    roughly twice its raw work time (estimate, not measured).
+  - `addWarmupTask()` after the first step throws `LogicException`: a programming error, deliberately not isolated.
+  - `warmRender()` inside a task warms the 2D side (glyph atlases, textures) only; there is no engine call that warms a
+    game's lazily compiled 3D programs (`$lazy`, proc modes) behind the splash.
+- Tests: `WarmupRunnerTest` (fake clock: budget, isolation, order, monotone bar, cancel), `EngineWarmupTest` (headless
+  engine: no tasks = unchanged, after `onInit`, opt-outs), `SplashWarmupTest` (`native-gpu`: offscreen vio window, the
+  splash drive, one slice per frame, before the first update; vio offscreen window with `offscreenHardware` false, so the
+  software adapter by that setting (adapter name not logged, 2026-11-23). It proves the drive order, not GPU behaviour).
+
 ### Loading screens of a game (`Runtime\LoadingSequence`)
 
 The splash above belongs to `onInit`. For a loading screen of the game's own (entering a level, loading a
@@ -4798,6 +5622,71 @@ class MyGameTest extends TestCase {
 than pixel-comparing (no GPU in CI). Update snapshots with
 `PHPOLYGON_UPDATE_SNAPSHOTS=1 vendor/bin/phpunit`.
 
+### Running the tests
+
+`scripts/test.ps1` (Windows; run it with `pwsh -ExecutionPolicy Bypass -File` where scripts are
+restricted) / `scripts/test.sh` (POSIX) run the whole suite in three parts and return one exit code:
+1. everything except the groups `gpu` and `timing` in parallel with ParaTest (`-Processes`, default 6),
+2. the `gpu` group (without `timing`) in parallel on the hardware GPU (`-GpuProcesses`, default 6), the
+   GPU lock `D:\PhpstormProjects\.gpu.lock` (`PHPOLYGON_GPU_LOCK`) taken once around the whole part,
+3. the `timing` group alone in one PHPUnit process.
+
+```
+scripts/test.ps1                              # full run
+scripts/test.ps1 -GpuProcesses 2 -Filter Geometry
+scripts/test.ps1 -Adapter all                 # gpu part on the RTX, then on the Intel iGPU
+scripts/test.ps1 -NoGpu                       # without the gpu part
+scripts/test.ps1 -RequireGpu                  # fail instead of skipping when there is no hardware adapter
+PROCESSES=4 GPU_PROCESSES=2 FILTER=Geometry scripts/test.sh   # POSIX
+```
+
+- **Render tests never run on a software adapter locally** (WARP, 'Microsoft Basic Render Driver',
+  llvmpipe). `tests/bootstrap.php` sets `VIO_D3D_HEADLESS_HARDWARE=1` (every headless D3D context, also the
+  ones tests open with `vio_create()` themselves, stays off WARP); `VioTestContext::create()` skips when it
+  nevertheless got a software context; the scripts probe the adapter first and skip the gpu part with a
+  message (`-RequireGpu` / `REQUIRE_GPU=1`: fail). With `CI` / `GITHUB_ACTIONS` set the software adapter is used
+  as before (`-SoftwareGpu` is only honoured there). `PHPOLYGON_TEST_SOFTWARE=1` lifts the rule for a
+  deliberate local run. `PHPOLYGON_TEST_VIO_ADAPTER=<name part or index>` picks the adapter for EVERY
+  `vio_create()` call of the run, the tests' own included: `tests/bootstrap.php` loads
+  `tests/vio_adapter_shim.php`, which defines a `vio_create()` per test namespace (and the src namespaces that
+  open contexts) that adds the `adapter` option when a call sets none (php-vio has no environment variable for
+  it). A new namespace that calls `vio_create()` unqualified has to be added to the shim.
+- **Adapter option.** `scripts/test.ps1 -Adapter nvidia|intel|all` (`ADAPTER=` in `test.sh`; default `nvidia` =
+  the machine's preferred discrete adapter): `intel` runs the gpu part on the Intel iGPU, `all` runs it once per
+  hardware adapter, one after the other under one GPU lock each, and reports per adapter. The timing group
+  always runs once, on the default adapter.
+- **Intel UHD 630** (measured 2026-11-25, php-vio 2.45.0, D3D12, 511 tests, all green, 52 skipped): 2 workers
+  8:00, 4 workers 5:58 twice, 6 workers 2:53 and 2:40, 8 workers 2:46 (the first runs also filled the shader
+  cache; `VioAutomaticOmissionTest` alone took 267 s cold, `VioNativeUpscalerTest` ~110 s warm). What the iGPU
+  lacks, each skipped by a capability probe with a message: mesh shaders (`VioMeshShaderPathTest`,
+  `VioBindlessMaterialsTest` mesh path), inline ray tracing (`VioRayTraced*`, `VioRt*`), DLSS (NVIDIA only),
+  work graphs (`GpuParticleBurstTest`). The layered point-shadow target (`VioMultiPointShadowTest`) runs and
+  passes. Its frame of `VioEngineFrameOrderTest` differs from the RTX one in 2432 of 57600 pixels by at most 15
+  per channel (checked by eye, same image) and has its own md5 in the adapter table.
+- **References per adapter class.** The GPU tests hold no reference images: they assert measured numbers
+  (columns, jump counts, brightness) with margins, and these hold on the RTX 2080 and on the CI software
+  adapter alike. A number that differs by adapter goes into a table keyed by `GpuPolicy::adapterClass()`
+  (`software`, `hardware-nvidia`, `hardware-amd`, `hardware-intel`, `hardware-apple`, `hardware-other`) and is
+  read with `GpuPolicy::reference($table)` (`default` entry as fallback; no entry = no reference: skip or mark
+  incomplete, never create one blindly). Tests that assert software-adapter behaviour
+  (`VioNativeUpscalerTest` WARP note, `VioRendererUpscalerFallbackTest`,
+  `OffscreenWindowTest::testTheSoftwareAdapterStaysAvailable`) skip locally and run in CI.
+- GPU part measured 2026-11-25 (RTX 2080, php-vio 2.45.0, D3D12 hardware, 507 tests): 1 process 16:49, 6 processes
+  5:03 and 5:06; 8 processes 5:04 (no gain, one timing assertion failed). The longest class
+  (`VioNativeUpscalerTest`, ~210-256 s) bounds the part. Runs with 2 and 4 processes landed at 9-11 min only
+  because other jobs were using the machine at the same time: take the GPU lock for timing runs.
+  Full `scripts/test.ps1`: 8:45-9:06 (against ~48 min serial on the software adapter).
+- `#[Group('gpu')]` – every test class that opens a vio context or a window. Each ParaTest worker opens its
+  own headless contexts. New render tests get the group; plain `vendor/bin/phpunit` still runs everything.
+- `#[Group('timing')]` – tests with wall-clock limits or child-process liveness; they fail under full
+  CPU load (16 processes broke them). A class in both groups runs in the serial part. Tag a new test of that
+  kind the same way.
+- `native-gpu` and `font-vrt` keep their meaning (pixel baselines of the target GPU, FreeType snapshots).
+- Parallel safety: no fixed file, port or temp path shared between tests (use `sys_get_temp_dir()` plus a
+  random suffix, as `LogTest` does) and no helper class that lives in another test's file (autoload it
+  from its own file under `tests/`). A test that cannot follow that goes into a serial group.
+- CI still calls `vendor/bin/phpunit` directly: the workflows were not switched to ParaTest.
+
 ### Anti-patterns
 
 - **Do not** add VRT tests for legitimately animated content. Mask the
@@ -4867,6 +5756,7 @@ own thresholds or sink, in any mode (no sink given = `game.log`).
 $config = new EngineConfig(frameSpikes: new FrameSpikeRecorder(
     sink: $myLog->write(...), floorMs: 33.0, medianFactor: 2.5, ringSize: 240,
     warmupFrames: 30, minLineIntervalSeconds: 1.0, maxLines: 1000,
+    alwaysMs: 100.0,   // hard floor, 0 = off (default): judged in warm-up and right after resume()
 ));
 $engine->frameSpikes?->addContext(fn () => ['area' => $area, 'dialog' => $open]); // only runs for a written line
 FrameSpikeRecorder::note('save', 1, $elapsedNs);       // from anywhere; with time it can become the cause
@@ -4874,7 +5764,15 @@ $engine->frameSpikes?->suspend(); /* load */ $engine->frameSpikes?->resume();   
 ```
 
 - A frame = loop start to loop start (`GameLoop` calls `frame()`), so update ticks, render,
-  present, events and the FPS cap all count. `Engine::$frameTimesMs` stays render-only.
+  present, events and the FPS cap all count. `Engine::$frameTimesMs` stays render-only (the thermal
+  and adaptive controllers read it; `renderTimesMs()` is its explicit name). The whole interval is
+  `Engine::frameIntervalsMs()` (last 60, oldest first) / `lastFrameIntervalMs()`, from `GameLoop`: one raw
+  sample per loop top (time since the previous top = the whole previous frame); the first sample is the loop's
+  start-up (about zero), work before `run()` is in none, a blocking load inside a frame is one long interval
+  (the dt clamps do not touch it), and inside onUpdate/onRender "last" is the previous frame.
+- `alwaysMs` (off by default, 0.0): a frame at or over it is judged even during warm-up, and `resume()`
+  (with it set) starts the first frame after a suspend at the resume call instead of dropping it; that
+  partial frame counts only when it reaches `alwaysMs`, its sections/notes restart at the resume call.
 - Spike: ≥ max(`floorMs`, `medianFactor` × median of the ring). The median is computed only
   for frames ≥ the floor and at most every 30 frames. Below `warmupFrames` nothing is judged
   (the summary's `max` still shows it). Above the rate limit spikes only count (`suppressed=` on
@@ -4897,9 +5795,10 @@ $engine->frameSpikes?->suspend(); /* load */ $engine->frameSpikes?->resume();   
   thermal and adaptive ticks, the recorder itself, including last frame's line).
 - `cause`: GC or the largest timed note when it explains at least half of the excess over the
   median, else the largest section. A count-only note appears in the line, never as the cause.
-- Engine notes: `shader` (`VioRenderer3D`, `OpenGLRenderer3D`), `pipeline` (lazy PSO in `VioRenderer3D`; the
-  post-process passes create theirs outside it and are not counted), `audio` (`vio_audio_load` in
-  `VioAudioBackend`), `grass` (cells built in `GrassSystem`). `gpu_ms` trails by 1-2 frames.
+- Engine notes: `shader` (`VioRenderer3D`, `OpenGLRenderer3D`), `pipeline` (lazy PSO in `VioRenderer3D`, every
+  opaque/transparent pipeline goes through `createPipeline()`; the post-process passes create theirs outside it
+  and are not counted), `upload` (a lazy mesh or texture upload in `VioRenderer3D`, also the CPU interleave),
+  `audio` (`vio_audio_load` in `VioAudioBackend`), `grass` (cells built in `GrassSystem`). `gpu_ms` trails by 1-2 frames.
 - Percentiles come from a fixed histogram of every judged frame (0.25 ms to 50 ms, 5 ms to 1 s;
   upper bucket edge). The summary is written by `finish()`, from `Engine::shutdown()` and a
   shutdown function; a killed process leaves none. Sink and context exceptions are swallowed.

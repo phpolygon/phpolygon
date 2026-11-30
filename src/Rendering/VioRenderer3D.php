@@ -40,7 +40,11 @@ use PHPolygon\Rendering\PostProcess\VioShadowDebugPass;
 use PHPolygon\Rendering\PostProcess\VioTaaPass;
 use PHPolygon\Rendering\Quality\AntiAliasing;
 use PHPolygon\Rendering\Quality\ShadowCascades;
+use PHPolygon\Rendering\Quality\ShaderQuality;
 use PHPolygon\Rendering\Quality\UpscalerDispatch;
+use PHPolygon\Rendering\Shadow\PointShadowPlanner;
+use PHPolygon\Rendering\Shadow\PointShadowSlot;
+use PHPolygon\Rendering\Shadow\ShadowCasterGrid;
 use VioContext;
 use VioCubemap;
 use VioMesh;
@@ -539,6 +543,39 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
     private const SHADOW_ORTHO_SIZE = 60.0;
 
     /**
+     * Several shadowed point lights (GraphicsSettings::$pointShadowLights > 1): one depth
+     * 2D-array target, six layers per light, on the same unit 5 as the single cube (the
+     * program is built for one or the other, see pointShadowArrayMode()). Largest face size
+     * of the array; a light's own hint may lower it.
+     */
+    private const POINT_SHADOW_ARRAY_MAX_FACE = 512;
+    private ?PointShadowPlanner $pointShadowPlanner = null;
+    private ?VioRenderTarget $pointShadowArray = null;
+    private int $pointShadowArrayFace = 0;
+    private int $pointShadowArrayLayers = 0;
+    private bool $pointShadowArrayFailed = false;
+    private ?bool $pointShadowArrayFeature = null;
+    /** Whether the built scene programs read the depth array (null until they are built). */
+    private ?bool $pointShadowProgramArray = null;
+    /** The array target is released at the next frame boundary (budget or tier changed). */
+    private bool $pointShadowArrayDirty = false;
+    /** @var list<PointShadowSlot> The lights holding a cube this frame (array mode). */
+    private array $pointShadowSlots = [];
+    /** Cubes rendered / reused in the last frame (array mode), for tests and the profiler. */
+    private int $pointShadowRendered = 0;
+    private int $pointShadowReused = 0;
+    /**
+     * The frame's individual local-light casters, kept while the same matrices come again:
+     * [mesh id, matrix, sway, dapple, token] per caster and the grid over their spheres.
+     *
+     * @var list<array{0: string, 1: Mat4, 2: bool, 3: float, 4: string}>
+     */
+    private array $pointCasterRecords = [];
+    private ?ShadowCasterGrid $pointCasterGrid = null;
+    /** @var \WeakMap<Mat4, string>|null */
+    private ?\WeakMap $matrixTokens = null;
+
+    /**
      * Visibility of whole instanced batches: out-of-view batches leave the
      * colour passes, batches that cannot reach a shadow map leave the shadow
      * passes - one sphere test per batch and pass, before anything is resolved.
@@ -925,8 +962,15 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
                 || $previous->occlusionCulling !== $settings->occlusionCulling
                 || $previous->rayTracedShadows !== $settings->rayTracedShadows
                 || $previous->rayTracedReflections !== $settings->rayTracedReflections
-                || $previous->rayTracedGi !== $settings->rayTracedGi)) {
+                || $previous->rayTracedGi !== $settings->rayTracedGi
+                || ($previous->pointShadowLights > 1) !== ($settings->pointShadowLights > 1))) {
             $this->shaderRebuild = true;
+        }
+        if ($previous->shadowQuality !== $settings->shadowQuality || $previous->pointShadowLights !== $settings->pointShadowLights) {
+            // The slots live in a target sized for the tier and the budget: released at the
+            // next frame boundary (applyDeferredSettings), the slots forgotten with it.
+            $this->pointShadowArrayDirty = true;
+            $this->pointShadowPlanner?->invalidate();
         }
 
         // Effects switched off are compiled out of the mesh programs (EffectSwitches).
@@ -1212,6 +1256,13 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             $this->temporalSupported = false;
             fwrite(STDERR, "[VioRenderer3D] motion-vector shaders unavailable, temporal AA is off: {$e->getMessage()}\n");
             return false;
+        }
+        // Variants compiled before the first temporal frame (the grid-less base twin among them)
+        // lack their motion twin: a pipeline built on the missing program is a native crash.
+        foreach (array_keys($this->shaderCache) as $id) {
+            if (str_starts_with((string) $id, 'default_mrt@')) {
+                $this->ensureVariantCompiled(substr((string) $id, strlen('default_mrt@')));
+            }
         }
         return true;
     }
@@ -1736,6 +1787,13 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
      */
     private function applyDeferredSettings(): void
     {
+        if ($this->pointShadowArrayDirty) {
+            $this->pointShadowArrayDirty = false;
+            $this->pointShadowArray = null;
+            $this->pointShadowArrayFace = 0;
+            $this->pointShadowArrayLayers = 0;
+            $this->pointShadowPlanner?->invalidate();
+        }
         if ($this->shaderRebuild) {
             // A setting compiled into the programs changed (bindless materials, ray
             // query): drop every program and pipeline and compile anew. The lazily
@@ -4692,13 +4750,11 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         $this->variantUniformsUploaded = [];
         // New materials may need a left-out path: rebuild before anything is drawn.
         $this->refreshAutoOmissions(true);
+        // A changed point light budget changes which way the mesh programs are built.
+        $this->syncGridSkip();
         $this->profilesThisFrame = ShaderProfiles::names() !== [] && $this->activeShaderId() === 'default';
         // While a surface cut runs the base program is the one that may discard.
-        $this->frameBaseVariant = ProcModeShaderRegistry::surfaceCutActive()
-            && $this->activeShaderId() === 'default'
-            && $this->ensureVariantCompiled(ProcModeShaderRegistry::SURFACE_CUT_VARIANT)
-            ? ProcModeShaderRegistry::SURFACE_CUT_VARIANT
-            : ProcModeShaderRegistry::BASE_VARIANT;
+        $this->frameBaseVariant = $this->chooseFrameBaseVariant(count($pointLights));
         $this->sceneVariant = $this->frameBaseVariant;
         if ($this->frameBaseVariant !== ProcModeShaderRegistry::BASE_VARIANT) {
             $this->variantUniformsUploaded[$this->frameBaseVariant] = true;
@@ -5202,6 +5258,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             return;
         }
         $this->shadersWarmed = true;
+        $this->pointShadowProgramArray = $this->wantsPointShadowArray();
         try {
             $this->initShaders($onProgress === null ? null : $onProgress(...));
             $failure = $this->warmProgress?->failure();
@@ -5252,6 +5309,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         // After the unit count is known: the pyramid takes the highest unit.
         $this->hizUnitBuilt = $this->settings->occlusionCulling ? $this->hizUnit() : -1;
         $this->refreshAutoOmissions(false);
+        $this->builtGridSkip = $this->gridSkipMode();
         // The total of the progress display, fixed before the first compile.
         $this->warmProgress = $onProgress !== null ? new ShaderWarmProgress($this->warmPlan(), $onProgress) : null;
         try {
@@ -5433,7 +5491,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             $fragSrc = $this->meshFragmentSource();
         }
         if (ProcModeShaderRegistry::instanceParamsEnabled()
-            && in_array($id, ['default', 'default_mrt', 'default_mrt_mv', 'shadow', 'gbuffer', 'depth', 'minimap'], true)) {
+            && in_array($id, ['default', 'default_mrt', 'default_mrt_mv', 'shadow', 'gbuffer', 'depth', 'minimap', 'unlit'], true)) {
             $vertSrc = self::withDefine($vertSrc, 'PHPOLYGON_INSTANCE_PARAMS');
         }
         if (in_array($id, ['default', 'default_mrt', 'default_mrt_mv'], true)) {
@@ -5466,6 +5524,16 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         if ($cutout) {
             $variant = substr($variant, 0, -strlen(self::CUTOUT_SUFFIX));
         }
+        // '+nogrid': any program (a game's own variant too) without the light grid.
+        $gridlessSuffix = str_ends_with($variant, self::NOGRID_SUFFIX);
+        if ($gridlessSuffix) {
+            $variant = substr($variant, 0, -strlen(self::NOGRID_SUFFIX));
+        }
+        // '+grid': the program WITH the light grid, where the programs are built without it by default.
+        $gridSuffix = str_ends_with($variant, self::GRID_SUFFIX);
+        if ($gridSuffix) {
+            $variant = substr($variant, 0, -strlen(self::GRID_SUFFIX));
+        }
         // 'profile:<name>': the base program without the paths the profile leaves out.
         $profileOmit = [];
         if (str_starts_with($variant, self::PROFILE_PREFIX)) {
@@ -5474,7 +5542,25 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         }
         // The surface-cut program is the base program with discards allowed.
         $cut = $variant === ProcModeShaderRegistry::SURFACE_CUT_VARIANT;
-        if ($cut) {
+        // The Lite tier's program: the base program, reduced (and with discards allowed
+        // while a surface cut runs).
+        $lite = $variant === ProcModeShaderRegistry::LITE_VARIANT || $variant === ProcModeShaderRegistry::LITE_CUT_VARIANT;
+        if ($variant === ProcModeShaderRegistry::LITE_CUT_VARIANT) {
+            $cut = true;
+        }
+        // The grid-less twin of the base program (see LightGridGate).
+        $gridTwin = $variant === ProcModeShaderRegistry::NOGRID_VARIANT || $variant === ProcModeShaderRegistry::NOGRID_CUT_VARIANT;
+        $gridless = $gridTwin || $gridlessSuffix;
+        if ($variant === ProcModeShaderRegistry::NOGRID_CUT_VARIANT) {
+            $cut = true;
+        }
+        // The program with the grid in a renderer that builds without it (see gridSkipMode()).
+        $gridProgram = $variant === ProcModeShaderRegistry::GRID_VARIANT || $variant === ProcModeShaderRegistry::GRID_CUT_VARIANT;
+        if ($variant === ProcModeShaderRegistry::GRID_CUT_VARIANT) {
+            $cut = true;
+        }
+        $withGrid = $this->builtGridSkip ? ($gridProgram || $gridSuffix) : !$gridless;
+        if ($cut || $lite || $gridTwin || $gridProgram) {
             $variant = ProcModeShaderRegistry::BASE_VARIANT;
         }
         $source = ProcModeShaderRegistry::spliceGlsl(
@@ -5486,10 +5572,14 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         foreach ($variantDefines as $define) {
             $source = self::withDefine($source, $define);
         }
-        foreach (array_unique([...$this->autoOmit, ...$profileOmit, ...$this->effectOff]) as $define) {
+        $liteOmit = $lite ? ShaderPath::liteOmissions() : [];
+        foreach (array_unique([...$this->autoOmit, ...$profileOmit, ...$this->effectOff, ...$liteOmit]) as $define) {
             if (!in_array($define, $variantDefines, true)) {
                 $source = self::withDefine($source, $define);
             }
+        }
+        if ($lite) {
+            $source = self::withDefine($source, 'PHPOLYGON_LITE');
         }
         if ($cut) {
             $source = self::withDefine($source, 'PHPOLYGON_SURFACE_CUT');
@@ -5502,6 +5592,9 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         }
         if (ProcModeShaderRegistry::pointShadowAvailable()) {
             $source = self::withDefine($source, 'PHPOLYGON_POINT_SHADOW');
+            if ($this->pointShadowArrayMode()) {
+                $source = self::withDefine($source, 'PHPOLYGON_POINT_SHADOW_ARRAY');
+            }
         }
         if (ProcModeShaderRegistry::cloudShadowMapAvailable()) {
             $source = self::withDefine($source, 'PHPOLYGON_CLOUD_SHADOW_MAP');
@@ -5519,12 +5612,18 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         if ($this->hemiSpecular > 0.0) {
             $source = self::withDefine($source, 'PHPOLYGON_HEMI_SPECULAR');
         }
-        if (($this->settings->rayTracedShadows || $this->settings->rayTracedReflections || $this->settings->rayTracedGi) && $this->rayQueryAvailable()) {
+        if (!$lite && ($this->settings->rayTracedShadows || $this->settings->rayTracedReflections || $this->settings->rayTracedGi) && $this->rayQueryAvailable()) {
             $source = self::withDefine($source, 'PHPOLYGON_RAY_QUERY');
             // GL_EXT_ray_query needs GLSL 460.
             $source = (string) preg_replace('/^\s*#version[^\n]*\n/', "#version 460 core\n#extension GL_EXT_ray_query : require\n", $source, 1);
         }
-        if ($this->lightGridSupported()) {
+        // Not in the Lite program: a fragment shader that touches a storage buffer (a UAV on
+        // Direct3D) loses the early depth test there, so every hidden fragment of an opaque pass
+        // is shaded (measured: 5 ms -> 52 ms on an integrated GPU with nothing else in the shader).
+        // Lite lights with the nearest of the uniform lights instead.
+        // The grid-less twin leaves it out for the same reason: a frame of at most eight
+        // point lights reads the uniform array only.
+        if (!$lite && $withGrid && $this->lightGridSupported()) {
             $source = self::withDefine($source, 'PHPOLYGON_LIGHT_GRID');
             if ($this->fragmentStorageSharesTargets()) {
                 $source = self::withDefine($source, 'PHPOLYGON_UAV_SHARE_TARGETS');
@@ -5543,9 +5642,17 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             return $source;
         }
         $source = self::withDefine($source, 'PHPOLYGON_BINDLESS_MATERIALS');
-        return $fragment
-            ? (string) preg_replace('/^(\s*#version[^\n]*\n)/', "$1#extension GL_EXT_nonuniform_qualifier : require\n", $source, 1)
-            : $source;
+        if (!$fragment) {
+            return $source;
+        }
+        // The table's `layout(set = 1, binding = N)` needs 420pack under #version 410. The light
+        // grid block adds it too; a program without the grid (the grid-less twin, PHPOLYGON_LIGHT_GRID=0)
+        // must bring it itself, and a program that has it already stays as it was.
+        $extensions = "#extension GL_EXT_nonuniform_qualifier : require\n";
+        if (!str_contains($source, 'GL_ARB_shading_language_420pack') && !str_contains($source, '#version 460')) {
+            $extensions .= "#extension GL_ARB_shading_language_420pack : require\n";
+        }
+        return (string) preg_replace('/^(\s*#version[^\n]*\n)/', '$1' . $extensions, $source, 1);
     }
 
     private function meshVertexSource(bool $storage = false, bool $skin = false): string
@@ -5636,6 +5743,9 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
      */
     private const string CUTOUT_SUFFIX = '+cutout';
 
+    /** Suffix of a program built without the light grid (before '+cutout'): `water+nogrid+cutout`. */
+    private const string NOGRID_SUFFIX = '+nogrid';
+
     /** Strength of the hemisphere specular fallback (0 = off, the default), see {@see setHemisphereSpecular()}. */
     private float $hemiSpecular = 0.0;
     private bool $hemiProgramsStale = false;
@@ -5663,6 +5773,85 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
 
     /** Shader profiles are registered: base-variant materials may switch to theirs. */
     private bool $profilesThisFrame = false;
+
+    /** The Lite tier's cut-out twins are compiled (reset when the mesh programs are rebuilt). */
+    private bool $liteWarm = false;
+
+    /** The grid-less twins and their cut-out twins are compiled (reset when the mesh programs are rebuilt). */
+    private bool $gridlessWarm = false;
+
+    /** This frame draws every program without the light grid (the base twin and the suffix twins of variants). */
+    private bool $gridlessFrame = false;
+
+    private ?bool $gridGateOn = null;
+    private ?Lighting\LightGridGate $gridGate = null;
+
+    /**
+     * Whether a frame may draw base materials with the grid-less program: the backend has the
+     * light grid (else the base program has none either), the Full tier is on with the built-in
+     * shader, and no shader profile is registered (profile programs are built from the grid
+     * program). PHPOLYGON_LIGHT_GRID_GATE=0 keeps the grid program in every frame.
+     */
+    private function gridlessPossible(): bool
+    {
+        return $this->gridGateAllowed()
+            && $this->settings->shaderQuality !== ShaderQuality::Lite
+            && ShaderProfiles::names() === [];
+    }
+
+    /**
+     * Whether frames may skip the light grid at all: the backend has it, the built-in shader
+     * draws, PHPOLYGON_LIGHT_GRID_GATE is not 0. The Lite program has no grid of its own, but a
+     * game's variants in a Lite frame do, so Lite takes the gate for those.
+     */
+    private function gridGateAllowed(): bool
+    {
+        return !$this->builtGridSkip && $this->gridGateEnabled();
+    }
+
+    /** The gate may run on this backend and the built-in shader draws. */
+    private function gridGateEnabled(): bool
+    {
+        $this->gridGateOn ??= getenv('PHPOLYGON_LIGHT_GRID_GATE') !== '0' && $this->lightGridSupported();
+        return $this->gridGateOn && $this->activeShaderId() === 'default';
+    }
+
+    /** Suffix of a program built WITH the light grid in a renderer that builds without it by default. */
+    private const string GRID_SUFFIX = '+grid';
+
+    /** The mesh programs are built without the light grid, the programs with it are the `+grid` twins (see gridSkipMode()). */
+    private bool $builtGridSkip = false;
+
+    /** The grid programs (`tier:grid`, `+grid`) and their cut-out twins are compiled (reset on rebuild). */
+    private bool $gridWarm = false;
+
+    /** This frame needs the programs with the grid (gridSkipMode() only). */
+    private bool $gridSuffixFrame = false;
+
+    /**
+     * Whether the settings keep every frame under the uniform lights: a point light budget of 1..8
+     * means the system emits at most eight, so the grid is not needed in practice. The mesh
+     * programs are then built WITHOUT the grid (no grid program is compiled behind the splash)
+     * and a frame that still carries more lights (a game's own AddPointLight) compiles the
+     * `tier:grid` / `+grid` programs when it first needs them. Off with PHPOLYGON_LIGHT_GRID_GATE=0,
+     * without a light grid on the backend and with shader profiles registered.
+     */
+    private function gridSkipMode(): bool
+    {
+        $this->gridGateOn ??= getenv('PHPOLYGON_LIGHT_GRID_GATE') !== '0' && $this->lightGridSupported();
+        return $this->gridGateOn
+            && $this->settings->pointLightBudget >= 1
+            && $this->settings->pointLightBudget <= Lighting\LightGridGate::UNIFORM_LIGHTS
+            && ShaderProfiles::names() === [];
+    }
+
+    /** Rebuild the mesh programs when the settings changed which way they are built. */
+    private function syncGridSkip(): void
+    {
+        if ($this->gridSkipMode() !== $this->builtGridSkip && isset($this->shaderCache['default'])) {
+            $this->rebuildMeshPrograms();
+        }
+    }
 
     /**
      * Re-read the material registry (only when it changed) and leave out every
@@ -5738,6 +5927,41 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         return ['rebuild' => $this->autoOmit !== $before, 'changed' => $changed];
     }
 
+    /** The program with the grid that belongs to a plain program in gridSkipMode(); null where there is none (Lite, profiles). */
+    private static function gridTwinOf(string $variant): ?string
+    {
+        $cutout = str_ends_with($variant, self::CUTOUT_SUFFIX) ? self::CUTOUT_SUFFIX : '';
+        $name = $cutout !== '' ? substr($variant, 0, -strlen($cutout)) : $variant;
+        if (str_starts_with($name, 'tier:') || str_starts_with($name, self::PROFILE_PREFIX) || $name === ProcModeShaderRegistry::SURFACE_CUT_VARIANT) {
+            return null;
+        }
+        return ($name === ProcModeShaderRegistry::BASE_VARIANT ? ProcModeShaderRegistry::GRID_VARIANT : $name . self::GRID_SUFFIX) . $cutout;
+    }
+
+    /**
+     * The first frame that needs the light grid in gridSkipMode(): compile the programs with it
+     * (base, the surface-cut twin, the game's variants and the cut-out twins) at the start of the
+     * frame, so no draw waits for a compile in the middle of it.
+     */
+    private function warmGridPrograms(): void
+    {
+        $names = [ProcModeShaderRegistry::GRID_VARIANT, ProcModeShaderRegistry::GRID_CUT_VARIANT];
+        foreach ($this->usedVariants() as $variant => $_) {
+            $twin = self::gridTwinOf((string) $variant);
+            if ($twin !== null) {
+                $names[] = $twin;
+            }
+        }
+        foreach (ProcModeShaderRegistry::variants() as $name) {
+            if (!ProcModeShaderRegistry::isLazyVariant($name)) {
+                $names[] = $name . self::GRID_SUFFIX;
+            }
+        }
+        foreach (array_unique($names) as $name) {
+            $this->ensureVariantCompiled($name);
+        }
+    }
+
     /**
      * Compile, at the start of a frame, the cut-out and profile programs the registered
      * materials draw with: compiled lazily in the middle of a frame, the first draw
@@ -5769,12 +5993,43 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
      */
     private function usedVariants(?array $materials = null): array
     {
-        $profiles = ShaderProfiles::names() !== [];
+        $liteBase = $this->settings->shaderQuality === ShaderQuality::Lite && $this->activeShaderId() === 'default'
+            ? ProcModeShaderRegistry::LITE_VARIANT : null;
+        $profiles = $liteBase === null && ShaderProfiles::names() !== [];
         $wanted = [];
+        if ($liteBase !== null) {
+            $wanted[$liteBase] = false; // the frame's base program, compiled behind the splash
+        }
+        // Frames that fit the uniform lights draw base materials with the grid-less twin; the
+        // grid program stays (frames with more lights), so both sets are warm.
+        $gridless = $liteBase !== null ? $this->gridGateAllowed() : $this->gridlessPossible();
+        if ($gridless) {
+            if ($liteBase === null) {
+                $wanted[ProcModeShaderRegistry::NOGRID_VARIANT] = false;
+            }
+            // The game's non-lazy variants, up front like their grid programs.
+            foreach (ProcModeShaderRegistry::variants() as $name) {
+                if (!ProcModeShaderRegistry::isLazyVariant($name)) {
+                    $wanted[$name . self::NOGRID_SUFFIX] = false;
+                }
+            }
+        }
         foreach ($materials ?? MaterialRegistry::all() as $id => $material) {
             $variant = $material->grass
                 ? ProcModeShaderRegistry::BASE_VARIANT
                 : ProcModeShaderRegistry::variantOf(ProcModeRegistry::resolve((string) $id));
+            if ($variant === ProcModeShaderRegistry::BASE_VARIANT && $liteBase !== null) {
+                $variant = $liteBase;
+            }
+            if ($gridless && $variant !== $liteBase) {
+                // A game's own variant gets the suffix twin, a base material the base twin.
+                $twin = ($variant === ProcModeShaderRegistry::BASE_VARIANT ? ProcModeShaderRegistry::NOGRID_VARIANT : $variant . self::NOGRID_SUFFIX)
+                    . (self::needsCutout($material) ? self::CUTOUT_SUFFIX : '');
+                $wanted[$twin] ??= false;
+                if ($material->tessellation > 0.0) {
+                    $wanted[$twin] = true;
+                }
+            }
             if ($variant === ProcModeShaderRegistry::BASE_VARIANT && $profiles) {
                 $profile = ShaderProfiles::profileOf((string) $id, $material);
                 if ($profile !== null) {
@@ -5910,6 +6165,10 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             }
         }
         $this->failedVariants = [];
+        $this->liteWarm = false;
+        $this->gridlessWarm = false;
+        $this->gridWarm = false;
+        $this->builtGridSkip = $this->gridSkipMode();
         $this->meshletFailed = [];
         $this->tessFailed = [];
         $this->variantUniformsUploaded = [];
@@ -5951,8 +6210,12 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             $rebuild = true;
         }
         $sync = $this->syncAutoOmissions();
-        $rebuild = $rebuild || ($sync['rebuild'] ?? false);
+        $rebuild = $rebuild || ($sync['rebuild'] ?? false) || $this->gridSkipMode() !== $this->builtGridSkip;
         $changed = $rebuild ? null : ($sync['changed'] ?? []);
+        if ($rebuild) {
+            // The jobs depend on which programs carry the light grid: decide before planning.
+            $this->builtGridSkip = $this->gridSkipMode();
+        }
 
         $done = 0;
         $jobs = $this->materialWarmJobs($rebuild, $changed);
@@ -5986,6 +6249,100 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         }
         $this->pendingRebuild = null;
         return $done;
+    }
+
+    /**
+     * The opaque base program of the frame: base, surface_cut while a cut runs, or the
+     * Lite tier's program (ShaderQuality::Lite, built-in shader active only: a game's
+     * shader override wins). A program that does not compile is skipped, the next one
+     * in this order is used.
+     */
+    private function chooseFrameBaseVariant(int $pointLights = 0): string
+    {
+        $this->gridlessFrame = false;
+        $this->gridSuffixFrame = false;
+        if ($this->activeShaderId() !== 'default') {
+            return ProcModeShaderRegistry::BASE_VARIANT;
+        }
+        $cut = ProcModeShaderRegistry::surfaceCutActive();
+        // gridSkipMode(): the plain programs have no grid, a frame with more lights than the
+        // uniforms hold takes the programs with it (compiled the first time one is needed).
+        if ($this->builtGridSkip && $this->gridGateEnabled()
+            && ($this->gridGate ??= new Lighting\LightGridGate())->needsGrid($pointLights)) {
+            $this->gridSuffixFrame = true;
+            if (!$this->gridWarm) {
+                $this->gridWarm = true;
+                $this->warmGridPrograms();
+            }
+            if ($this->settings->shaderQuality !== ShaderQuality::Lite) {
+                $grid = $cut ? ProcModeShaderRegistry::GRID_CUT_VARIANT : ProcModeShaderRegistry::GRID_VARIANT;
+                if ($this->ensureVariantCompiled($grid)) {
+                    return $grid;
+                }
+                $this->gridSuffixFrame = false;
+            }
+        }
+        // Grid-less programs while the frame's point lights fit the uniform array. The gate
+        // is asked every frame it could apply, so its hold time counts frames.
+        $noGrid = $this->gridGateAllowed() && !($this->gridGate ??= new Lighting\LightGridGate())->needsGrid($pointLights);
+        if ($noGrid && $this->gridlessPossible()) {
+            $twin = $cut ? ProcModeShaderRegistry::NOGRID_CUT_VARIANT : ProcModeShaderRegistry::NOGRID_VARIANT;
+            if ($this->ensureVariantCompiled($twin)) {
+                $this->gridlessFrame = true;
+                if (!$this->gridlessWarm) {
+                    // The cut-out twins too (a compile in the middle of a frame lost the
+                    // first draw's albedo texture on D3D12, cold cache).
+                    $this->gridlessWarm = true;
+                    $this->ensureUsedVariants();
+                }
+                return $twin;
+            }
+        }
+        if ($this->settings->shaderQuality === ShaderQuality::Lite) {
+            $lite = $cut ? ProcModeShaderRegistry::LITE_CUT_VARIANT : ProcModeShaderRegistry::LITE_VARIANT;
+            if ($this->ensureVariantCompiled($lite)) {
+                // The Lite program has no grid; a game's variants in the frame get theirs without it too.
+                $this->gridlessFrame = $noGrid;
+                if (!$this->liteWarm) {
+                    // The cut-out twins too: compiled in the middle of a frame, the first
+                    // draw with a new program lost its albedo texture (D3D12, cold cache).
+                    $this->liteWarm = true;
+                    $this->ensureUsedVariants();
+                }
+                return $lite;
+            }
+        }
+        if ($cut && $this->ensureVariantCompiled(ProcModeShaderRegistry::SURFACE_CUT_VARIANT)) {
+            return ProcModeShaderRegistry::SURFACE_CUT_VARIANT;
+        }
+        return ProcModeShaderRegistry::BASE_VARIANT;
+    }
+
+    /** Whether the program of game variant $name was built without the grid and compiled - tests and tools. */
+    public function gridlessVariantCompiled(string $name): bool
+    {
+        return isset($this->shaderCache['default@' . $name . self::NOGRID_SUFFIX]);
+    }
+
+    /**
+     * Whether the mesh programs are built without the light grid because the settings keep
+     * frames under the uniform lights (point light budget 1..8) - tests and tools.
+     */
+    public function meshProgramsBuiltWithoutGrid(): bool
+    {
+        return $this->builtGridSkip;
+    }
+
+    /** Whether the base program WITH the grid has been compiled (only ever in gridSkipMode()) - tests and tools. */
+    public function gridProgramCompiled(): bool
+    {
+        return isset($this->shaderCache['default@' . ProcModeShaderRegistry::GRID_VARIANT]);
+    }
+
+    /** The base program the frame draws base-variant materials with - tests and tools. */
+    public function frameBaseProgramVariant(): string
+    {
+        return $this->frameBaseVariant;
     }
 
     /**
@@ -6199,6 +6556,12 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
                     $variant = self::PROFILE_PREFIX . $profile;
                 }
             }
+        } elseif ($this->gridlessFrame) {
+            // A game's own program in a frame that fits the uniform lights: its twin without the grid.
+            $variant .= self::NOGRID_SUFFIX;
+        } elseif ($this->gridSuffixFrame) {
+            // gridSkipMode(), more lights than the uniforms hold: a game's own program with the grid.
+            $variant .= self::GRID_SUFFIX;
         }
         if (self::needsCutout($material)) {
             $variant .= self::CUTOUT_SUFFIX;
@@ -6207,7 +6570,13 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             return;
         }
         if (!$this->ensureVariantCompiled($variant)) {
-            $variant = ProcModeShaderRegistry::BASE_VARIANT;
+            // A grid-less twin that does not compile falls back to the program with the grid
+            // (not to plain PBR) before the last resort, the base program.
+            $withGrid = self::withGrid($variant);
+            if ($withGrid === $variant) {
+                $withGrid = self::withoutGrid($variant);
+            }
+            $variant = $withGrid !== $variant && $this->ensureVariantCompiled($withGrid) ? $withGrid : ProcModeShaderRegistry::BASE_VARIANT;
             if ($variant === $this->sceneVariant) {
                 return;
             }
@@ -6227,6 +6596,36 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         $this->uploadSdfAoUniforms();
         $this->uploadSnippetInputs();
         $this->uploadMotionUniforms();
+    }
+
+    /** The program of $variant with the light grid: a `+nogrid` suffix dropped, a base twin turned back into the base program. */
+    private static function withGrid(string $variant): string
+    {
+        $variant = str_replace(self::NOGRID_SUFFIX, '', $variant);
+        foreach ([
+            ProcModeShaderRegistry::NOGRID_CUT_VARIANT => ProcModeShaderRegistry::SURFACE_CUT_VARIANT,
+            ProcModeShaderRegistry::NOGRID_VARIANT => ProcModeShaderRegistry::BASE_VARIANT,
+        ] as $twin => $program) {
+            if (str_starts_with($variant, $twin)) {
+                return $program . substr($variant, strlen($twin));
+            }
+        }
+        return $variant;
+    }
+
+    /** The plain program of a `+grid` program or a `tier:grid` base, for when the program with the grid does not compile (gridSkipMode()). */
+    private static function withoutGrid(string $variant): string
+    {
+        $variant = str_replace(self::GRID_SUFFIX, '', $variant);
+        foreach ([
+            ProcModeShaderRegistry::GRID_CUT_VARIANT => ProcModeShaderRegistry::SURFACE_CUT_VARIANT,
+            ProcModeShaderRegistry::GRID_VARIANT => ProcModeShaderRegistry::BASE_VARIANT,
+        ] as $twin => $program) {
+            if (str_starts_with($variant, $twin)) {
+                return $program . substr($variant, strlen($twin));
+            }
+        }
+        return $variant;
     }
 
     private function loadShader(string $relativeFile): string
@@ -9125,24 +9524,23 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
     private function renderPointShadowPass(RenderCommandList $commandList, array $pointLights): void
     {
         $this->pointShadowPos = null;
+        $this->pointShadowSlots = [];
+        if ($this->pointShadowArrayMode()) {
+            $this->renderPointShadowPassMulti($commandList, $pointLights);
+
+            return;
+        }
+        if ($this->settings->pointShadowLights < 1) {
+            return;
+        }
         if ($this->pointShadowUnsupported || !ProcModeShaderRegistry::pointShadowAvailable()
             || $this->settings->shadowQuality === \PHPolygon\Rendering\Quality\ShadowQuality::Off) {
             return;
         }
-        // The shadow-casting light nearest to the camera gets the cube.
+        // The best-ranked shadow-casting light gets the cube (priority, then the nearest
+        // sphere): the same ranking as the budgeted path, so a fallback keeps its choice.
         $eye = $this->currentViewMatrix?->inverse()->getTranslation() ?? new Vec3(0.0, 0.0, 0.0);
-        $light = null;
-        $best = INF;
-        foreach ($pointLights as $pl) {
-            if (!$pl->castsShadow || $pl->radius <= 0.2 || $pl->intensity <= 0.001) {
-                continue;
-            }
-            $d = $pl->position->sub($eye)->length();
-            if ($d < $best) {
-                $best = $d;
-                $light = $pl;
-            }
-        }
+        $light = PointShadowPlanner::rank($pointLights, $eye)[0] ?? null;
         if ($light === null) {
             return;
         }
@@ -9202,10 +9600,305 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         $this->pointShadowFar = $light->radius;
     }
 
+    /**
+     * Whether the scene programs read the shadowed point lights from one depth 2D array
+     * (several lights) instead of the single cube: more than one light asked for, the
+     * sampler exists and the backend has layered depth targets. Decided when the programs
+     * are built; a failed allocation clears it and rebuilds them.
+     */
+    private function pointShadowArrayMode(): bool
+    {
+        // Latched when the programs are built (warmShaders(), meshFragmentSource()): the
+        // pass and the uniform upload follow the programs, never a setting applied mid-frame
+        // that only reaches them at the next frame boundary.
+        return $this->pointShadowProgramArray ??= $this->wantsPointShadowArray();
+    }
+
+    private function wantsPointShadowArray(): bool
+    {
+        if ($this->settings->pointShadowLights <= 1 || $this->pointShadowArrayFailed
+            || !ProcModeShaderRegistry::pointShadowAvailable()) {
+            return false;
+        }
+
+        return $this->pointShadowArrayFeature ??= function_exists('vio_render_target')
+            && defined('VIO_FEATURE_RENDER_TARGET_LAYERED')
+            && vio_supports_feature($this->ctx, \VIO_FEATURE_RENDER_TARGET_LAYERED);
+    }
+
+    /** The depth array of the shadowed point lights: `$budget` cubes of `$face` texels. */
+    private function ensurePointShadowArray(int $budget, int $face): bool
+    {
+        $layers = $budget * 6;
+        if ($this->pointShadowArray !== null && $this->pointShadowArrayFace === $face && $this->pointShadowArrayLayers === $layers) {
+            return true;
+        }
+        if ($this->pointShadowArrayFailed) {
+            return false;
+        }
+        $rt = vio_render_target($this->ctx, ['width' => $face, 'height' => $face, 'layers' => $layers, 'depth_only' => true]);
+        if ($rt === false) {
+            $this->pointShadowArray = null;
+            $this->pointShadowArrayFailed = true;
+            $this->shaderRebuild = true;
+
+            return false;
+        }
+        $this->pointShadowArray = $rt;
+        $this->pointShadowArrayFace = $face;
+        $this->pointShadowArrayLayers = $layers;
+        $this->pointShadowPlanner?->invalidate();
+
+        return true;
+    }
+
+    /** @return list<array{0: Vec3, 1: Vec3}> forward and up of the six cube faces, +X -X +Y -Y +Z -Z */
+    private static function pointShadowFaces(): array
+    {
+        /** @var list<array{0: Vec3, 1: Vec3}>|null $faces */
+        static $faces = null;
+
+        return $faces ??= [
+            [new Vec3(1.0, 0.0, 0.0), new Vec3(0.0, -1.0, 0.0)],
+            [new Vec3(-1.0, 0.0, 0.0), new Vec3(0.0, -1.0, 0.0)],
+            [new Vec3(0.0, 1.0, 0.0), new Vec3(0.0, 0.0, 1.0)],
+            [new Vec3(0.0, -1.0, 0.0), new Vec3(0.0, 0.0, -1.0)],
+            [new Vec3(0.0, 0.0, 1.0), new Vec3(0.0, -1.0, 0.0)],
+            [new Vec3(0.0, 0.0, -1.0), new Vec3(0.0, -1.0, 0.0)],
+        ];
+    }
+
+    /**
+     * Several shadowed point lights: the best-ranked ones (PointShadowPlanner) get a cube
+     * in the layers of the depth array, each rendered from the casters inside its sphere
+     * only and only when the light, its size or one of those casters changed since the
+     * cube was drawn. Everything else about a cube is as in the single-cube pass.
+     *
+     * @param list<AddPointLight> $pointLights
+     */
+    private function renderPointShadowPassMulti(RenderCommandList $commandList, array $pointLights): void
+    {
+        $this->pointShadowRendered = 0;
+        $this->pointShadowReused = 0;
+        $off = $this->settings->shadowQuality === \PHPolygon\Rendering\Quality\ShadowQuality::Off;
+        $budget = max(2, min(GraphicsSettings::POINT_SHADOW_LIGHTS_MAX, $this->settings->pointShadowLights));
+        $planner = $this->pointShadowPlanner ??= new PointShadowPlanner($budget);
+        $planner->setBudget($budget);
+        $full = $this->settings->shadowQuality->resolution();
+        $face = $off ? 128 : min(self::POINT_SHADOW_ARRAY_MAX_FACE, max(128, intdiv($full > 0 ? $full : self::SHADOW_MAP_RESOLUTION, 4)));
+        // Allocated even with shadows off: the program samples a valid array either way.
+        if (!$this->ensurePointShadowArray($budget, $face) || $off) {
+            return;
+        }
+        $target = $this->pointShadowArray;
+        if ($target === null) {
+            return;
+        }
+        $eye = $this->currentViewMatrix?->inverse()->getTranslation() ?? new Vec3(0.0, 0.0, 0.0);
+        $slots = $planner->plan($pointLights, $eye, $face);
+        if ($slots === []) {
+            return;
+        }
+        $this->pointShadowSlots = $slots;
+
+        $batches = $this->collectPointCasters($commandList);
+        $grid = $this->pointCasterGrid;
+        $batchTokens = [];
+        PerfProfiler::begin('render3d.shadow.point');
+        foreach ($slots as $slot) {
+            $pos = $slot->light->position;
+            $radius = $slot->light->radius;
+            $indices = $grid?->query($pos->x, $pos->y, $pos->z, $radius) ?? [];
+            $tokens = '';
+            foreach ($indices as $i) {
+                $tokens .= $this->pointCasterRecords[$i][4] . ';';
+            }
+            $sphere = [[$pos->x, $pos->y, $pos->z, $radius]];
+            $inSphere = [];
+            foreach ($batches as $bi => [$cmd, $mat]) {
+                if (!$this->batchCuller->reachesSpheres($cmd, $sphere)) {
+                    continue;
+                }
+                [$packed, $count] = $this->resolveInstanceData($cmd->meshId, $mat, $cmd);
+                $batchTokens[$bi] ??= $cmd->meshId . ':' . $count . ':' . crc32($packed) . ';';
+                $tokens .= $batchTokens[$bi];
+                $inSphere[] = [$cmd, $mat, $packed, $count];
+            }
+            $signature = md5(sprintf('%s|%.3f|%d|%d|', $slot->key, $radius, $slot->size, $face) . $tokens);
+            if ($planner->isCurrent($slot->slot, $signature)) {
+                $this->pointShadowReused++;
+                continue;
+            }
+
+            $draws = $this->pointShadowDraws($indices, $inSphere);
+            $p = Mat4::perspective(M_PI / 2.0, 1.0, self::POINT_SHADOW_NEAR, $radius)->toArray();
+            if ($this->conventions()->flipRenderTargetClipY()) {
+                $p[5] = -$p[5];
+            }
+            $proj = new Mat4($p);
+            foreach (self::pointShadowFaces() as $faceIndex => [$forward, $up]) {
+                vio_bind_render_target($this->ctx, $target, $slot->slot * 6 + $faceIndex);
+                vio_viewport($this->ctx, 0, 0, $slot->size, $slot->size);
+                vio_clear($this->ctx, 1.0, 1.0, 1.0, 1.0);
+                $this->bindShadowPipeline();
+                vio_set_uniform($this->ctx, 'u_view', Mat4::lookAt($pos, $pos->add($forward), $up)->toArray());
+                vio_set_uniform($this->ctx, 'u_projection', $proj->toArray());
+                vio_set_uniform($this->ctx, 'u_use_instancing', 1);
+                $this->drawShadowList($draws);
+            }
+            $planner->markRendered($slot->slot, $signature);
+            $this->pointShadowRendered++;
+        }
+        vio_unbind_render_target($this->ctx);
+        PerfProfiler::end();
+    }
+
+    /**
+     * The local-light casters of this frame for the point cubes: the individual draws as
+     * records with a grid over their bounding spheres (kept while the very same matrices
+     * come again), and the instanced batches, returned as [command, material] pairs.
+     *
+     * @return list<array{0: DrawMeshInstanced, 1: Material}>
+     */
+    private function collectPointCasters(RenderCommandList $commandList): array
+    {
+        PerfProfiler::begin('render3d.shadow.collect');
+        $this->matrixTokens ??= new \WeakMap();
+        $records = [];
+        $batches = [];
+        $same = $this->pointCasterGrid !== null;
+        $n = 0;
+        foreach ($commandList->getCommands() as $cmd) {
+            if ($cmd instanceof DrawMesh) {
+                if (!$cmd->castShadows) {
+                    continue;
+                }
+                $mat = MaterialRegistry::get($cmd->materialId);
+                if ($mat === null || $mat->alpha < 0.9 || $mat->vatTexture !== null || !$this->castsShadow($cmd->materialId) || self::emitsLight($mat)) {
+                    continue;
+                }
+                if ($same) {
+                    $old = $this->pointCasterRecords[$n] ?? null;
+                    if ($old === null || $old[1] !== $cmd->modelMatrix || $old[0] !== $cmd->meshId) {
+                        $same = false;
+                    }
+                }
+                $n++;
+                $records[] = $cmd;
+            } elseif ($cmd instanceof DrawMeshInstanced) {
+                if ($cmd->storageBuffer !== null || !$cmd->castShadows) {
+                    continue;
+                }
+                $mat = MaterialRegistry::get($cmd->materialId);
+                if ($mat === null || $mat->alpha < 0.9 || !$this->castsShadow($cmd->materialId) || self::emitsLight($mat)) {
+                    continue;
+                }
+                if (!$this->batchCuller->reachesSpheres($cmd, $this->localCasterSpheres)) {
+                    continue;
+                }
+                $batches[] = [$cmd, $mat];
+            }
+        }
+        if (!$same || count($records) !== count($this->pointCasterRecords)) {
+            $grid = new ShadowCasterGrid();
+            $built = [];
+            foreach ($records as $i => $cmd) {
+                $sway = $this->swaysInShadow($cmd->materialId);
+                $dapple = $this->shadowDappleOf($cmd->materialId);
+                $token = $this->matrixTokens[$cmd->modelMatrix] ??= dechex(crc32(pack('f*', ...$cmd->modelMatrix->toArray())));
+                $built[] = [$cmd->meshId, $cmd->modelMatrix, $sway, $dapple, $cmd->meshId . ($sway ? '|s' : '') . ($dapple > 0.0 ? '|d' . $dapple : '') . '@' . $token];
+                $sphere = MeshBounds::worldSphere($cmd->meshId, $cmd->modelMatrix);
+                if ($sphere === null) {
+                    $grid->add($i, INF, 0.0, 0.0, INF);
+                } else {
+                    $grid->add($i, $sphere['cx'], $sphere['cy'], $sphere['cz'], $sphere['radius']);
+                }
+            }
+            $this->pointCasterRecords = $built;
+            $this->pointCasterGrid = $grid;
+        }
+        PerfProfiler::end();
+
+        return $batches;
+    }
+
+    /**
+     * Depth-only draws of one light's casters: the individual ones grouped per mesh into
+     * one instanced draw each, then the batches that reach it.
+     *
+     * @param list<int> $indices into $pointCasterRecords
+     * @param list<array{0: DrawMeshInstanced, 1: Material, 2: string, 3: int}> $batches
+     * @return list<array{0: \VioMesh, 1: string, 2: int, 3?: bool, 4?: float}>
+     */
+    private function pointShadowDraws(array $indices, array $batches): array
+    {
+        $groups = [];
+        foreach ($indices as $i) {
+            [$meshId, $matrix, $sway, $dapple] = $this->pointCasterRecords[$i];
+            $key = $meshId . ($sway ? '|s' : '') . ($dapple > 0.0 ? '|d' . $dapple : '');
+            $groups[$key] ??= [$meshId, $sway, $dapple, []];
+            foreach ($matrix->toArray() as $f) {
+                $groups[$key][3][] = $f;
+            }
+        }
+        $draws = [];
+        foreach ($groups as [$meshId, $sway, $dapple, $floats]) {
+            $mesh = $this->uploadMesh($meshId);
+            if ($mesh !== null) {
+                $draws[] = [$mesh, pack('f*', ...$floats), intdiv(count($floats), 16), $sway, $dapple];
+            }
+        }
+        foreach ($batches as [$cmd, $mat, $packed, $count]) {
+            $mesh = $this->uploadMesh($cmd->meshId);
+            if ($mesh !== null) {
+                $draws[] = [$mesh, $packed, $count, $mat->foliageWind, max(0.0, min(1.0, $mat->shadowDapple))];
+            }
+        }
+
+        return $draws;
+    }
+
+    /**
+     * What the point shadow pass did in the last frame in array mode: lights holding a
+     * cube, cubes drawn, cubes kept from earlier frames. For tests and diagnostics.
+     *
+     * @return array{lights: int, rendered: int, reused: int}
+     */
+    public function pointShadowStats(): array
+    {
+        return ['lights' => count($this->pointShadowSlots), 'rendered' => $this->pointShadowRendered, 'reused' => $this->pointShadowReused];
+    }
+
+    /** The shadowed point lights' cubes on their unit and the slot data (count 0 = none this frame). */
+    private function uploadPointShadowArrayUniforms(): void
+    {
+        $slots = $this->pointShadowArray !== null ? $this->pointShadowSlots : [];
+        if ($this->pointShadowArray !== null) {
+            vio_bind_texture($this->ctx, vio_render_target_texture($this->pointShadowArray), self::POINT_SHADOW_UNIT);
+        }
+        vio_set_uniform($this->ctx, 'u_point_shadow_array', self::POINT_SHADOW_UNIT);
+        vio_set_uniform($this->ctx, 'u_point_shadow_count', count($slots));
+        foreach ($slots as $k => $slot) {
+            $p = $slot->light->position;
+            vio_set_uniform($this->ctx, "u_point_shadow_pos[{$k}]", [$p->x, $p->y, $p->z, $slot->light->radius]);
+            vio_set_uniform($this->ctx, "u_point_shadow_info[{$k}]", [
+                $slot->size / max(1, $this->pointShadowArrayFace),
+                1.0 / max(1, $slot->size),
+                (float) ($slot->slot * 6),
+                self::POINT_SHADOW_NEAR,
+            ]);
+        }
+    }
+
     /** The point shadow cube on its unit (u_point_shadow_on 0 with a 1x1 white cube otherwise). */
     private function uploadPointShadowUniforms(): void
     {
         if (!ProcModeShaderRegistry::pointShadowAvailable()) {
+            return;
+        }
+        if ($this->pointShadowArrayMode()) {
+            $this->uploadPointShadowArrayUniforms();
+
             return;
         }
         $on = $this->pointShadowPos !== null && $this->pointShadowCube !== null;
@@ -10138,6 +10831,8 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             return $this->meshCache[$meshId];
         }
 
+        // A first use inside a frame: the frame recorder has to be able to name this hitch.
+        $uploadStart = hrtime(true);
         $vioMesh = false;
         $packed = MeshRegistry::packed($meshId);
         if ($packed !== null && $this->rawMeshesSupported()) {
@@ -10169,6 +10864,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
 
         $this->meshCache[$meshId] = $vioMesh;
         $this->meshCacheVersions[$meshId] = $version;
+        FrameSpikeRecorder::note(FrameSpikeRecorder::NOTE_UPLOAD, 1, hrtime(true) - $uploadStart);
         return $vioMesh;
     }
 
@@ -11747,6 +12443,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             return null;
         }
 
+        $uploadStart = hrtime(true);
         if (!$this->textureManager->has($textureId)) {
             try {
                 $this->textureManager->load($textureId);
@@ -11774,6 +12471,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         }
 
         $this->textureCache[$textureId] = $vioTex;
+        FrameSpikeRecorder::note(FrameSpikeRecorder::NOTE_UPLOAD, 1, hrtime(true) - $uploadStart);
         return $vioTex;
     }
 
@@ -12693,8 +13391,11 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
      */
     private function programTime(float $time): float
     {
-        $name = explode(self::CUTOUT_SUFFIX, $this->sceneVariant)[0];
+        $name = explode(self::GRID_SUFFIX, explode(self::NOGRID_SUFFIX, explode(self::CUTOUT_SUFFIX, $this->sceneVariant)[0])[0])[0];
         return $name === ProcModeShaderRegistry::BASE_VARIANT || str_starts_with($name, self::PROFILE_PREFIX)
+            || $name === ProcModeShaderRegistry::GRID_VARIANT || $name === ProcModeShaderRegistry::GRID_CUT_VARIANT
+            || $name === ProcModeShaderRegistry::LITE_VARIANT || $name === ProcModeShaderRegistry::LITE_CUT_VARIANT
+            || $name === ProcModeShaderRegistry::NOGRID_VARIANT || $name === ProcModeShaderRegistry::NOGRID_CUT_VARIANT
             ? $time
             : EffectRegistry::effectTime(EffectRegistry::get($name), $time);
     }

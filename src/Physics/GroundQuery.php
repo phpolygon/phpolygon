@@ -34,6 +34,9 @@ final class GroundQuery
     /** Spacing of the push-out rings (m). */
     private const float PUSH_RING = 0.5;
 
+    /** How far {@see pushOut()} searches by default (m). */
+    public const float PUSH_MAX_RADIUS = 24.0;
+
     /**
      * @param list<array{entityId: int, min: Vec3, max: Vec3}> $boxes         unrotated solid boxes of the ECS
      * @param list<array{entityId: int, bvh: BVH}>              $meshes        solid meshes of the ECS
@@ -154,7 +157,7 @@ final class GroundQuery
      *
      * @return array{0: float, 1: float, 2: float}|null x, feet y, z
      */
-    public function pushOut(float $x, float $feetY, float $z, float $radius, float $height, float $stepHeight, float $maxRadius = 24.0): ?array
+    public function pushOut(float $x, float $feetY, float $z, float $radius, float $height, float $stepHeight, float $maxRadius = self::PUSH_MAX_RADIUS): ?array
     {
         if (!$this->overlapsSolid($x, $feetY, $z, $radius, $height, $stepHeight)) {
             return null;

@@ -164,6 +164,37 @@ final class ConformingRegionMesh
         $this->fields[$field] = $out;
     }
 
+    /**
+     * Every corner that holds a value of $field, with its world position.
+     *
+     * @return list<array{0: int, 1: int, 2: float, 3: float, 4: float}> ix, iz, x, z, value
+     */
+    public function corners(string $field): array
+    {
+        $stride = $this->nx + 1;
+        $out = [];
+        foreach ($this->fields[$field] ?? [] as $k => $value) {
+            $ix = $k % $stride;
+            $iz = intdiv($k, $stride);
+            $out[] = [$ix, $iz, $this->gx($ix), $this->gz($iz), $value];
+        }
+
+        return $out;
+    }
+
+    /** Write min(old, $value) into one corner of a field (for fields computed corner by corner). */
+    public function merge(string $field, int $ix, int $iz, float $value): void
+    {
+        $k = $iz * ($this->nx + 1) + $ix;
+        if ($ix < 0 || $iz < 0 || $ix > $this->nx || $iz > $this->nz) {
+            return;
+        }
+        $old = $this->fields[$field][$k] ?? self::FAR;
+        if ($value < $old) {
+            $this->fields[$field][$k] = $value;
+        }
+    }
+
     /** Value of a field at a grid corner ({@see FAR} where nothing is stamped). */
     public function valueAt(string $field, int $ix, int $iz): float
     {
@@ -394,33 +425,15 @@ final class ConformingRegionMesh
                 }
                 $corners[] = ['x' => $this->gx($ix + $ox), 'z' => $this->gz($iz + $oz), 'v' => $vals];
             }
+            // A cell wholly inside every condition and crossed by no split line is its two
+            // triangles as they are: nothing to clip or cut.
+            $whole = self::isWhole($corners, $conditions, $splits);
             foreach (self::halves($ix, $iz, [$corners[0], $corners[1], $corners[2], $corners[3]]) as $poly) {
-                foreach ($conditions as [$f, $sign]) {
-                    $poly = self::clip($poly, $f, $sign);
-                    if (count($poly) < 3) {
-                        continue 2;
-                    }
-                }
-                // Cut (not clip) along the split lines: both sides stay.
-                $pieces = [$poly];
-                foreach ($splits as $f) {
-                    $next = [];
-                    foreach ($pieces as $piece) {
-                        $a = self::clip($piece, $f, 1);
-                        $b = self::clip($piece, $f, -1);
-                        if (count($a) >= 3 && count($b) >= 3) {
-                            $next[] = $a;
-                            $next[] = $b;
-                        } else {
-                            $next[] = $piece;
-                        }
-                    }
-                    $pieces = $next;
-                }
-                foreach ($pieces as $piece) {
+                foreach (self::pieces($poly, $whole ? [] : $conditions, $whole ? [] : $splits) as $piece) {
                     $ids = [];
                     foreach ($piece as $p) {
-                        $key = (int) round($p['x'] * 1e4) . ':' . (int) round($p['z'] * 1e4);
+                        // Integer key of the point rounded to 0.1 mm (|coordinate| < 100 km).
+                        $key = (int) round($p['x'] * 1e4) * 2147483648 + (int) round($p['z'] * 1e4);
                         if (!isset($index[$key])) {
                             $index[$key] = count($verts);
                             $verts[] = [$p['x'], $p['z']];
@@ -449,6 +462,70 @@ final class ConformingRegionMesh
     public static function onGround(callable $ground, float $lift = 0.0): \Closure
     {
         return static fn (float $x, float $z, array $v): float => $ground($x, $z) + $lift;
+    }
+
+    /**
+     * Height callback of a surface that runs out against a neighbour
+     * ({@see ConformingSurfaceSet::abut()}): the ground at the vertex plus $lift,
+     * the lift fading to 0 (smoothstep) as the carried $field – a signed distance
+     * divided by the lap, negative inside the neighbour – goes from 0 to -1. A
+     * value of 0 or more (outside, or no field stamped) keeps the full lift.
+     * Mesh it with $field in $carry.
+     *
+     * With $slivers (a carried field in units of the fade length, 0 on the
+     * line where a thin remnant is cut away and growing to 1 and more on the
+     * kept side) the lift also fades to 0 towards that line, so the cut leaves
+     * no step. A missing value counts as far from any cut.
+     *
+     * @param callable(float, float): float $ground
+     * @return \Closure(float, float, array<string, float>): float
+     */
+    public static function onGroundRamped(callable $ground, float $lift, string $field, ?string $slivers = null): \Closure
+    {
+        return static fn (float $x, float $z, array $v): float => $ground($x, $z) + $lift * self::liftFactor($v, $field, $slivers);
+    }
+
+    /**
+     * Height callback for a hem along a surface whose lift fades
+     * ({@see onGroundRamped()}): it starts at the FADED lift of the surface at its
+     * outline and falls to $sink below the ground like {@see hem()}. Mesh it with
+     * $field and $ramp (and $slivers) in $carry.
+     *
+     * @param callable(float, float): float $ground
+     * @return \Closure(float, float, array<string, float>): float
+     */
+    public static function hemRamped(callable $ground, string $field, float $lift, float $width, float $sink, string $ramp, ?string $slivers = null): \Closure
+    {
+        if ($width <= 0.0) {
+            throw new \InvalidArgumentException('ConformingRegionMesh::hemRamped: width must be > 0');
+        }
+
+        return static function (float $x, float $z, array $v) use ($ground, $field, $lift, $width, $sink, $ramp, $slivers): float {
+            $top = $lift * self::liftFactor($v, $ramp, $slivers);
+
+            return $ground($x, $z) + $top - ($top + $sink) * self::fraction($v, $field, $width);
+        };
+    }
+
+    /**
+     * The share of the lift left at a point: smoothstep of the depth into a
+     * neighbour ($ramp: signed distance in laps, negative inside) times the sliver
+     * fade ($slivers), 1 where neither field says otherwise.
+     *
+     * @param array<mixed> $v
+     */
+    private static function liftFactor(array $v, string $ramp, ?string $slivers): float
+    {
+        $f = $v[$ramp] ?? 0.0;
+        $u = is_float($f) || is_int($f) ? max(0.0, min(1.0, -$f)) : 0.0;
+        $factor = 1.0 - $u * $u * (3.0 - 2.0 * $u);
+        if ($slivers !== null) {
+            $s = $v[$slivers] ?? 1.0;
+            $t = is_float($s) || is_int($s) ? max(0.0, min(1.0, $s)) : 1.0;
+            $factor *= $t * $t * (3.0 - 2.0 * $t);
+        }
+
+        return $factor;
     }
 
     /**
@@ -483,6 +560,91 @@ final class ConformingRegionMesh
         }
 
         return max(0.0, min(1.0, $f / $width));
+    }
+
+    /**
+     * A triangle clipped against every condition, then cut (not clipped) along
+     * every split line, both sides staying: the polygons of one cell and region.
+     * No condition and no split gives the triangle itself.
+     *
+     * @param list<array{x: float, z: float, v: array<string, float>}> $poly
+     * @param list<array{0: string, 1: int}> $conditions
+     * @param list<string> $splits
+     * @return list<list<array{x: float, z: float, v: array<string, float>}>>
+     */
+    private static function pieces(array $poly, array $conditions, array $splits): array
+    {
+        foreach ($conditions as [$field, $sign]) {
+            $poly = self::clip($poly, $field, $sign);
+            if (count($poly) < 3) {
+                return [];
+            }
+        }
+        $pieces = [$poly];
+        foreach ($splits as $field) {
+            $next = [];
+            foreach ($pieces as $piece) {
+                // A piece wholly on one side of the line stays as it is (the two clips would
+                // leave it whole and empty).
+                $a = self::clip($piece, $field, 1);
+                $b = self::clip($piece, $field, -1);
+                if (self::straddles($piece, $field) && count($a) >= 3 && count($b) >= 3) {
+                    $next[] = $a;
+                    $next[] = $b;
+                } else {
+                    $next[] = $piece;
+                }
+            }
+            $pieces = $next;
+        }
+
+        return $pieces;
+    }
+
+    /**
+     * A cell wholly inside every condition and crossed by no split line is its two
+     * triangles as they are: clipping them would return the corners unchanged.
+     *
+     * @param list<array{x: float, z: float, v: array<string, float>}> $corners
+     * @param list<array{0: string, 1: int}> $conditions
+     * @param list<string> $splits
+     */
+    private static function isWhole(array $corners, array $conditions, array $splits): bool
+    {
+        foreach ($conditions as [$field, $sign]) {
+            foreach ($corners as $corner) {
+                if ($sign * $corner['v'][$field] >= self::EPS) {
+                    return false;
+                }
+            }
+        }
+        foreach ($splits as $field) {
+            if (self::straddles($corners, $field)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Whether the zero line of $field can pass through the polygon: some corner
+     * is not strictly (beyond EPS) on one side. When false, clipping against the
+     * field in either direction would leave the polygon whole or empty.
+     *
+     * @param list<array{x: float, z: float, v: array<string, float>}> $poly
+     */
+    private static function straddles(array $poly, string $field): bool
+    {
+        $lo = INF;
+        $hi = -INF;
+        foreach ($poly as $p) {
+            $val = $p['v'][$field];
+            $lo = $val < $lo ? $val : $lo;
+            $hi = $val > $hi ? $val : $hi;
+        }
+
+        return $lo <= self::EPS && $hi >= -self::EPS;
     }
 
     /**

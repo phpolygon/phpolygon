@@ -21,12 +21,17 @@
 #   PLATFORMS      space-separated targets, or "all"   (default: all)
 #                  valid: windows-x86_64 linux-x86_64 macos-arm64 macos-x86_64
 #   TYPE           a build type from build.json, or "all-types"   (default: full)
-#   VARIANT        build variant (e.g. base, steam)    (default: steam)
+#   VARIANT        build variant: "steam", "base", or "both"   (default: steam)
+#                  "both" builds steam then base, sequentially, in one run; a
+#                  Steam upload target still only ever applies to the steam
+#                  pass - the base pass skips it (see VARIANT_LIST below)
 #   SIGN_MAC       1 | 0  ad-hoc sign macOS bundles     (default: 1)
 #   MAC_HARDENED   1 | 0  sign the macOS runtime with the hardened runtime flag
 #                  (default: 0; the JIT/library entitlements are always embedded)
 #   PHP_VERSION    micro.sfx PHP runtime version        (default: 8.5)
 #   SPC_REPO       static-php-cli releases repo         (default: hmennen90/static-php-cli)
+#   PHPOLYGON_RUNTIME_OFFLINE  1 = when the release index is unreachable, build with
+#                  the cached runtime (unverified, logged); default: the build fails
 #   NONINTERACTIVE 1 to force env-driven mode even with a TTY
 #   VERSION_CONST_FILE / VERSION_CONST  override the in-game version constant file
 #                  (default: auto-detect bootstrap_version.php, const GAME_VERSION)
@@ -43,6 +48,10 @@
 #   PHPOLYGON_COPY_OUT "<package dir> ..." or "all": with PHPOLYGON_WORKDIR, copy
 #                  finished packages back to /app/build
 set -uo pipefail
+
+# Tells the engine that this script knows the verified runtime cache (it signs a
+# copy of the macOS runtime); an older image is refused for macOS targets.
+export PHPOLYGON_BUILD_HARNESS=2
 
 cd /app
 
@@ -158,6 +167,17 @@ if [ "$INTERACTIVE" = "1" ]; then
     read -rp "Type [full]: " _t
     TYPE="${_t:-full}"
 
+    # variant
+    echo ""
+    echo "Variant:  1) steam   2) non-steam (base)   3) both"
+    read -rp "Variant [steam]: " _va
+    case "$_va" in
+        2|base) VARIANT="base" ;;
+        3|both) VARIANT="both" ;;
+        1|steam|"") VARIANT="steam" ;;
+        *) echo "  ${C_Y}unknown '$_va' - defaulting to steam${C_0}"; VARIANT="steam" ;;
+    esac
+
     # signing (only relevant if a macOS target is selected)
     if [[ "$PLATFORMS" == *macos-* ]]; then
         read -rp "Ad-hoc sign macOS bundles? [Y/n]: " _s
@@ -167,8 +187,14 @@ if [ "$INTERACTIVE" = "1" ]; then
     # optional Steam upload after the build - offer the configured targets as a
     # numbered pick list (a pre-set UPLOAD, e.g. from a CLI arg, stays the default
     # on Enter). Each line shows app id, build type and whether it sets a branch
-    # live, so 'beta'-style branch targets are picked deliberately.
+    # live, so 'beta'-style branch targets are picked deliberately. A pure "base"
+    # choice has no Steam upload target at all - don't even offer it (matches the
+    # env-driven refusal below for VARIANT=base + UPLOAD).
     echo ""
+    if [ "$VARIANT" = "base" ]; then
+        echo "Variant 'base' has no Steam upload target - skipping upload."
+        UPLOAD=""
+    else
     mapfile -t _UT < <(jq -r '.uploads | keys_unsorted[]' steam-build.json 2>/dev/null)
     if [ "${#_UT[@]}" -eq 0 ]; then
         echo "No Steam upload targets in steam-build.json - skipping upload."
@@ -208,6 +234,7 @@ if [ "$INTERACTIVE" = "1" ]; then
             UPLOAD="$(echo "$_sel" | xargs)"
         fi
     fi
+    fi
 else
     PLATFORMS="$(expand_platforms "$PLATFORMS")"
 fi
@@ -216,6 +243,27 @@ PLATFORMS="$(expand_platforms "$PLATFORMS")"
 # A Steam upload ships all four desktop depots (win + linux + universal mac), so
 # every desktop target must be built regardless of the platform selection.
 if [ -n "$UPLOAD" ]; then PLATFORMS="$ALL_TARGETS"; fi
+
+# Steam upload only ever targets the "steam" variant. Interactive mode already
+# hides the upload prompt for a pure "base" choice (above), so this only fires
+# for the env-driven case (VARIANT=base + UPLOAD set directly) - refuse the
+# whole run rather than silently dropping the upload.
+if [ -n "$UPLOAD" ] && [ "$VARIANT" = "base" ]; then
+    echo "FATAL: VARIANT=base has no Steam upload target - drop the upload argument or unset VARIANT." >&2
+    exit 1
+fi
+
+# Resolve the variant selection into the ordered list of variants to actually
+# build. "both" builds steam then base, sequentially, in this one run; any
+# other value is the existing single-pass behaviour, unchanged.
+case "$VARIANT" in
+    both) VARIANT_LIST=(steam base) ;;
+    *)    VARIANT_LIST=("$VARIANT") ;;
+esac
+VARIANT_LIST_STR=""
+for _v in "${VARIANT_LIST[@]}"; do
+    VARIANT_LIST_STR="${VARIANT_LIST_STR:+$VARIANT_LIST_STR, }$_v"
+done
 
 # ── version injection (build.json is canonical; const file is the in-game mirror) ─
 inject_version() {
@@ -267,9 +315,12 @@ if [ "$INTERACTIVE" = "1" ]; then
     echo "  version    $VERSION ${C_DIM}(was $CUR_VERSION)${C_0}"
     echo "  platforms  $PLATFORMS"
     echo "  type       $TYPE"
-    echo "  variant    $VARIANT"
+    echo "  variant    $VARIANT_LIST_STR"
     echo "  sign mac   $SIGN_MAC"
-    [ -n "$UPLOAD" ] && echo "  steam      ${C_Y}upload after build: $UPLOAD${C_0}"
+    if [ -n "$UPLOAD" ]; then
+        _upload_note=""; [ "${#VARIANT_LIST[@]}" -gt 1 ] && _upload_note=" (steam pass only)"
+        echo "  steam      ${C_Y}upload after build: $UPLOAD${_upload_note}${C_0}"
+    fi
     echo ""
     read -rp "Start build? [Y/n]: " _go
     case "$_go" in n|N|no|No) echo "Aborted."; exit 0 ;; esac
@@ -301,122 +352,89 @@ git config --global url."https://github.com/".insteadOf "git@github.com:" || tru
 # internally (in a working copy; the project's vendor/ stays untouched).
 composer config --global use-github-api false >/dev/null 2>&1 || true
 
-# ── micro.sfx prefetch (cache key + osName MUST match StaticPhpResolver) ──────
-RELEASE_TAG="runtime-php${PHP_VERSION}"
+# ── runtime prefetch (the engine decides what is current) ──────────────────────
+# Downloading and cache validity live in the engine (`phpolygon runtime:fetch`,
+# PHPolygon\Build\ReleaseAssetCache), the same code every build uses. This script
+# never writes into the cache: macOS runtimes are signed as a copy outside it.
+export SPC_REPO
 CACHE_ROOT="${PHPOLYGON_HOME:-/root/.phpolygon}/build-cache"
-RELEASE_JSON="/tmp/spc-release.json"
-RELEASE_FETCHED=0
+SIGNED_ROOT="/tmp/phpolygon-signed-runtime"
+declare -A SIGNED_SFX=()
 
-os_name_for() {
-    case "$1" in
-        macos-arm64)    echo "macos-aarch64" ;;
-        macos-x86_64)   echo "macos-x86_64"  ;;
-        linux-x86_64)   echo "linux-x86_64"  ;;
-        linux-arm64)    echo "linux-aarch64" ;;
-        windows-x86_64) echo "windows-x86_64";;
-        *) echo "" ;;
-    esac
-}
-cache_key_for() {
-    if [ "$VARIANT" != "base" ]; then echo "$1-${VARIANT}-php${PHP_VERSION}"; else echo "$1-php${PHP_VERSION}"; fi
-}
-# Per-OS destination name for the Steam API library (must match
-# StaticPhpResolver::steamLibName / PlatformPackager basename copy).
-steam_lib_name_for() {
-    case "$1" in
-        windows-x86_64) echo "steam_api64.dll" ;;
-        macos-*)        echo "libsteam_api.dylib" ;;
-        *)              echo "libsteam_api.so" ;;
-    esac
-}
-curl_gh() {
-    if [ -n "$TOKEN" ]; then
-        curl -fsSL --retry 4 --retry-delay 2 --retry-connrefused -H "Authorization: Bearer $TOKEN" "$@"
+# Package directory suffix GameBuilder actually appends for $VARIANT (see
+# GameBuilder::build): "" for "base" unless build.json php.threading is true,
+# in which case GameBuilder silently swaps it for the "zts" variant; any other
+# variant (e.g. "steam") always gets its own name as the suffix.
+variant_suffix_for() {
+    if [ "$VARIANT" != "base" ]; then
+        echo "-${VARIANT}"
+    elif [ "$(jq -r '.php.threading // false' build.json 2>/dev/null)" = "true" ]; then
+        echo "-zts"
     else
-        curl -fsSL --retry 4 --retry-delay 2 --retry-connrefused "$@"
+        echo ""
     fi
 }
-ensure_release_json() {
-    [ "$RELEASE_FETCHED" = "1" ] && return 0
-    echo "  fetching release index ($RELEASE_TAG from $SPC_REPO)..."
-    curl_gh -H "Accept: application/vnd.github+json" \
-        "https://api.github.com/repos/${SPC_REPO}/releases/tags/${RELEASE_TAG}" \
-        -o "$RELEASE_JSON" || { echo "  ! could not fetch release index"; return 1; }
-    RELEASE_FETCHED=1
+
+require_runtime_fetch() {
+    [ -f vendor/bin/phpolygon ] || { echo "FATAL: vendor/bin/phpolygon not found - run composer install in the project." >&2; return 1; }
+    # Not piped into grep -q: with pipefail an early exit of grep would fail the check.
+    [[ "$(php vendor/bin/phpolygon help 2>/dev/null)" == *runtime:fetch* ]] && return 0
+    echo "FATAL: the project's phpolygon/phpolygon is older than this build image (no 'runtime:fetch' command)." >&2
+    echo "       Update the engine in the project, or build with the image of the engine version it uses." >&2
+    return 1
 }
-asset_url() { jq -r --arg n "$1" '.assets[]? | select(.name==$n) | .browser_download_url' "$RELEASE_JSON" 2>/dev/null | head -1; }
-fetch_zip_member() {
-    local asset="$1" dest="$2"; shift 2
-    ensure_release_json || return 1
-    local url; url="$(asset_url "$asset")"
-    [ -z "$url" ] || [ "$url" = "null" ] && { echo "  ! asset not found in release: $asset"; return 1; }
-    echo "  prefetch $asset"
-    local zip="/tmp/dl-$$.zip" ex="/tmp/dlx-$$"
-    curl_gh -L "$url" -o "$zip" || { echo "  ! download failed: $asset"; return 1; }
-    rm -rf "$ex"; mkdir -p "$ex"
-    unzip -o -q "$zip" -d "$ex" || { echo "  ! unzip failed: $asset"; rm -rf "$zip" "$ex"; return 1; }
-    local found="" n
-    for n in "$@"; do [ -f "$ex/$n" ] && { found="$ex/$n"; break; }; done
-    [ -z "$found" ] && { echo "  ! none of [$*] in $asset"; rm -rf "$zip" "$ex"; return 1; }
-    mkdir -p "$(dirname "$dest")"; cp "$found" "$dest"; rm -rf "$zip" "$ex"
-}
+
 prefetch_runtime() {
-    local target="$1" os key dir sfx
-    os="$(os_name_for "$target")"; key="$(cache_key_for "$target")"
-    dir="${CACHE_ROOT}/${key}"; sfx="${dir}/micro.sfx"
-    [ -z "$os" ] && { echo "  ! unknown target: $target"; return 1; }
-    if [ ! -f "$sfx" ]; then
-        fetch_zip_member "micro-sfx-${VARIANT}-${PHP_VERSION}-${os}.zip" "$sfx" \
-            micro.sfx micro.sfx.exe buildroot/bin/micro.sfx buildroot/bin/micro.sfx.exe || return 1
-        chmod +x "$sfx" || true
-    else
-        echo "  cached: $key/micro.sfx"
-    fi
+    local target="$1" path_file sfx
+    path_file="$(mktemp)"
+    php -d memory_limit=-1 vendor/bin/phpolygon runtime:fetch "$target" \
+        --variant "$VARIANT" --php-version "$PHP_VERSION" --path-file "$path_file" \
+        || { rm -f "$path_file"; return 1; }
+    sfx="$(cat "$path_file")"; rm -f "$path_file"
+    [ -f "$sfx" ] || { echo "  ! no runtime for $target"; return 1; }
     # Sign the bare runtime BEFORE the launcher is appended (see header / signing
     # note). The entitlements let OPcache's JIT map executable memory, and let the
     # runtime load libraries signed by someone else (libsteam_api.dylib) - both
     # only matter under the hardened runtime (MAC_HARDENED=1), but cost nothing
     # without it.
     if [[ "$target" == macos-* ]] && [ "$SIGN_MAC" = "1" ]; then
-        echo "  ad-hoc signing runtime $key/micro.sfx (hardened runtime: ${MAC_HARDENED})"
+        local copy="${SIGNED_ROOT}/${VARIANT}-${target}/micro.sfx"
+        mkdir -p "$(dirname "$copy")" && cp -f "$sfx" "$copy" || { echo "  ! cannot copy $sfx"; return 1; }
+        echo "  ad-hoc signing a copy of the ${target} runtime (hardened runtime: ${MAC_HARDENED})"
         local -a sign_args=()
         [ "$MAC_HARDENED" = "1" ] && sign_args+=(--code-signature-flags runtime)
-        if ! rcodesign sign --entitlements-xml-file "$MAC_ENTITLEMENTS" "${sign_args[@]}" "$sfx" >/dev/null 2>&1 \
-            && ! rcodesign sign --entitlements-xml-path "$MAC_ENTITLEMENTS" "${sign_args[@]}" "$sfx" >/dev/null 2>&1; then
-            echo "  ${C_R}! rcodesign failed on $sfx${C_0}"; return 1
+        if ! rcodesign sign --entitlements-xml-file "$MAC_ENTITLEMENTS" "${sign_args[@]}" "$copy" >/dev/null 2>&1 \
+            && ! rcodesign sign --entitlements-xml-path "$MAC_ENTITLEMENTS" "${sign_args[@]}" "$copy" >/dev/null 2>&1; then
+            echo "  ${C_R}! rcodesign failed on $copy${C_0}"; return 1
         fi
-    fi
-    if [ "$target" = "windows-x86_64" ] && [ ! -f "${dir}/vulkan-1.dll" ]; then
-        fetch_zip_member "vulkan-1-dll-${VARIANT}-${PHP_VERSION}-${os}.zip" "${dir}/vulkan-1.dll" \
-            vulkan-1.dll buildroot/bin/vulkan-1.dll || echo "  (vulkan-1.dll optional - skipped)"
-    fi
-    # d3dcompiler_47.dll: hard load-time import of the d3d11/d3d12 backends
-    # (runtime HLSL compile). Missing it = exe dies at startup with 0xC0000135.
-    if [ "$target" = "windows-x86_64" ] && [ ! -f "${dir}/d3dcompiler_47.dll" ]; then
-        fetch_zip_member "d3dcompiler-47-dll-${VARIANT}-${PHP_VERSION}-${os}.zip" "${dir}/d3dcompiler_47.dll" \
-            d3dcompiler_47.dll buildroot/bin/d3dcompiler_47.dll \
-            || echo "  ${C_Y}! d3dcompiler_47.dll missing - Windows d3d11/d3d12 build will crash at startup (0xC0000135)${C_0}"
-    fi
-    # Steam API library: all four desktop platforms. A game built against
-    # php-steamworks hard-imports it, so a missing one = the shipped binary
-    # fails to start. The asset name has NO variant suffix; the cache file uses
-    # the per-OS destination name so PlatformPackager copies it by basename.
-    local steamlib; steamlib="$(steam_lib_name_for "$target")"
-    if [ ! -f "${dir}/${steamlib}" ]; then
-        fetch_zip_member "libsteam-api-${PHP_VERSION}-${os}.zip" "${dir}/${steamlib}" \
-            "$steamlib" "buildroot/bin/${steamlib}" \
-            || echo "  ${C_Y}! ${steamlib} missing - the Steam API library is REQUIRED; the shipped ${target} binary will fail to start${C_0}"
+        SIGNED_SFX[$target]="$copy"
     fi
 }
 
+# Run the rest of the pipeline once per resolved variant ("both" -> steam then
+# base, sequentially; every other value is today's single pass, unchanged). A
+# Steam upload target only ever applies to the steam pass: PASS_UPLOAD is $UPLOAD
+# for a single-variant run (whatever the variant), and for "both" it is $UPLOAD
+# on the steam pass, empty on the base pass (announced, not attempted).
+OVERALL_FAILS=0
+for VARIANT in "${VARIANT_LIST[@]}"; do
+    PASS_UPLOAD="$UPLOAD"
+    if [ "${#VARIANT_LIST[@]}" -gt 1 ] && [ "$VARIANT" != "steam" ]; then
+        PASS_UPLOAD=""
+        [ -n "$UPLOAD" ] && echo "  ${C_Y}variant '${VARIANT}' has no Steam upload target - skipping upload for this pass.${C_0}"
+    fi
+
 echo ""
 echo "Prefetching micro.sfx runtimes..."
+require_runtime_fetch || exit 1
+SIGNED_SFX=()
 for target in $PLATFORMS; do
     prefetch_runtime "$target" || { echo "FATAL: could not prepare runtime for $target"; exit 1; }
 done
 
 echo ""
-echo "${C_B}===============================================${C_0}"
+_variant_suffix=""; [ "${#VARIANT_LIST[@]}" -gt 1 ] && _variant_suffix="  ${C_C}[variant: ${VARIANT}]${C_0}"
+echo "${C_B}===============================================${C_0}${_variant_suffix}"
 echo "${C_B}  PHPolygon - Cross-platform Docker build${C_0}"
 echo "==============================================="
 printf "  %-10s %s\n" "App:" "$APP_NAME"
@@ -445,10 +463,12 @@ human_size() { local b; b="$(du -sb "$1" 2>/dev/null | cut -f1)"; awk -v b="${b:
 # Build one target. Writes a TSV result line to $1 (result file). $5=stream|quiet.
 build_target() {
     local rfile="$1" target="$2" type="$3" phar="$4" mode="$5" derive="${6:-}"
-    local out="build/${target}-${VARIANT}"; [ "$type" != "full" ] && out="${out}-${type}"
+    local out="build/${target}$(variant_suffix_for)"; [ "$type" != "full" ] && out="${out}-${type}"
     local t0=$SECONDS rc=0 log="/tmp/buildlog-${target}-${type}.txt"
     local -a extra=()
     [ -n "$derive" ] && extra=(--derive-phar "$derive")
+    # macOS: the signed copy of the runtime prefetched above.
+    [ -n "${SIGNED_SFX[$target]:-}" ] && extra+=(--micro-sfx "${SIGNED_SFX[$target]}")
     # memory_limit=-1: PeIconWriter (Windows icon patching) allocates against the whole
     # PE binary; the default 128M CLI limit is exhausted on a game with a real icon set
     # (observed on a 7-size icon, Allowed memory size of 134217728 bytes exhausted) -
@@ -492,11 +512,12 @@ fi
 
 # ── Steam: prepare config + authenticate BEFORE building ─────────────────────
 # (so Steam Guard is entered up front, not after a long build). Also ensures
-# each upload target's build type is in the build set.
-if [ -n "$UPLOAD" ]; then
+# each upload target's build type is in the build set. Uses PASS_UPLOAD, not
+# UPLOAD: on the base pass of a "both" run there is nothing to prepare/auth.
+if [ -n "$PASS_UPLOAD" ]; then
     # shellcheck source=/dev/null
     source /usr/local/bin/steam-upload
-    for t in $UPLOAD; do
+    for t in $PASS_UPLOAD; do
         steam_prepare "$t" || { echo "FATAL: cannot prepare Steam target '$t'"; exit 1; }
         bt="$(steam_cfg_get ".uploads[\"$t\"].buildType")"; bt="${bt:-full}"
         case " ${TYPES[*]} " in *" $bt "*) ;; *) TYPES+=("$bt") ;; esac
@@ -548,9 +569,9 @@ done
 
 TOTAL=$(( SECONDS - TOTAL_START ))
 
-# ── summary ───────────────────────────────────────────────────────────────────
+# ── summary (one per variant pass) ────────────────────────────────────────────
 echo ""
-echo "${C_B}===============================================${C_0}"
+echo "${C_B}===============================================${C_0}${_variant_suffix}"
 echo "${C_B}  Build complete${C_0}  -  ${TOTAL}s  ($(uname -m), $(nproc) cpus)"
 echo "==============================================="
 printf "  ${C_B}%-15s %-6s %5s %7s %-22s %s${C_0}\n" "TARGET" "TYPE" "TIME" "SIZE" "SIGNATURE" "OUTPUT"
@@ -597,7 +618,7 @@ if [ "$fails" -eq 0 ]; then
     done
     echo ""
 fi
-if [ -n "$UPLOAD" ] && [ "$fails" -eq 0 ] && [ -f scripts/verify_build.php ]; then
+if [ -n "$PASS_UPLOAD" ] && [ "$fails" -eq 0 ] && [ -f scripts/verify_build.php ]; then
     echo "${C_B}=== Build verification (project) ===${C_0}"
     declare -A _verified=()
     for rf in "${RESULTS[@]}"; do
@@ -615,7 +636,7 @@ if [ -n "$UPLOAD" ] && [ "$fails" -eq 0 ] && [ -f scripts/verify_build.php ]; th
     done
     # Fail closed: any upload target whose type was not natively verified still
     # gets the source/config check so a bad build config cannot slip through.
-    for t in $UPLOAD; do
+    for t in $PASS_UPLOAD; do
         bt="$(steam_cfg_get ".uploads[\"$t\"].buildType")"; bt="${bt:-full}"
         if [ -z "${_verified[$bt]:-}" ] && ! php scripts/verify_build.php --type "$bt"; then
             fails=$((fails+1))
@@ -624,15 +645,16 @@ if [ -n "$UPLOAD" ] && [ "$fails" -eq 0 ] && [ -f scripts/verify_build.php ]; th
     echo ""
 fi
 
-# ── Steam upload (only when every build succeeded) ───────────────────────────
-if [ -n "$UPLOAD" ] && [ "$fails" -eq 0 ]; then
+# ── Steam upload (only when every build succeeded; PASS_UPLOAD is empty on the
+# base pass of a "both" run - see the loop header above) ─────────────────────
+if [ -n "$PASS_UPLOAD" ] && [ "$fails" -eq 0 ]; then
     echo "${C_B}=== Steam upload ===${C_0}"
     # All targets in one steamcmd session (one login), live status per app.
     # shellcheck disable=SC2086
-    steam_upload_many $UPLOAD || { echo "  ${C_R}Steam upload failed${C_0}"; fails=$((fails+1)); }
+    steam_upload_many $PASS_UPLOAD || { echo "  ${C_R}Steam upload failed${C_0}"; fails=$((fails+1)); }
     echo ""
     [ "$fails" -eq 0 ] && echo "  ${C_G}Steam upload(s) complete.${C_0}  Build logs in steam/output/."
-elif [ -n "$UPLOAD" ]; then
+elif [ -n "$PASS_UPLOAD" ]; then
     echo "  ${C_Y}Skipping Steam upload${C_0} - not all targets built."
 fi
 
@@ -651,6 +673,10 @@ if [ -n "${PHPOLYGON_WORKDIR:-}" ] && [ -n "${PHPOLYGON_COPY_OUT:-}" ]; then
     done
 fi
 
-# clean up scratch result files (not the cache volume)
+# clean up scratch result files (not the cache volume) before the next pass
+# (or exit, for a single-variant run)
 rm -f /tmp/res-*-* /tmp/buildlog-*-* 2>/dev/null || true
-exit "$(( fails > 0 ? 1 : 0 ))"
+OVERALL_FAILS=$(( OVERALL_FAILS + fails ))
+done   # VARIANT in VARIANT_LIST
+
+exit "$(( OVERALL_FAILS > 0 ? 1 : 0 ))"

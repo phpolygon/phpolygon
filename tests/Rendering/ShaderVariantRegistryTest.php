@@ -45,8 +45,13 @@ final class ShaderVariantRegistryTest extends TestCase
      * for materials that do not use them. Two changes are intended to alter the default image of existing materials:
      * the two specular lobes of skin (subsurface materials) and the hair lobes for point and spot lights (hair
      * materials, u_figure_look.y > 0).
+     * Changed for the point shadow depth array (PHPOLYGON_POINT_SHADOW_ARRAY): the lines
+     * are nested in the PHPOLYGON_POINT_SHADOW guard, the single cube branch is unchanged,
+     * so the program built with one shadowed point light (the default) stays the same.
+     * The value below is the program with both sets of changes above (the two lines merged); rain on walls and
+     * grime are left out of the Lite program only, the default program keeps them.
      */
-    private const VIO_FRAG_RELEASE = 'abb0f8e155d9a977deb71ed6c315b387a8bf73a3ff9d67bb140533b8342d2ed6';
+    private const VIO_FRAG_RELEASE = '71dc2aee4453948c6f5f3927b41143d5452b441a8a9cb817440a45e275f2c108';
 
     protected function setUp(): void
     {
@@ -221,11 +226,11 @@ final class ShaderVariantRegistryTest extends TestCase
             if (trim($line) === '// PHPOLYGON:SNIPPET_UNIFORMS') {
                 continue;
             }
-            if (preg_match('/^\s*#ifndef PHPOLYGON_OMIT_/', $line) === 1) {
+            if (preg_match('/^\s*#ifndef PHPOLYGON_(OMIT_|LITE\b)/', $line) === 1) {
                 $stack[] = 'keep';
                 continue;
             }
-            if (preg_match('/^\s*#ifdef PHPOLYGON_(SCENE_DEPTH|INSTANCE_PARAMS|MATERIAL_PARAMS|PRECISE_HASH)\b/', $line) === 1) {
+            if (preg_match('/^\s*#ifdef PHPOLYGON_(SCENE_DEPTH|INSTANCE_PARAMS|MATERIAL_PARAMS|PRECISE_HASH|LITE)\b/', $line) === 1) {
                 $stack[] = 'drop';
                 continue;
             }

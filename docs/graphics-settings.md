@@ -123,7 +123,7 @@ stored by their lower-case value.
 | `vsync` | `true` | Forwarded to the window. |
 | `fpsCap` | `0` | 0 = uncapped; 30, 60, 120 or 144. Any other value becomes 0. |
 | `textureQuality` | `Full` | `Full`, `Half`, `Quarter` — a LOD bias so smaller mip levels are sampled. |
-| `shaderQuality` | `Full` | `Full` or `Unlit` (every draw through the `unlit` shader). |
+| `shaderQuality` | `Full` | `Full`, `Lite` (a reduced lit program: hemispherical ambient, the sun as one Lambert term with a single shadow tap, a few unshadowed local lights, fog, emission; vio renderers only) or `Unlit` (every draw through the `unlit` shader). |
 | `cloudShadows` | `true` | Cloud shadows on the ground. |
 | `bloom` | `true` | Bloom in the post chain. |
 | `hdr` | `true` | FP16 scene target; the source of the highlights. |
@@ -152,6 +152,8 @@ stored by their lower-case value.
 | `microShadows` | `false` | Direct light at a grazing angle does not reach into occluded cavities; sky light there comes from the cavity's opening. |
 | `screenSpaceSss` | `false` | Screen-space subsurface scattering for materials with subsurface (MRT path). |
 | `screenSpaceGi` | `false` | Screen-space radiosity: one bounce of the direct light between neighbouring pixels (MRT path). |
+| `pointShadowLights` | `1` | Point lights with a shadow (`PointLight::$castsShadow`) drawn per frame, 0..8. 1 is the single depth cube; more share one layered depth target, cost grows with the lights whose cube is redrawn (see "Shadowed point lights" in `CLAUDE.md`). 0 = no point shadows. Needs `VIO_FEATURE_RENDER_TARGET_LAYERED`, else it stays at one. |
+| `pointLightBudget`, `spotLightBudget`, `rectLightBudget` | `0` | Local lights per kind that `Renderer3DSystem` emits per frame: the nearest ones; a light that is in keeps its slot against a challenger less than 6 m nearer (`LocalLightBudget`), so the set does not flicker. `0` = no budget of its own: the system's limits apply (point: the renderer's, up to 512 with the light grid; spot 8; rect 4); a budget above a limit changes nothing. Range 0..512, saved only when set, an old save loads as `0`. A lowest tier sets small ones: 8 point lights keep every frame on the uniform lights and off the light grid (see "Light grid gate" in `CLAUDE.md`). Only the lights `Renderer3DSystem` emits are capped: a light a game puts into the command list itself still counts. The `Engine` pushes them into `Renderer3DSystem::setLightBudget()`; there is no options-panel entry. |
 | `bakedLight` | `false` | Sky and sun visibility baked once from the SDF, looked up per pixel where a light volume was provided (`SetBakedLight`). |
 | `rayTracedShadows`, `rayTracedReflections`, `rayTracedProbes`, `rayTracedGi` | `false` | Ray-traced sun shadows, reflections on smooth surfaces, probe-field update and one-bounce diffuse light. Need `VIO_FEATURE_RAY_QUERY`. |
 | `meshShaders` | `false` | Instanced opaque batches as frustum-culled meshlets (`VIO_FEATURE_MESH_SHADER`). |

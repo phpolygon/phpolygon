@@ -125,6 +125,51 @@ final class GraphicsSettingsTest extends TestCase
         $this->assertSame($defaults->shadowQuality, $rebuilt->shadowQuality);
     }
 
+    public function testPointShadowLightsDefaultsToOneClampsAndRoundTrips(): void
+    {
+        $s = new GraphicsSettings();
+        $this->assertSame(1, $s->pointShadowLights);
+        $this->assertArrayNotHasKey('pointShadowLights', $s->toJson(), 'the default stays out of the file');
+
+        $many = $s->with(pointShadowLights: 5);
+        $this->assertSame(5, $many->pointShadowLights);
+        $this->assertSame(5, GraphicsSettings::fromJson($many->toJson())->pointShadowLights);
+        $this->assertSame(GraphicsSettings::POINT_SHADOW_LIGHTS_MAX, $s->with(pointShadowLights: 99)->pointShadowLights);
+        $this->assertSame(0, $s->with(pointShadowLights: -3)->pointShadowLights);
+        $this->assertSame(GraphicsSettings::POINT_SHADOW_LIGHTS_MAX, GraphicsSettings::fromJson(['pointShadowLights' => 40])->pointShadowLights);
+        $this->assertSame(1, GraphicsSettings::fromJson(['pointShadowLights' => 'many'])->pointShadowLights);
+    }
+
+    public function testLocalLightBudgetsAreUnlimitedByDefaultAndRoundTrip(): void
+    {
+        $s = new GraphicsSettings();
+        $this->assertSame([0, 0, 0], [$s->pointLightBudget, $s->spotLightBudget, $s->rectLightBudget]);
+        foreach (['pointLightBudget', 'spotLightBudget', 'rectLightBudget'] as $key) {
+            $this->assertArrayNotHasKey($key, $s->toJson(), 'the default stays out of the file');
+        }
+
+        $capped = $s->with(pointLightBudget: 8, spotLightBudget: 4, rectLightBudget: 2);
+        $back = GraphicsSettings::fromJson($capped->toJson());
+        $this->assertSame([8, 4, 2], [$back->pointLightBudget, $back->spotLightBudget, $back->rectLightBudget]);
+
+        // with() keeps what it is not given.
+        $this->assertSame(8, $capped->with(bloom: false)->pointLightBudget);
+        $this->assertSame(0, $capped->with(pointLightBudget: 0)->pointLightBudget);
+        // Clamped.
+        $this->assertSame(0, $s->with(spotLightBudget: -5)->spotLightBudget);
+        $this->assertSame(GraphicsSettings::LIGHT_BUDGET_MAX, $s->with(pointLightBudget: 9999)->pointLightBudget);
+        $this->assertSame(GraphicsSettings::LIGHT_BUDGET_MAX, GraphicsSettings::fromJson(['pointLightBudget' => 9999])->pointLightBudget);
+        $this->assertSame(0, GraphicsSettings::fromJson(['rectLightBudget' => 'many'])->rectLightBudget);
+    }
+
+    public function testASaveWithoutTheBudgetFieldsLoadsAsUnlimited(): void
+    {
+        $old = (new GraphicsSettings())->toJson();
+        unset($old['pointLightBudget'], $old['spotLightBudget'], $old['rectLightBudget']);
+        $loaded = GraphicsSettings::fromJson($old);
+        $this->assertSame([0, 0, 0], [$loaded->pointLightBudget, $loaded->spotLightBudget, $loaded->rectLightBudget]);
+    }
+
     public function testFromJsonHandlesEmptyArray(): void
     {
         $rebuilt = GraphicsSettings::fromJson([]);
@@ -158,5 +203,30 @@ final class GraphicsSettingsTest extends TestCase
     {
         $this->assertNull(ShaderQuality::Full->shaderId());
         $this->assertSame('unlit', ShaderQuality::Unlit->shaderId());
+        $this->assertNull(ShaderQuality::Lite->shaderId(), 'Lite is a program variant, not a shader override');
+    }
+
+    public function testLiteTierRoundTripsThroughTheSavedSettings(): void
+    {
+        $lite = (new GraphicsSettings())->with(shaderQuality: ShaderQuality::Lite);
+        $this->assertSame('lite', $lite->toJson()['shaderQuality']);
+        $this->assertSame(ShaderQuality::Lite, GraphicsSettings::fromJson($lite->toJson())->shaderQuality);
+        $this->assertSame(ShaderQuality::Lite, GraphicsSettings::fromJson(['shaderQuality' => 'lite'])->shaderQuality);
+        $this->assertSame(ShaderQuality::Lite, $lite->with(bloom: false)->shaderQuality, 'with() keeps the tier');
+    }
+
+    public function testSavesWrittenBeforeTheLiteTierStillLoad(): void
+    {
+        $this->assertSame(ShaderQuality::Full, GraphicsSettings::fromJson(['shaderQuality' => 'full'])->shaderQuality);
+        $this->assertSame(ShaderQuality::Unlit, GraphicsSettings::fromJson(['shaderQuality' => 'unlit'])->shaderQuality);
+        $this->assertSame(ShaderQuality::Full, GraphicsSettings::fromJson([])->shaderQuality, 'a missing key is the default');
+        $this->assertSame(ShaderQuality::Full, GraphicsSettings::fromJson(['shaderQuality' => 'medium'])->shaderQuality, 'an unknown value is the default');
+    }
+
+    public function testEveryShaderQualityHasALabel(): void
+    {
+        foreach (ShaderQuality::cases() as $tier) {
+            $this->assertNotSame('', $tier->label());
+        }
     }
 }
