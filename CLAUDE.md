@@ -3950,6 +3950,30 @@ one that does takes `phpolygon/multiplayer`.
 
 ---
 
+## Game clock — in-game calendar (`PHPolygon\Simulation\GameClock`)
+
+Game time as whole ticks of a fixed length in game minutes (`minutesPerTick` must divide a day). A running
+game calls `advance($dt)` with real frame time, runs its rules once per tick that became due and calls `step()`
+after each; headless runs and tests call `step()` only. `pause()` / `resume()` / `setSpeed()` change how many
+ticks become due, never what a tick means, so results do not depend on the speed. `day()` (from 0),
+`hourOfDay()`, `minuteOfDay()`, `isFirstTickOfDay()` / `isLastTickOfDay()`; `toArray()` / `restore()` for saves.
+`advance()` is capped at `maxTicksPerAdvance` and drops the rest. Not to be confused with `Runtime\Clock`
+(wall-clock time).
+
+## Supply circuit — limited capacity that trips (`PHPolygon\Simulation\SupplyCircuit`)
+
+A supply (power, water, cooling …) with `baseCapacity` plus up to `maxModules` modules. Feed one tick of demand
+with `draw($demand)`; it returns whether the circuit supplies that tick. Demand above `capacity()` trips it for
+`outageTicks` ticks (the tripping tick included). It knows nothing about consumers: which things lose supply and
+what that costs belongs to the caller. `fail($ticks)` is a defect from outside (counted by `faults()`, not by
+`trips()`). `trips()`, `remainingOutage()`, `toArray()` / `restore()` for saves.
+
+For circuits that back each other up, call `SupplyFailover::draw($circuits, $demands)` once per tick instead of
+`draw()` on each: a circuit that is down hands its load to the working one with the most spare capacity, without
+checking for room, so a takeover can trip the receiver (a cascade). The circuits involved are then locked out
+(`lockOut()`) until their outage ends, so a recovering one does not trip again on the same takeover. The returned
+`SupplyOutcome` names the supplying circuit per load and the cascaded circuits.
+
 ## Thread scheduler — subsystems in worker threads (`PHPolygon\Thread`)
 
 `ThreadScheduler` runs registered `SubsystemInterface` implementations each in
