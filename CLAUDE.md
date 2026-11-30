@@ -4938,7 +4938,7 @@ Materials registered **after** `warmShaders()` (a game's `onInit`) change the au
   Nothing runs in a `finally`.
 - `Engine::warmMaterialPrograms()` wraps it and pumps window events after each step; a game drives it from its own
   boot, once per frame: `foreach ($engine->warmMaterialPrograms() as $step) { paint($step->label(), $step->fraction()); }`.
-  The engine splash does it after `onInit` (label "Compiling materials", bar from the current position to 0.98). A game
+  The engine splash does it after `onInit` (label "Compiling materials", bar from the current position to 0.98, to 0.90 while warm-up tasks are still to run). A game
   that skips the splash calls it itself, after `warmShaders()` (otherwise `warmShaders()` runs unstepped inside the first step).
 - **Limit:** events are pumped between programs, never inside one `vio_shader()` call. The stepped API gives
   progress, pumping between programs and no second compile, not an interruptible compile.

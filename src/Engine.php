@@ -2069,6 +2069,19 @@ class Engine
     }
 
     /**
+     * The stretch of the splash bar the material warm-up fills, from where the bar stands. With
+     * warm-up tasks still to run it ends at 0.90, so their progress has the rest up to 0.98.
+     *
+     * @return array{float, float} from, to
+     */
+    private static function materialWarmRange(float $progress, bool $tasksRemain): array
+    {
+        $from = min(0.97, max(0.5, $progress));
+
+        return [$from, max($from, $tasksRemain ? 0.90 : 0.98)];
+    }
+
+    /**
      * Run the registered warm-up tasks, once, after onInit. With nothing registered
      * (or all of it done already, e.g. by the game's own screen) this does not
      * touch the splash, the log or the clock.
@@ -2256,9 +2269,9 @@ class Engine
                 $this->splashLabel = 'Compiling materials';
                 $this->renderSplashFrame();
                 $lastFrame = microtime(true);
-                $from = min(0.97, max(0.5, $this->splashProgress));
+                [$from, $to] = self::materialWarmRange($this->splashProgress, !$this->warmup->finished());
                 foreach ($this->warmMaterialPrograms() as $step) {
-                    $this->splashProgress = $step->fraction($from, 0.98);
+                    $this->splashProgress = $step->fraction($from, $to);
                     $this->splashLabel = $step->label();
                     $now = microtime(true);
                     if ($this->window->shouldClose()) {
