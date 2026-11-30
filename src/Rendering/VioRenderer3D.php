@@ -5874,16 +5874,24 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             }
         }
         $sync = $this->syncAutoOmissions();
-        // A stepped rebuild that was abandoned midway is finished here, in one go.
+        // A stepped warm that was abandoned midway is finished here, in one go.
         $abandoned = $this->pendingRebuild !== null;
-        if (!$rebuild || ($sync === null && !$abandoned) || (!$abandoned && !isset($this->shaderCache['default']))) {
+        $nothingLeft = $sync === null && !$abandoned && $this->pendingWarmMaterials === null;
+        if (!$rebuild || $nothingLeft || (!$abandoned && !isset($this->shaderCache['default']))) {
             return;
         }
         $start = hrtime(true);
-        if ($sync === null || $abandoned || $sync['rebuild']) {
+        if ($abandoned || ($sync['rebuild'] ?? false)) {
             $this->rebuildMeshPrograms();
-        } else {
+        } elseif ($sync !== null) {
             $this->ensureUsedVariants($sync['changed']);
+        }
+        // Without a rebuild (which drops it): the rest of the abandoned warm's programs.
+        if ($this->pendingWarmMaterials !== null) {
+            foreach ($this->materialWarmJobs(false, $this->pendingWarmMaterials) as [, $job]) {
+                $job();
+            }
+            $this->pendingWarmMaterials = null;
         }
         $this->warnSlowProgramBuild($start);
     }
@@ -6169,6 +6177,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             }
         }
         $this->failedVariants = [];
+        $this->pendingWarmMaterials = null;
         $this->liteWarm = false;
         $this->gridlessWarm = false;
         $this->gridWarm = false;
@@ -6216,7 +6225,8 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         }
         $sync = $this->syncAutoOmissions();
         $rebuild = $rebuild || ($sync['rebuild'] ?? false) || $this->gridSkipMode() !== $this->builtGridSkip;
-        $changed = $rebuild ? null : ($sync['changed'] ?? []);
+        // What an earlier abandoned warm left over counts as changed again.
+        $changed = $rebuild ? null : ($sync['changed'] ?? []) + ($this->pendingWarmMaterials ?? []);
         if ($rebuild) {
             // The jobs depend on which programs carry the light grid: decide before planning.
             $this->builtGridSkip = $this->gridSkipMode();
@@ -6228,6 +6238,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         if ($rebuild) {
             $this->pendingRebuild = $this->dropMeshPrograms();
         }
+        $this->pendingWarmMaterials = $changed;
         for ($i = 0; $i < count($jobs); $i++) {
             [$id, $job] = $jobs[$i];
             $start = hrtime(true);
@@ -6253,6 +6264,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             yield new MaterialWarmStep($done, max($total, $done), $id, (hrtime(true) - $start) / 1e6);
         }
         $this->pendingRebuild = null;
+        $this->pendingWarmMaterials = null;
         return $done;
     }
 
@@ -6359,6 +6371,15 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
     private ?array $pendingRebuild = null;
 
     /**
+     * Set while a stepped warm without a rebuild is under way: the materials it builds
+     * programs for. Their registry changes are consumed already, so an abandoned generator
+     * leaves this for the next frame (or call).
+     *
+     * @var array<string, Material>|null
+     */
+    private ?array $pendingWarmMaterials = null;
+
+    /**
      * The compile jobs of {@see warmMaterialPrograms()}, in the order the synchronous path compiles
      * them. A job that finds its program missing, failed or compiled already does nothing.
      *
@@ -6431,8 +6452,20 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             }
         }
         // The depth prepass compiles its twins at the first opaque pass otherwise.
+        // Frames draw base materials with the plain program (more lights than the uniforms
+        // hold), the grid-less twin or the Lite program: each needs its own depth-only twin.
+        $bases = [];
+        foreach (array_keys($programs) as $program) {
+            $bases[] = $program;
+            if ($this->gridlessPossible()) {
+                $bases[] = $program . '@' . ProcModeShaderRegistry::NOGRID_VARIANT;
+            }
+            if ($this->settings->shaderQuality === ShaderQuality::Lite && $this->activeShaderId() === 'default') {
+                $bases[] = $program . '@' . ProcModeShaderRegistry::LITE_VARIANT;
+            }
+        }
         if ($this->settings->depthPrepass) {
-            foreach (array_keys($programs) as $program) {
+            foreach ($bases as $program) {
                 // $add leaves out one that is built already, except after a rebuild dropped it.
                 $add($program . '#pz', function () use ($program): void {
                     if (isset($this->shaderCache[$program])) {
@@ -6442,7 +6475,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             }
         }
         if ($this->fadePrepassWanted()) {
-            foreach (array_keys($programs) as $program) {
+            foreach ($bases as $program) {
                 $add($program . '#pzf', function () use ($program): void {
                     if (isset($this->shaderCache[$program])) {
                         $this->depthOnlyShader($program, true);

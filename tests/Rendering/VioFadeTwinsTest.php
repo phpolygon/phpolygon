@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace PHPolygon\Tests\Rendering;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
@@ -19,8 +20,10 @@ use PHPolygon\Rendering\Command\SetDirectionalLight;
 use PHPolygon\Rendering\GraphicsSettings;
 use PHPolygon\Rendering\Material;
 use PHPolygon\Rendering\MaterialRegistry;
+use PHPolygon\Rendering\ProcModeShaderRegistry;
 use PHPolygon\Rendering\Quality\AntiAliasing;
 use PHPolygon\Rendering\Quality\ScreenSpaceAO;
+use PHPolygon\Rendering\Quality\ShaderQuality;
 use PHPolygon\Rendering\Quality\ShadowQuality;
 use PHPolygon\Rendering\RenderCommandList;
 use PHPolygon\Rendering\VioRenderer3D;
@@ -67,7 +70,7 @@ final class VioFadeTwinsTest extends TestCase
         }
     }
 
-    private function renderer(bool $prepass, bool $gbuffer = false): VioRenderer3D
+    private function renderer(bool $prepass, bool $gbuffer = false, ShaderQuality $quality = ShaderQuality::Full): VioRenderer3D
     {
         self::assertNotNull($this->ctx);
         $renderer = new VioRenderer3D($this->ctx, self::SIZE, self::SIZE);
@@ -77,6 +80,7 @@ final class VioFadeTwinsTest extends TestCase
             antiAliasing: AntiAliasing::Off,
             bloom: false,
             depthPrepass: $prepass,
+            shaderQuality: $quality,
         ));
 
         return $renderer;
@@ -121,7 +125,7 @@ final class VioFadeTwinsTest extends TestCase
         }
         self::assertSame(0, $differing, "the fade prepass image differs from the plain one (max {$max})");
         self::assertNotSame(str_repeat("\0", strlen($plain)), $plain);
-        self::assertContains('default#pzf', self::programs($renderer), 'the depth-only fade twin was used');
+        self::assertContains(self::frameProgram($renderer, 'default') . '#pzf', self::programs($renderer), 'the depth-only fade twin was used');
     }
 
     public function testFadePrepassOnTheMrtPathChangesNothingEither(): void
@@ -146,7 +150,38 @@ final class VioFadeTwinsTest extends TestCase
             $differing += abs(ord($plain[$i]) - ord($faded[$i])) > 2 ? 1 : 0;
         }
         self::assertSame(0, $differing, 'the MRT fade prepass image differs from the plain one');
-        self::assertContains('default_mrt#pzf', self::programs($renderer));
+        self::assertContains(self::frameProgram($renderer, 'default_mrt') . '#pzf', self::programs($renderer));
+    }
+
+    /** @return iterable<string, array{ShaderQuality}> */
+    public static function qualities(): iterable
+    {
+        yield 'full' => [ShaderQuality::Full];
+        yield 'lite' => [ShaderQuality::Lite];
+    }
+
+    #[DataProvider('qualities')]
+    public function testAWarmedPrepassCompilesNothingInTheFrame(ShaderQuality $quality): void
+    {
+        $renderer = $this->renderer(true, quality: $quality);
+        $renderer->setFadePrepass(true);
+        foreach ($renderer->warmMaterialPrograms() as $_) {
+        }
+        $warmed = self::programs($renderer);
+
+        $this->frame($renderer);
+
+        self::assertSame($warmed, self::programs($renderer));
+        self::assertContains(self::frameProgram($renderer, 'default') . '#pz', $warmed);
+        self::assertContains(self::frameProgram($renderer, 'default') . '#pzf', $warmed);
+    }
+
+    /** The id of $program as the last frame's base materials drew with it. */
+    private static function frameProgram(VioRenderer3D $renderer, string $program): string
+    {
+        $variant = $renderer->frameBaseProgramVariant();
+
+        return $variant === ProcModeShaderRegistry::BASE_VARIANT ? $program : $program . '@' . $variant;
     }
 
     public function testWithoutTheSettingNoFadeTwinIsBuilt(): void
@@ -154,7 +189,7 @@ final class VioFadeTwinsTest extends TestCase
         $renderer = $this->renderer(true);
         $this->frame($renderer);
 
-        self::assertNotContains('default#pzf', self::programs($renderer));
+        self::assertSame([], preg_grep('/#pzf$/', self::programs($renderer)));
     }
 
     public function testFadePrepassWithoutThePrepassBuildsNothing(): void
@@ -163,7 +198,7 @@ final class VioFadeTwinsTest extends TestCase
         $renderer->setFadePrepass(true);
         $this->frame($renderer);
 
-        self::assertNotContains('default#pzf', self::programs($renderer));
+        self::assertSame([], preg_grep('/#pzf$/', self::programs($renderer)));
     }
 
     public function testWarmCutoutTwinsBuildsTheCutoutProgramBeforeAnyMaterialNeedsIt(): void
