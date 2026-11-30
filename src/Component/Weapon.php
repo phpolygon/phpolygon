@@ -81,7 +81,15 @@ class Weapon extends AbstractComponent
     #[Property]
     public bool $requiresLineOfSight;
 
+    /** How far a shot is heard ({@see \PHPolygon\System\PerceptionSystem}); 0 = silent. */
+    #[Property]
+    public float $noiseRadius;
+
     // --- runtime state ---
+
+    /** Shots the perception system has already turned into noise. */
+    #[Hidden]
+    public int $shotsHeard = 0;
 
     /** Shots actually fired so far. */
     #[Hidden]
@@ -116,6 +124,7 @@ class Weapon extends AbstractComponent
         float $projectileScale = 1.0,
         bool $autoFire = false,
         bool $requiresLineOfSight = false,
+        float $noiseRadius = 0.0,
     ) {
         $this->mode = $mode;
         $this->fireRate = max(1, $fireRate);
@@ -129,6 +138,7 @@ class Weapon extends AbstractComponent
         $this->projectileScale = $projectileScale;
         $this->autoFire = $autoFire;
         $this->requiresLineOfSight = $requiresLineOfSight;
+        $this->noiseRadius = $noiseRadius;
         $this->aim = new Vec3(0.0, 0.0, -1.0);
     }
 }
