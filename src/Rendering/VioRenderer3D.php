@@ -5404,23 +5404,35 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             }
         }
         foreach ($programs as $program => [$mrt, $motion]) {
-            $id = $program . '@' . $variant;
-            if (isset($this->shaderCache[$id])) {
-                continue;
-            }
-            try {
-                $vert = $this->meshVertexSource();
-                $frag = $this->meshFragmentSource($variant);
-                if ($motion) {
-                    $vert = self::withDefine($vert, 'PHPOLYGON_MOTION');
-                    $frag = self::withDefine($frag, 'PHPOLYGON_MOTION');
-                }
-                $this->compileShader($id, $vert, $mrt ? self::withMrtDefine($frag) : $frag);
-            } catch (\RuntimeException $e) {
-                $this->failedVariants[$variant] = true;
-                fwrite(STDERR, "[VioRenderer3D] shader variant '{$variant}' unavailable, its materials draw as standard PBR: {$e->getMessage()}\n");
+            if (!$this->compileVariantProgram($variant, $program, $mrt, $motion)) {
                 return false;
             }
+        }
+        return true;
+    }
+
+    /**
+     * One program of a shader variant ($program: default, default_mrt, default_mrt_mv). False
+     * when the variant does not compile: it is logged and dropped, as {@see ensureVariantCompiled()} says.
+     */
+    private function compileVariantProgram(string $variant, string $program, bool $mrt, bool $motion): bool
+    {
+        $id = $program . '@' . $variant;
+        if (isset($this->shaderCache[$id])) {
+            return true;
+        }
+        try {
+            $vert = $this->meshVertexSource();
+            $frag = $this->meshFragmentSource($variant);
+            if ($motion) {
+                $vert = self::withDefine($vert, 'PHPOLYGON_MOTION');
+                $frag = self::withDefine($frag, 'PHPOLYGON_MOTION');
+            }
+            $this->compileShader($id, $vert, $mrt ? self::withMrtDefine($frag) : $frag);
+        } catch (\RuntimeException $e) {
+            $this->failedVariants[$variant] = true;
+            fwrite(STDERR, "[VioRenderer3D] shader variant '{$variant}' unavailable, its materials draw as standard PBR: {$e->getMessage()}\n");
+            return false;
         }
         return true;
     }
@@ -5485,10 +5497,34 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
                 $this->rebuildMeshPrograms();
             }
         }
+        $sync = $this->syncAutoOmissions();
+        // A stepped rebuild that was abandoned midway is finished here, in one go.
+        $abandoned = $this->pendingRebuild !== null;
+        if (!$rebuild || ($sync === null && !$abandoned) || (!$abandoned && !isset($this->shaderCache['default']))) {
+            return;
+        }
+        $start = hrtime(true);
+        if ($sync === null || $abandoned || $sync['rebuild']) {
+            $this->rebuildMeshPrograms();
+        } else {
+            $this->ensureUsedVariants($sync['changed']);
+        }
+        $this->warnSlowProgramBuild($start);
+    }
+
+    /**
+     * Re-read the material registry when it changed and recompute the automatic omissions.
+     * Null when nothing changed; else the materials new since the last look and whether
+     * the omission set changed, i.e. the mesh programs have to be rebuilt.
+     *
+     * @return array{rebuild: bool, changed: array<string, Material>}|null
+     */
+    private function syncAutoOmissions(): ?array
+    {
         $materials = MaterialRegistry::version();
         $profiles = ShaderProfiles::version();
         if ($materials === $this->autoOmitMaterials && $profiles === $this->autoOmitProfiles) {
-            return;
+            return null;
         }
         // Only what changed since the last look: games re-register materials every frame.
         $changed = $profiles !== $this->autoOmitProfiles || $materials < $this->autoOmitMaterials
@@ -5516,14 +5552,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             }
             $this->autoOmit = $omit;
         }
-        if (!$rebuild || !isset($this->shaderCache['default'])) {
-            return;
-        }
-        if ($this->autoOmit !== $before) {
-            $this->rebuildMeshPrograms();
-            return;
-        }
-        $this->ensureUsedVariants($changed);
+        return ['rebuild' => $this->autoOmit !== $before, 'changed' => $changed];
     }
 
     /**
@@ -5614,8 +5643,43 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
      */
     private function rebuildMeshPrograms(): void
     {
-        $mrt = isset($this->shaderCache['default_mrt']);
-        $motion = isset($this->shaderCache['default_mrt_mv']);
+        [$mrt, $motion] = $this->dropMeshPrograms();
+        $this->pendingRebuild = null;
+        try {
+            $this->compileShaderFromFiles('default', 'mesh3d.vert.glsl', 'mesh3d.frag.glsl');
+            if ($mrt) {
+                $this->compileShaderFromFiles('default_mrt', 'mesh3d.vert.glsl', 'mesh3d.frag.glsl', true);
+            }
+            if ($motion) {
+                $this->compileShaderFromFiles('default_mrt_mv', 'mesh3d.vert.glsl', 'mesh3d.frag.glsl', true, true);
+            }
+        } catch (\RuntimeException $e) {
+            if ($this->autoOmit === []) {
+                throw $e;
+            }
+            $this->disableAutoOmissions($e);
+            $this->pendingRebuild = [$mrt, $motion];
+            $this->rebuildMeshPrograms();
+            return;
+        }
+        foreach (ProcModeShaderRegistry::variants() as $variant) {
+            if (!ProcModeShaderRegistry::isLazyVariant($variant)) {
+                $this->ensureVariantCompiled($variant);
+            }
+        }
+        $this->ensureUsedVariants();
+    }
+
+    /**
+     * Forget every program built from mesh3d.frag and its pipelines.
+     *
+     * @return array{0: bool, 1: bool} whether the MRT and the motion twin were built, to build them again
+     */
+    private function dropMeshPrograms(): array
+    {
+        // Half-rebuilt by an abandoned stepped warm: what it was rebuilding stays what is rebuilt.
+        $mrt = $this->pendingRebuild[0] ?? isset($this->shaderCache['default_mrt']);
+        $motion = $this->pendingRebuild[1] ?? isset($this->shaderCache['default_mrt_mv']);
         foreach (array_keys($this->shaderCache) as $id) {
             if (str_starts_with((string) $id, 'default')) {
                 unset($this->shaderCache[$id], $this->programSources[$id]);
@@ -5631,28 +5695,220 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         $this->tessFailed = [];
         $this->variantUniformsUploaded = [];
         $this->storageInstancingReady = null;
-        try {
-            $this->compileShaderFromFiles('default', 'mesh3d.vert.glsl', 'mesh3d.frag.glsl');
+        return [$mrt, $motion];
+    }
+
+    /**
+     * Build the programs the registered materials need, one program per step, so a game can
+     * keep its window alive and show progress while it happens. It does what the first
+     * {@see beginFrame()} after a material change does, in the same order, and leaves
+     * nothing for that frame: the mesh programs when the automatic omissions changed (the
+     * usual case when materials are registered after {@see warmShaders()}), the non-lazy and
+     * the used variants (base, `+cutout`, profiles) with their MRT and motion twins, the
+     * tessellation twins, and with the depth prepass on the depth-only twins (`#pz`) of the
+     * base programs. A call with nothing to do yields nothing.
+     *
+     * Drive it once per frame, pumping window events between steps:
+     * `foreach ($renderer->warmMaterialPrograms() as $step) { $label = $step->label(); ... }`.
+     * Each step blocks for its own compile: a single mesh uber-shader program takes seconds,
+     * on a cold shader cache up to minutes (see {@see shaderCompileTimings()}).
+     *
+     * Runs {@see warmShaders()} first when that has not happened. The generator returns the
+     * number of steps. A step compiles what is missing, so abandoning the generator midway is
+     * safe: the next call, or the first frame, picks up the rest.
+     *
+     * @return \Generator<int, MaterialWarmStep, mixed, int>
+     */
+    public function warmMaterialPrograms(): \Generator
+    {
+        $this->warmShaders();
+        if (!isset($this->shaderCache['default']) && $this->pendingRebuild === null) {
+            return 0;
+        }
+        // An earlier stepped rebuild that was abandoned counts as a rebuild to do.
+        $rebuild = $this->pendingRebuild !== null;
+        if ($this->hemiProgramsStale) {
+            $this->hemiProgramsStale = false;
+            $rebuild = true;
+        }
+        $sync = $this->syncAutoOmissions();
+        $rebuild = $rebuild || ($sync['rebuild'] ?? false);
+        $changed = $rebuild ? null : ($sync['changed'] ?? []);
+
+        $done = 0;
+        $jobs = $this->materialWarmJobs($rebuild, $changed);
+        $total = count($jobs);
+        if ($rebuild) {
+            $this->pendingRebuild = $this->dropMeshPrograms();
+        }
+        for ($i = 0; $i < count($jobs); $i++) {
+            [$id, $job] = $jobs[$i];
+            $start = hrtime(true);
+            try {
+                $job();
+            } catch (\RuntimeException $e) {
+                // The mesh program does not compile without a left-out path being needed: as the
+                // synchronous rebuild does, switch the omissions off and plan the rest again.
+                if ($this->autoOmit === []) {
+                    throw $e;
+                }
+                $this->disableAutoOmissions($e);
+                $jobs = $this->materialWarmJobs(true, null);
+                $this->pendingRebuild = $this->dropMeshPrograms();
+                $total = $done + count($jobs);
+                $i = -1;
+                continue;
+            }
+            $done++;
+            if ($i === count($jobs) - 1) {
+                $this->pendingRebuild = null;
+            }
+            yield new MaterialWarmStep($done, max($total, $done), $id, (hrtime(true) - $start) / 1e6);
+        }
+        $this->pendingRebuild = null;
+        return $done;
+    }
+
+    /**
+     * Set while a stepped rebuild of the mesh programs is under way: [MRT twin, motion twin] to
+     * build again. An abandoned generator leaves it set, and the next frame (or call) finishes the rebuild.
+     *
+     * @var array{0: bool, 1: bool}|null
+     */
+    private ?array $pendingRebuild = null;
+
+    /**
+     * The compile jobs of {@see warmMaterialPrograms()}, in the order the synchronous path compiles
+     * them. A job that finds its program missing, failed or compiled already does nothing.
+     *
+     * @param array<string, Material>|null $changed materials new since the last look (without $rebuild)
+     * @return list<array{0: string, 1: \Closure(): void}> program id and the compile
+     */
+    private function materialWarmJobs(bool $rebuild, ?array $changed): array
+    {
+        $jobs = [];
+        $planned = [];
+        $mrt = $this->pendingRebuild[0] ?? isset($this->shaderCache['default_mrt']);
+        $motion = $this->pendingRebuild[1] ?? isset($this->shaderCache['default_mrt_mv']);
+        $add = function (string $id, \Closure $job) use (&$jobs, &$planned, $rebuild): void {
+            if (isset($planned[$id]) || (!$rebuild && (isset($this->shaderCache[$id])))) {
+                return;
+            }
+            $planned[$id] = true;
+            $jobs[] = [$id, $job];
+        };
+        if ($rebuild) {
+            $add('default', fn() => $this->compileShaderFromFiles('default', 'mesh3d.vert.glsl', 'mesh3d.frag.glsl'));
             if ($mrt) {
-                $this->compileShaderFromFiles('default_mrt', 'mesh3d.vert.glsl', 'mesh3d.frag.glsl', true);
+                $add('default_mrt', fn() => $this->compileShaderFromFiles('default_mrt', 'mesh3d.vert.glsl', 'mesh3d.frag.glsl', true));
             }
             if ($motion) {
-                $this->compileShaderFromFiles('default_mrt_mv', 'mesh3d.vert.glsl', 'mesh3d.frag.glsl', true, true);
+                $add('default_mrt_mv', fn() => $this->compileShaderFromFiles('default_mrt_mv', 'mesh3d.vert.glsl', 'mesh3d.frag.glsl', true, true));
             }
-        } catch (\RuntimeException $e) {
-            if ($this->autoOmit === []) {
-                throw $e;
+        }
+        $programs = ['default' => [false, false]];
+        if ($this->mrtSupported()) {
+            $programs['default_mrt'] = [true, false];
+            if ($motion) {
+                $programs['default_mrt_mv'] = [true, true];
             }
-            $this->disableAutoOmissions($e);
-            $this->rebuildMeshPrograms();
+        }
+        $variantJobs = function (string $variant) use ($programs, $add): void {
+            if ($variant === ProcModeShaderRegistry::BASE_VARIANT) {
+                return;
+            }
+            foreach ($programs as $program => [$isMrt, $isMotion]) {
+                $add($program . '@' . $variant, function () use ($variant, $program, $isMrt, $isMotion): void {
+                    if (!isset($this->failedVariants[$variant])) {
+                        $this->compileVariantProgram($variant, $program, $isMrt, $isMotion);
+                    }
+                });
+            }
+        };
+        if ($rebuild) {
+            foreach (ProcModeShaderRegistry::variants() as $variant) {
+                if (!ProcModeShaderRegistry::isLazyVariant($variant)) {
+                    $variantJobs((string) $variant);
+                }
+            }
+        }
+        $tess = $this->tessellationAvailable();
+        foreach ($this->usedVariants($rebuild ? null : $changed) as $variant => $tessellated) {
+            $variant = (string) $variant;
+            $variantJobs($variant);
+            if (!$tessellated || !$tess) {
+                continue;
+            }
+            $suffix = $variant === ProcModeShaderRegistry::BASE_VARIANT ? '' : '@' . $variant;
+            foreach (array_keys($programs) as $program) {
+                $twin = $program . $suffix;
+                $add($twin . '#tess', function () use ($twin): void {
+                    if (isset($this->shaderCache[$twin])) {
+                        $this->tessShader($twin);
+                    }
+                });
+            }
+        }
+        // The depth prepass compiles its twins at the first opaque pass otherwise.
+        if ($this->settings->depthPrepass) {
+            foreach (array_keys($programs) as $program) {
+                // $add leaves out one that is built already, except after a rebuild dropped it.
+                $add($program . '#pz', function () use ($program): void {
+                    if (isset($this->shaderCache[$program])) {
+                        $this->depthOnlyShader($program);
+                    }
+                });
+            }
+        }
+        return $jobs;
+    }
+
+    /** Longest synchronous program build in a frame that goes without a warning, in milliseconds. */
+    private const float SLOW_PROGRAM_BUILD_MS = 500.0;
+
+    /**
+     * The first frame after a material change had to build programs itself: say how long it
+     * took and how to move it behind a loading screen.
+     */
+    private function warnSlowProgramBuild(int $startNs): void
+    {
+        $ms = (hrtime(true) - $startNs) / 1e6;
+        if ($ms < self::SLOW_PROGRAM_BUILD_MS) {
             return;
         }
-        foreach (ProcModeShaderRegistry::variants() as $variant) {
-            if (!ProcModeShaderRegistry::isLazyVariant($variant)) {
-                $this->ensureVariantCompiled($variant);
-            }
+        $message = sprintf(
+            'material programs built inside a frame took %.1f s (%d programs compiled so far): '
+            . 'drive warmMaterialPrograms() from the boot to keep the window responsive',
+            $ms / 1000.0,
+            count($this->compileTimings),
+        );
+        fwrite(STDERR, "[VioRenderer3D] {$message}\n");
+        \PHPolygon\Log\Log::engine($message);
+    }
+
+    /** @var list<array{0: string, 1: float}> program id and compile time in milliseconds, in compile order */
+    private array $compileTimings = [];
+
+    /** Most compile timings kept: a long session that swaps settings does not grow the list without end. */
+    private const int MAX_COMPILE_TIMINGS = 2000;
+
+    private function noteCompile(string $id, int $ns): void
+    {
+        if (count($this->compileTimings) < self::MAX_COMPILE_TIMINGS) {
+            $this->compileTimings[] = [$id, $ns / 1e6];
         }
-        $this->ensureUsedVariants();
+    }
+
+    /**
+     * What each program took to compile (vio_shader, the transpile and the backend compile; a
+     * cache hit shows as the short time it is), in compile order, for finding the programs that
+     * dominate a boot. Tessellation twins are listed as `<program>#tess`.
+     *
+     * @return list<array{0: string, 1: float}> program id and milliseconds
+     */
+    public function shaderCompileTimings(): array
+    {
+        return $this->compileTimings;
     }
 
     /** Whether $material discards pixels: alpha cutoff, fur shells, dithered distance fade. */
@@ -5737,6 +5993,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             'format' => $format,
         ]);
         FrameSpikeRecorder::note(FrameSpikeRecorder::NOTE_SHADER, 1, hrtime(true) - $compileStart);
+        $this->noteCompile($id, hrtime(true) - $compileStart);
 
         if ($shader === false) {
             throw new \RuntimeException("VioRenderer3D: Failed to compile shader '{$id}' (format={$format})");
@@ -10345,6 +10602,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             $shader = false;
         }
         FrameSpikeRecorder::note(FrameSpikeRecorder::NOTE_SHADER, 1, hrtime(true) - $start);
+        $this->noteCompile($id, hrtime(true) - $start);
         if (!$shader instanceof \VioShader) {
             $this->tessFailed[$id] = true;
             return null;

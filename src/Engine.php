@@ -20,6 +20,7 @@ use PHPolygon\Rendering\Camera2D;
 use PHPolygon\Rendering\Color;
 use PHPolygon\Rendering\GraphicsSettings;
 use PHPolygon\Rendering\GraphicsSettingsManager;
+use PHPolygon\Rendering\MaterialWarmStep;
 use PHPolygon\Rendering\NullRenderer2D;
 use PHPolygon\Rendering\TextAlign;
 use PHPolygon\Rendering\NullRenderer3D;
@@ -1584,6 +1585,31 @@ class Engine
     }
 
     /**
+     * Build the programs of the registered materials one step at a time, so a game's own boot
+     * can show progress and keep the window answering. Call it after the materials are
+     * registered and drive the generator once per frame:
+     * `foreach ($engine->warmMaterialPrograms() as $step) { paint($step->label(), $step->fraction()); }`.
+     * Window events are pumped after each step. Afterwards the first real frame has no
+     * program to compile for these materials. Yields nothing on a headless engine or without
+     * the Vio 3D renderer; see {@see VioRenderer3D::warmMaterialPrograms()}.
+     *
+     * @return \Generator<int, MaterialWarmStep, mixed, int>
+     */
+    public function warmMaterialPrograms(): \Generator
+    {
+        $renderer = $this->renderer3D;
+        if ($this->headless || !$renderer instanceof VioRenderer3D) {
+            return 0;
+        }
+        $steps = $renderer->warmMaterialPrograms();
+        foreach ($steps as $step) {
+            $this->window->pollEvents();
+            yield $step;
+        }
+        return $steps->getReturn();
+    }
+
+    /**
      * Run a render-style callback into a private off-screen target that is
      * never presented to the screen. Intended for splash-phase warm-up work
      * (font atlas pre-rasterisation, sprite texture uploads) where the game
@@ -1981,6 +2007,27 @@ class Engine
                 }
             }
             self::log('onInit done');
+
+            // Materials the game registered in onInit: build their programs here, one per
+            // splash frame, instead of in one blocking frame after the splash.
+            if (!$this->window->shouldClose() && !$this->headless && $this->renderer3D instanceof VioRenderer3D) {
+                $this->splashLabel = 'Compiling materials';
+                $this->renderSplashFrame();
+                $lastFrame = microtime(true);
+                $from = min(0.97, max(0.5, $this->splashProgress));
+                foreach ($this->warmMaterialPrograms() as $step) {
+                    $this->splashProgress = $step->fraction($from, 0.98);
+                    $this->splashLabel = $step->label();
+                    $now = microtime(true);
+                    if ($this->window->shouldClose()) {
+                        break;
+                    }
+                    if ($step->done >= $step->total || $now - $lastFrame >= self::SPLASH_SHADER_FRAME_INTERVAL) {
+                        $lastFrame = $now;
+                        $this->renderSplashFrame();
+                    }
+                }
+            }
 
             $this->splashProgress = 0.98;
             $this->splashLabel = 'Starting...';

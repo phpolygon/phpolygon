@@ -4006,6 +4006,46 @@ labels: there is no translation for them.
   presented. No frames once the window is closing.
 - Tests: `ShaderWarmProgressTest`, `ShaderWarmPlanTest` (no GPU), `VioShaderWarmProgressTest` (`native-gpu`).
 
+#### Material programs, stepped (`warmMaterialPrograms()`)
+
+Materials registered **after** `warmShaders()` (a game's `onInit`) change the automatic omission set, and the next
+`beginFrame()` then drops the mesh programs and builds them again: base, MRT, motion, every non-lazy and used variant
+(`+cutout`, profiles), tessellation twins. One blocking frame, with no events pumped ("not responding" on Windows).
+
+- `VioRenderer3D::warmMaterialPrograms(): \Generator<int, MaterialWarmStep, mixed, int>` does exactly that work, one
+  program per step (`MaterialWarmStep`: `done`, `total`, `program`, `ms`, `label()`, `fraction($from, $to)`), same order,
+  total fixed before the first compile (rebuild: default, default_mrt, default_mrt_mv, each variant's programs,
+  tess twins of tessellated materials, with `depthPrepass` the `#pz` twins of the base programs). Afterwards the first
+  frame finds nothing to build. Nothing to do = no steps. Runs `warmShaders()` first when that has not happened
+  (synchronous, not stepped). Returns the step count.
+- **Abandoning the generator midway is safe:** a stepped rebuild sets `pendingRebuild`; the next `beginFrame()` /
+  `render()` finishes it synchronously (with the slow-build warning), the next `warmMaterialPrograms()` plans it again.
+  Nothing runs in a `finally`.
+- `Engine::warmMaterialPrograms()` wraps it and pumps window events after each step; a game drives it from its own
+  boot, once per frame: `foreach ($engine->warmMaterialPrograms() as $step) { paint($step->label(), $step->fraction()); }`.
+  The engine splash does it after `onInit` (label "Compiling materials", bar from the current position to 0.98). A game
+  that skips the splash calls it itself, after `warmShaders()` (otherwise `warmShaders()` runs unstepped inside the first step).
+- **Limit:** events are pumped between programs, never inside one `vio_shader()` call. The stepped API gives
+  progress, pumping between programs and no second compile, not an interruptible compile.
+- `beginFrame()` behaves as before for a game that never calls it, but when the refresh it does takes over 0.5 s
+  (`SLOW_PROGRAM_BUILD_MS`) it writes a warning with the time to STDERR and the engine log.
+- `shaderCompileTimings()`: every `compileShader()` / tessellation compile as `[program id, ms]` in compile order
+  (cap 2000), for finding the programs that dominate a boot.
+- **Order matters for cost:** materials registered *before* `warmShaders()` are in the omission set from the first
+  compile, so each mesh program is built once. Registered after it, the mesh `default`/`default_mrt` with every path is
+  compiled first and thrown away by the rebuild: about 35 s of 562 s cold on D3D11/FXC, about 3 s on D3D12/DXC.
+- **Measured 2026-11-14** (netrunner materials: 3 variants base, `+cutout`, `ns_hologram`; i9-9900K, not idle: ~46 %
+  CPU load from other work before the runs; cold = empty `shaderCachePath`):
+  - D3D12, SM6/DXC: cold, 6 variant programs 3.7-5.1 s each (about 26 s), `warmShaders()` 4.3 s; one blocking first
+    frame (without the API) 26.5 s, warm cache 3.3-3.6 s. Stepped: same total, in 0.4 s steps when warm.
+  - D3D11/FXC: cold, each of the 6 mesh programs 81-94 s (562 s for the whole boot: 47 s `warmShaders` + 6 steps),
+    mostly one core (0.95 cores by process CPU over 20 s). Warm cache 0.3-0.4 s per program.
+  - Parallel child processes filling one shared cache dir (shard `i` of `N` of the program list, then the main
+    process reads the cache; experiment only, not shipped): D3D12 N=3 total 26 s vs 31.7 s, N=6 about 24 s (-24 %
+    best case, below the 25 % bar, so no warmer was built); D3D11 N=3 315 s vs 562 s (-44 %, with three cold
+    `warmShaders()` racing on the same cache keys). Peak working set about 370 MB per D3D12 worker.
+- Tests: `MaterialWarmStepTest` (no GPU), `VioMaterialWarmTest` (`native-gpu`; adapter in CI/this host: WARP).
+
 ### Studio splash (optional)
 
 Pass a `StudioSplashInterface` implementation via `EngineConfig::$studioSplash`
