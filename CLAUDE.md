@@ -3908,6 +3908,17 @@ is a bounded, turnable grid on a horizontal plane: `cellAt($unprojector, x, y)`,
 drag end), `localAt()`, `world($x, $z, $lift)`, `local($world)`. Click versus drag needs no extra helper:
 `Camera\CameraPointerControl::update()` already returns a `PointerClick` for a release that did not drag.
 
+## Widget button variants and role colours (`PHPolygon\UI\Widget\Button`, `PHPolygon\UI\UIStyle`)
+
+`Button::$variant` (a public string, so it is serialized to `.ui.json` and bindable like any prop) picks the look:
+`ghost` (default, the old transparent-until-hover button, drawn exactly as before), `primary` (accent fill, label in
+`onAccentColor`), `secondary` (1px `borderColor` outline, hover fills `hoverColor`), `danger` (outline and label in
+`dangerColor`, hover fills it at low alpha), `link` (accent text with a 1px underline sized by `Label::textWidth`,
+honours `align`). An unknown value draws as ghost. `flat` still suppresses every fill and border. Measure/padding do
+not depend on the variant. Borders use `drawRoundedRectOutline`. `UIStyle` gained trailing role colours `dangerColor`,
+`successColor`, `warningColor`, `infoColor` and `onAccentColor` (also set in `light()`) so a game can draw status chips
+and dangerous actions without hard-coding colours. Tests: `tests/UI/Widget/ButtonVariantTest.php`.
+
 ## Widget accessibility — keyboard focus and screen reader (`PHPolygon\UI\Widget`, `PHPolygon\UI\Accessibility`)
 
 Two independent, opt-in layers on the retained `WidgetTree`. Both are off by default: a tree that is never told
