@@ -25,10 +25,11 @@ final class Menu
 
     /**
      * @param list<MenuItem> $items
-     * @param string $title heading above the rows, a locale key when $translate is set and knows it
+     * @param string $title heading above the rows
      * @param string $body wrapped text between heading and rows (dialogs)
      * @param (\Closure(MenuEvent): void)|null $onBack runs on Back; the stack pops the screen afterwards unless it is the root
-     * @param (\Closure(string): string)|null $translate resolves locale keys ({@see MenuItem::actionKey()}, title, body)
+     * @param (\Closure(string): string)|null $translate resolves locale keys: title, body, row labels, option labels
+     *        and On/Off may each be a key or literal text (a key the translator does not know shows as written)
      */
     public function __construct(
         public readonly string $id,
@@ -163,14 +164,22 @@ final class Menu
         return $event;
     }
 
-    /** Text of a row's label with locale keys resolved. */
+    /** Text of a row's label; a locale key is resolved, anything else shows as written. */
     public function labelOf(MenuItem $item): string
     {
-        return $item->labelKey !== null ? $this->text($item->labelKey) : $item->label;
+        return $this->text($item->labelKey ?? $item->label);
     }
 
+    /** Text of a row's value: the On/Off labels, or the option's label (both may be locale keys). */
     public function valueTextOf(MenuItem $item): string
     {
+        if ($item->type === MenuItem::CHOICE && is_string($item->value)) {
+            $label = $item->optionLabels[$item->value] ?? null;
+
+            // An option without a label is data (a locale code, a resolution), not a key.
+            return $label === null ? $item->value : $this->text($label);
+        }
+
         return $item->valueText($this->text($this->onLabel), $this->text($this->offLabel));
     }
 

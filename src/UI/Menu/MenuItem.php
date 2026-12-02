@@ -8,8 +8,8 @@ use PHPolygon\Locale\LocaleManager;
 
 /**
  * One row of a {@see Menu}: an action, an on/off toggle or a choice that cycles
- * through a fixed list of options. The label is literal text, or a locale key
- * that the menu resolves through its translator.
+ * through a fixed list of options. Every label (row and option) is literal text
+ * or a locale key that the menu resolves through its translator.
  */
 final class MenuItem
 {

@@ -16,7 +16,7 @@ final class ConfirmDialog
      * @param (\Closure(): void)|null $onConfirm
      * @param (\Closure(): void)|null $onCancel
      * @param bool $cancelFirst select Cancel on open - the safe default for destructive confirmations
-     * @param (\Closure(string): string)|null $translate resolves locale keys in all texts
+     * @param (\Closure(string): string)|null $translate resolves locale keys in title, body and both button texts
      */
     public static function push(
         MenuStack $stack,
