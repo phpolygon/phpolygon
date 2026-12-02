@@ -3013,6 +3013,10 @@ All four 3D backends (`OpenGL`, `Vio`, `Metal`, `Vulkan`) implement
 default-settings games render byte-identically. Standalone Vulkan FXAA falls
 back to a plain blit on older ext-vulkan builds without `Vk\Sampler`.
 
+**One-row presets**: `Rendering\Quality\QualityPreset` (`Low | Medium | High`) `applyTo($settings)` /
+`matching($settings)` (null = custom). Quality tiers only (Medium = defaults); field table in
+`docs/graphics-settings.md`. Design values, not measured. Test: `QualityPresetTest`.
+
 ### Visual quality additions
 
 The mesh shader runs a number of analytic visual-quality features beyond
@@ -3916,17 +3920,32 @@ Tab-focus model does. The pieces are headless and drawn on any `Renderer2DInterf
 
 - `Menu($id, list<MenuItem> $items, $title = '', $body = '', ?Closure $onBack = null, ?Closure $translate = null)`:
   selection (`moveSelection`, `select`, `setEnabled`), `activate()`, `adjust(±1)`, `back()`; each returns a
-  `MenuEvent(kind Activate|Change|Back, itemId, value)` and the item/menu callback gets the same event.
-  `MenuItem::action / actionKey (locale key) / toggle / choice`, and `MenuItem::localeChoice($id, $label,
-  LocaleManager, $names, $then)` for a language row (options = `getAvailableLocales()`, change = `setLocale()`).
+  `MenuEvent(kind Activate|Change|Back|Secondary, itemId, value)` and the item/menu callback gets the same event.
+  `activate()` on a toggle flips it; Left/Right set it off/on.
+  `MenuItem::action / toggle / choice`, and `MenuItem::localeChoice($id, $label, LocaleManager, $names, $then)`
+  for a language row (options = `getAvailableLocales()`, change = `setLocale()`).
+- **Texts**: with `$translate`, every row label, option label, title, body, On/Off and secondary label is a locale
+  key or literal text (a key the translator does not know shows as written). An option without a label shows its
+  raw value, untranslated. `actionKey()` remains and behaves like `action()`.
 - `MenuStack`: `push / pop / replace / top / back / handle(MenuCommand)`. Only the top screen gets input. Back
   runs the screen's `onBack` and pops it unless it is the root (a main menu ignores Esc, a pause root resumes).
   `ConfirmDialog::push($stack, $title, $body, $confirmLabel, $cancelLabel, $onConfirm, $onCancel, cancelFirst: true)`
   closes itself before running the callback; Esc counts as cancel.
-- `MenuInput($input, ?Closure $pad)`: `process($stack, ?MenuLayout)` per frame. Arrows/WASD (held keys repeat),
+- `MenuInput($input, ?Closure $pad)`: create it **once** and keep it (its first `process()` ignores whatever is
+  pressed, so a new instance per frame never reacts); `process($stack, ?MenuLayout)` per frame. Arrows/WASD (held keys repeat),
   Enter/Space confirm, Esc back; the pointer selects a row once it has moved, a left click selects and activates
-  (disabled rows are not pickable). `InputInterface` has no pad API, so pass `VioMenuPad::reader()` (d-pad, A, B;
+  (disabled rows are not pickable). **Whatever is held when a screen opens is ignored until released** (keys incl.
+  auto-repeat, mouse button, pad): on the first `process()`, after every stack change (`MenuStack::revision()`) and
+  after `MenuInput::reset()` (a host that hides a menu without touching the stack). A layout of another screen is
+  not used for picking. `InputInterface` has no pad API, so pass `VioMenuPad::reader()` (d-pad, A, B;
   null without php-vio pad functions) - pad presses fire on the edge. Tests inject `Input::handleKeyEvent`.
+- **Second action per row** (delete a save slot): `$item->withSecondary($labelOrKey, $onSecondary)`. A button at the
+  right end of the row (`MenuLayout::$secondary`, `secondaryAt()`, at least 44 px, colour
+  `MenuStyle::$secondaryColor`), Delete (`MenuInput(..., secondaryKeys:)`) and pad X on the selected row, event
+  `MenuEventKind::Secondary`. A click on the button does not activate the row; disabled rows offer none.
+- **Row roles**: `$item->withRole(MenuRole::Confirm|Danger)`; the label takes `MenuStyle::$confirmColor` /
+  `$dangerColor`, a focused row is filled with it (`focusContrast($role)`). `ConfirmDialog::push(...,
+  confirmRole:)`. `MenuStyle(strikeDisabled: true)` strikes through the label of disabled rows.
 - `MenuStyle(...)`: palette (panel, border, dim, title/text/body/value/disabled, focus fill + focus text, accent),
   `fontId`, `titleFontId`, sizes, `itemHeight`, `panelWidth`, `margin`, `placement` (`MenuPlacement::Left|Center`);
   a `Menu::$placement` overrides it per screen. Defaults are a neutral dark theme; the game supplies its brand.
@@ -3940,9 +3959,10 @@ Tab-focus model does. The pieces are headless and drawn on any `Renderer2DInterf
 ```php
 $stack = new MenuStack();
 $main = new Menu('main', [
-    MenuItem::actionKey('play', 'menu.play', fn() => $startGame()),
-    MenuItem::localeChoice('lang', $t('menu.language'), $locales, ['en' => 'English', 'de' => 'Deutsch']),
-    MenuItem::actionKey('quit', 'menu.quit', fn() => ConfirmDialog::push($stack, 'Quit?', '', 'Quit', 'Stay', $exit)),
+    MenuItem::action('play', 'menu.play', fn() => $startGame()),
+    MenuItem::localeChoice('lang', 'menu.language', $locales, ['en' => 'English', 'de' => 'Deutsch']),
+    MenuItem::action('quit', 'menu.quit', fn() => ConfirmDialog::push($stack, 'menu.quit_title', '', 'menu.quit',
+        'menu.stay', $exit, translate: fn(string $k) => $locales->t($k), confirmRole: MenuRole::Danger)),
 ], title: 'menu.title', translate: fn(string $k) => $locales->t($k));
 $stack->push($main);
 $style = new MenuStyle(textColor: $brandText, focusColor: $brandAccent, fontId: 'ui', placement: MenuPlacement::Left);
@@ -3952,8 +3972,9 @@ $layout = MenuRenderer::draw($renderer, $stack->top(), $style);   // draw lower 
 $menuInput->process($stack, $layout);
 ```
 - The game must: build its menus and callbacks, pass its `MenuStyle`, call `draw` + `process` once per frame
-  while the menu is up, and pause its own gameplay input meanwhile (`$input->suppress()` or skip its systems).
-- Test: `tests/UI/Menu/MenuTest.php`, `MenuInputRenderTest.php`.
+  while the menu is up, and skip its own gameplay systems meanwhile. Do not call `$input->suppress()` on the
+  input the menu reads: `MenuInput` would see no presses either.
+- Test: `tests/UI/Menu/`.
 
 ## Widget button variants and role colours (`PHPolygon\UI\Widget\Button`, `PHPolygon\UI\UIStyle`)
 

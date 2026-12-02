@@ -28,6 +28,14 @@ class WindowTest extends TestCase
         $this->assertSame(720,  $this->window->getHeight());
     }
 
+    public function testCursorModeWorksWithoutAWindowHandle(): void
+    {
+        $this->window->setCursorDisabled();
+        $this->assertTrue($this->window->isCursorDisabled());
+        $this->window->setCursorNormal();
+        $this->assertFalse($this->window->isCursorDisabled());
+    }
+
     // -------------------------------------------------------------------------
     // Windowed → Fullscreen → Windowed
     // -------------------------------------------------------------------------

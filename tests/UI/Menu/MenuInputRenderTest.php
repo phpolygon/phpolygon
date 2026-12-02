@@ -70,6 +70,7 @@ final class MenuInputRenderTest extends TestCase
     public function testKeysMoveActivateAndBack(): void
     {
         $menuInput = new MenuInput($this->input);
+        $menuInput->process($this->stack);
         $this->press(self::DOWN);
         $menuInput->process($this->stack);
         self::assertSame('quit', $this->selectedId($this->menu));
@@ -97,10 +98,11 @@ final class MenuInputRenderTest extends TestCase
     public function testEscapeIsBack(): void
     {
         $this->stack->push(new Menu('child', [MenuItem::action('x', 'X')]));
-        $events = (new MenuInput($this->input))->process($this->stack);
+        $menuInput = new MenuInput($this->input);
+        $events = $menuInput->process($this->stack);
         self::assertSame([], $events);
         $this->press(self::ESCAPE);
-        $events = (new MenuInput($this->input))->process($this->stack);
+        $events = $menuInput->process($this->stack);
         self::assertSame(MenuEventKind::Back, $events[0]->kind);
         self::assertSame(1, $this->stack->count());
     }
@@ -110,6 +112,7 @@ final class MenuInputRenderTest extends TestCase
         /** @var array<string, bool> $held */
         $held = [];
         $menuInput = new MenuInput($this->input, function (MenuCommand $c) use (&$held): bool { return $held[$c->value] ?? false; });
+        $menuInput->process($this->stack);
         $held['down'] = true;
         $menuInput->process($this->stack);
         $menuInput->process($this->stack);

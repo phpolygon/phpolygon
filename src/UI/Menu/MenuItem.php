@@ -8,8 +8,8 @@ use PHPolygon\Locale\LocaleManager;
 
 /**
  * One row of a {@see Menu}: an action, an on/off toggle or a choice that cycles
- * through a fixed list of options. The label is literal text, or a locale key
- * that the menu resolves through its translator.
+ * through a fixed list of options. Every label (row and option) is literal text
+ * or a locale key that the menu resolves through its translator.
  */
 final class MenuItem
 {
@@ -24,6 +24,14 @@ final class MenuItem
     public array $optionLabels = [];
 
     public bool|string|null $value = null;
+
+    public MenuRole $role = MenuRole::Default;
+
+    /** Text (or locale key) of the row's second button; null = the row has none. */
+    public ?string $secondaryLabel = null;
+
+    /** @var (\Closure(MenuEvent): void)|null */
+    public ?\Closure $secondaryCallback = null;
 
     /** @param (\Closure(MenuEvent): void)|null $callback fired on activation (action) or change (toggle, choice) */
     private function __construct(
@@ -111,6 +119,33 @@ final class MenuItem
             $names,
             true,
         );
+    }
+
+    public function withRole(MenuRole $role): self
+    {
+        $this->role = $role;
+
+        return $this;
+    }
+
+    /**
+     * Give the row a second action: a button at its right end, the Delete key and pad X on the
+     * selected row. Reported as {@see MenuEventKind::Secondary}. A disabled row offers none.
+     *
+     * @param (\Closure(MenuEvent): void)|null $onSecondary
+     */
+    public function withSecondary(string $label, ?\Closure $onSecondary = null): self
+    {
+        $this->secondaryLabel = $label;
+        $this->secondaryCallback = $onSecondary;
+
+        return $this;
+    }
+
+    /** Whether the secondary action can be used right now. */
+    public function hasSecondary(): bool
+    {
+        return $this->enabled && $this->secondaryLabel !== null;
     }
 
     /** Text of the current value as the row shows it (empty for actions). */

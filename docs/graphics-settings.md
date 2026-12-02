@@ -166,6 +166,26 @@ stored by their lower-case value.
 `$engine->graphics->capabilities()` says which of these the active renderer
 can apply (see "Hardware capabilities" below).
 
+### Presets (`Quality\QualityPreset`)
+
+`Low`, `Medium`, `High` for a menu with a single "graphics" row:
+`$engine->graphics->update(fn($s) => QualityPreset::High->applyTo($s))`, and
+`QualityPreset::matching($settings)` for the shown value (`null` = custom). A preset
+sets only `shadowQuality`, `ambientOcclusion`, `ssr`, `surfaceRelief`, `antiAliasing`,
+`anisotropy`, `cloudShadows` and `bloom`; `Medium` equals the defaults above. It leaves
+`mode` alone, so in `Adaptive` mode the controller may change tiers afterwards. The
+values are a design choice, not measured on any hardware.
+
+| Field | Low | Medium | High |
+|---|---|---|---|
+| `shadowQuality` | `Low` | `Medium` | `High` |
+| `ambientOcclusion` | `Off` | `Medium` | `High` |
+| `ssr` | `Off` | `Off` | `High` |
+| `surfaceRelief` | `Cavity` | `Parallax` | `Parallax` |
+| `antiAliasing` | `Fxaa` | `Fxaa` | `Taa` |
+| `anisotropy` | 2 | 4 | 16 |
+| `cloudShadows`, `bloom` | off | on | on |
+
 ### Accessibility (`AccessibilitySettings`)
 
 A value object of its own inside `GraphicsSettings`; quality presets and the

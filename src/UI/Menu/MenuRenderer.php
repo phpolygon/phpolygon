@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace PHPolygon\UI\Menu;
 
+use PHPolygon\Math\Rect;
+use PHPolygon\Math\Vec2;
 use PHPolygon\Rendering\Renderer2DInterface;
 use PHPolygon\Rendering\TextAlign;
 
@@ -43,7 +45,11 @@ final class MenuRenderer
             }
 
             foreach ($menu->items() as $index => $item) {
-                self::drawRow($renderer, $menu, $style, $item, $layout->rows[$index], $index === $menu->selectedIndex());
+                $button = $layout->secondary[$index] ?? null;
+                self::drawRow($renderer, $menu, $style, $item, $layout->rows[$index], $index === $menu->selectedIndex(), $button);
+                if ($button !== null) {
+                    self::drawSecondary($renderer, $menu, $style, $item, $button);
+                }
             }
         } finally {
             $renderer->restoreState();
@@ -57,15 +63,17 @@ final class MenuRenderer
         Menu $menu,
         MenuStyle $style,
         MenuItem $item,
-        \PHPolygon\Math\Rect $row,
+        Rect $row,
         bool $focused,
+        ?Rect $button,
     ): void {
-        $color = $item->enabled ? $style->textColor : $style->disabledColor;
+        $roleColor = $style->roleColor($item->role);
+        $color = $item->enabled ? ($roleColor ?? $style->textColor) : $style->disabledColor;
         $valueColor = $item->enabled ? $style->valueColor : $style->disabledColor;
         $inset = $style->padding * 0.5;
 
         if ($focused) {
-            $renderer->drawRoundedRect($row->x, $row->y, $row->width, $row->height, $style->cornerRadius, $style->focusColor);
+            $renderer->drawRoundedRect($row->x, $row->y, $row->width, $row->height, $style->cornerRadius, $roleColor ?? $style->focusColor);
             $renderer->drawRoundedRectOutline($row->x, $row->y, $row->width, $row->height, $style->cornerRadius, $style->accentColor, 2.0);
             $renderer->drawRect($row->x + 4.0, $row->y + 8.0, 4.0, $row->height - 16.0, $style->accentColor);
             $color = $style->focusTextColor;
@@ -74,12 +82,33 @@ final class MenuRenderer
 
         $midY = $row->y + $row->height / 2.0;
         $renderer->setTextAlign(TextAlign::LEFT | TextAlign::MIDDLE);
-        $renderer->drawText($menu->labelOf($item), $row->x + $inset + 12.0, $midY, $style->textSize, $color);
+        $label = $menu->labelOf($item);
+        $labelX = $row->x + $inset + 12.0;
+        $renderer->drawText($label, $labelX, $midY, $style->textSize, $color);
+        if ($style->strikeDisabled && !$item->enabled) {
+            $width = $renderer->measureText($label, $style->textSize)->width;
+            $renderer->drawLine(new Vec2($labelX, $midY), new Vec2($labelX + $width, $midY), $color, 2.0);
+        }
 
         $value = $menu->valueTextOf($item);
         if ($value !== '') {
             $renderer->setTextAlign(TextAlign::RIGHT | TextAlign::MIDDLE);
-            $renderer->drawText($item->type === MenuItem::CHOICE ? "< $value >" : $value, $row->right() - $inset, $midY, $style->textSize, $valueColor);
+            $right = $button !== null ? $button->x : $row->right();
+            $renderer->drawText($item->type === MenuItem::CHOICE ? "< $value >" : $value, $right - $inset, $midY, $style->textSize, $valueColor);
         }
+    }
+
+    /** The second button keeps its own dark backing, so it reads the same on a focused and a plain row. */
+    private static function drawSecondary(Renderer2DInterface $renderer, Menu $menu, MenuStyle $style, MenuItem $item, Rect $button): void
+    {
+        $gap = 4.0;
+        $x = $button->x + $gap;
+        $y = $button->y + $gap;
+        $w = $button->width - 2.0 * $gap;
+        $h = $button->height - 2.0 * $gap;
+        $renderer->drawRoundedRect($x, $y, $w, $h, $style->cornerRadius, $style->panelColor);
+        $renderer->drawRoundedRectOutline($x, $y, $w, $h, $style->cornerRadius, $style->secondaryColor, 1.0);
+        $renderer->setTextAlign(TextAlign::CENTER | TextAlign::MIDDLE);
+        $renderer->drawText($menu->text((string) $item->secondaryLabel), $x + $w / 2.0, $y + $h / 2.0, $style->bodySize, $style->secondaryColor);
     }
 }

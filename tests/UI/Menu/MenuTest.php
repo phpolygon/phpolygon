@@ -93,6 +93,18 @@ final class MenuTest extends TestCase
         self::assertSame([true, false], $values);
     }
 
+    public function testActivateFlipsAToggleBothWays(): void
+    {
+        $values = [];
+        $menu = new Menu('m', [MenuItem::toggle('t', 'T', true, function (MenuEvent $e) use (&$values): void {
+            $values[] = $e->value;
+        })]);
+        $menu->activate();
+        $menu->activate();
+        $menu->activate();
+        self::assertSame([false, true, false], $values);
+    }
+
     public function testChoiceCyclesBothWaysAndWraps(): void
     {
         $menu = new Menu('m', [MenuItem::choice('c', 'C', ['x', 'y', 'z'], 'z')]);
@@ -124,12 +136,60 @@ final class MenuTest extends TestCase
         self::assertSame('Deutsch', $item->valueText());
     }
 
-    public function testLabelKeysGoThroughTheTranslator(): void
+    private function translator(): LocaleManager
     {
-        $menu = new Menu('m', [MenuItem::actionKey('s', 'menu.start'), MenuItem::action('l', 'Literal')], translate: fn(string $k): string => strtoupper($k));
-        [$key, $literal] = $menu->items();
-        self::assertSame('MENU.START', $menu->labelOf($key));
+        $locales = new LocaleManager('de');
+        $locales->add('de', [
+            'menu.start' => 'Starten',
+            'menu.sound' => 'Ton',
+            'menu.size' => 'Größe',
+            'size.small' => 'Klein',
+            'state.on' => 'An',
+            'dialog.yes' => 'Ja',
+            'dialog.no' => 'Nein',
+            'dialog.title' => 'Beenden?',
+            'low' => 'must not replace a raw option value',
+        ]);
+
+        return $locales;
+    }
+
+    public function testEveryRowAndOptionTextMayBeALocaleKey(): void
+    {
+        $menu = new Menu('m', [
+            MenuItem::actionKey('a', 'menu.start'),
+            MenuItem::action('l', 'Literal'),
+            MenuItem::toggle('t', 'menu.sound', true),
+            MenuItem::choice('c', 'menu.size', ['s', 'low'], 's', optionLabels: ['s' => 'size.small']),
+        ], translate: fn(string $k): string => $this->translator()->t($k));
+        $menu->onLabel = 'state.on';
+        [$action, $literal, $toggle, $choice] = $menu->items();
+
+        self::assertSame('Starten', $menu->labelOf($action));
         self::assertSame('Literal', $menu->labelOf($literal));
+        self::assertSame('Ton', $menu->labelOf($toggle));
+        self::assertSame('An', $menu->valueTextOf($toggle));
+        self::assertSame('Größe', $menu->labelOf($choice));
+        self::assertSame('Klein', $menu->valueTextOf($choice));
+        $choice->adjust(1);
+        self::assertSame('low', $menu->valueTextOf($choice));
+    }
+
+    public function testConfirmDialogTranslatesTitleAndButtons(): void
+    {
+        $dialog = ConfirmDialog::push(
+            new MenuStack(),
+            'dialog.title',
+            '',
+            'dialog.yes',
+            'dialog.no',
+            translate: fn(string $k): string => $this->translator()->t($k),
+        );
+        [$yes, $no] = $dialog->items();
+
+        self::assertSame('Beenden?', $dialog->text($dialog->title));
+        self::assertSame('Ja', $dialog->labelOf($yes));
+        self::assertSame('Nein', $dialog->labelOf($no));
     }
 
     public function testStackPushPopReplaceAndTopReceivesCommands(): void

@@ -35,6 +35,12 @@ final class MenuStyle
     public Color $focusTextColor;
     /** Marker bar and outline of the focused row. */
     public Color $accentColor;
+    /** Text and outline of a row's second button, drawn on {@see $panelColor} (focused rows too). */
+    public Color $secondaryColor;
+    /** Label of a {@see MenuRole::Confirm} row, and its fill when focused. */
+    public Color $confirmColor;
+    /** Label of a {@see MenuRole::Danger} row, and its fill when focused. */
+    public Color $dangerColor;
 
     public function __construct(
         ?Color $panelColor = null,
@@ -61,6 +67,11 @@ final class MenuStyle
         public float $margin = 64.0,
         public float $cornerRadius = 6.0,
         public MenuPlacement $placement = MenuPlacement::Center,
+        ?Color $secondaryColor = null,
+        ?Color $confirmColor = null,
+        ?Color $dangerColor = null,
+        /** Strike through the label of disabled rows, so the state does not rely on colour alone. */
+        public bool $strikeDisabled = false,
     ) {
         $this->panelColor = $panelColor ?? Color::rgba(16, 24, 32, 235);
         $this->panelBorderColor = $panelBorderColor ?? Color::rgba(80, 96, 112, 255);
@@ -73,6 +84,19 @@ final class MenuStyle
         $this->focusColor = $focusColor ?? Color::rgba(242, 177, 52);
         $this->focusTextColor = $focusTextColor ?? Color::rgba(16, 24, 32);
         $this->accentColor = $accentColor ?? Color::rgba(255, 255, 255);
+        $this->secondaryColor = $secondaryColor ?? Color::rgba(255, 128, 116);
+        $this->confirmColor = $confirmColor ?? Color::rgba(128, 214, 128);
+        $this->dangerColor = $dangerColor ?? Color::rgba(255, 128, 116);
+    }
+
+    /** The colour of a role, or null for {@see MenuRole::Default} (the plain text / focus colours). */
+    public function roleColor(MenuRole $role): ?Color
+    {
+        return match ($role) {
+            MenuRole::Default => null,
+            MenuRole::Confirm => $this->confirmColor,
+            MenuRole::Danger => $this->dangerColor,
+        };
     }
 
     /** Row height after the minimum hit size is applied. */
@@ -82,9 +106,9 @@ final class MenuStyle
     }
 
     /** WCAG contrast ratio of the focused row's text on its fill (UI colours are sRGB values). */
-    public function focusContrast(): float
+    public function focusContrast(MenuRole $role = MenuRole::Default): float
     {
-        return self::contrast($this->focusTextColor, $this->focusColor);
+        return self::contrast($this->focusTextColor, $this->roleColor($role) ?? $this->focusColor);
     }
 
     /** WCAG contrast ratio between two sRGB-valued colours, 1.0 to 21.0. */

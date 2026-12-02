@@ -13,4 +13,6 @@ enum MenuCommand: string
     case Right = 'right';
     case Confirm = 'confirm';
     case Back = 'back';
+    /** The selected row's extra action (Delete / pad X), see {@see MenuItem::withSecondary()}. */
+    case Secondary = 'secondary';
 }
