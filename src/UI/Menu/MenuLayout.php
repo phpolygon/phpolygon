@@ -17,6 +17,7 @@ final class MenuLayout
      * @param list<Rect> $rows one rect per menu item, in item order
      */
     private function __construct(
+        public readonly Menu $menu,
         public readonly Rect $panel,
         public readonly float $titleY,
         public readonly float $bodyY,
@@ -58,7 +59,7 @@ final class MenuLayout
             $rows[] = new Rect($x + $style->padding, $y + $rowsTop + $i * ($rowH + $style->itemGap), $innerW, $rowH);
         }
 
-        return new self(new Rect($x, $y, $width, $height), $y + $titleY, $y + $bodyY, $innerW, $rows);
+        return new self($menu, new Rect($x, $y, $width, $height), $y + $titleY, $y + $bodyY, $innerW, $rows);
     }
 
     /** Index of the row under the pointer, or null. The gap between rows belongs to neither. */

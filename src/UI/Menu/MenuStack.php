@@ -14,19 +14,31 @@ final class MenuStack
     /** @var list<Menu> */
     private array $screens = [];
 
+    private int $revision = 0;
+
     public function push(Menu $menu): void
     {
         $this->screens[] = $menu;
+        $this->revision++;
     }
 
     public function pop(): ?Menu
     {
+        $this->revision++;
+
         return array_pop($this->screens);
+    }
+
+    /** Changes with every push, pop, replace and clear: tells "a screen was opened" even for a reused menu. */
+    public function revision(): int
+    {
+        return $this->revision;
     }
 
     /** Swap the top screen (root when empty) for $menu. */
     public function replace(Menu $menu): void
     {
+        $this->revision++;
         if ($this->screens === []) {
             $this->screens[] = $menu;
 
@@ -38,6 +50,7 @@ final class MenuStack
 
     public function clear(): void
     {
+        $this->revision++;
         $this->screens = [];
     }
 

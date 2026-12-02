@@ -3925,7 +3925,10 @@ Tab-focus model does. The pieces are headless and drawn on any `Renderer2DInterf
   closes itself before running the callback; Esc counts as cancel.
 - `MenuInput($input, ?Closure $pad)`: `process($stack, ?MenuLayout)` per frame. Arrows/WASD (held keys repeat),
   Enter/Space confirm, Esc back; the pointer selects a row once it has moved, a left click selects and activates
-  (disabled rows are not pickable). `InputInterface` has no pad API, so pass `VioMenuPad::reader()` (d-pad, A, B;
+  (disabled rows are not pickable). **Whatever is held when a screen opens is ignored until released** (keys incl.
+  auto-repeat, mouse button, pad): on the first `process()`, after every stack change (`MenuStack::revision()`) and
+  after `MenuInput::reset()` (a host that hides a menu without touching the stack). A layout of another screen is
+  not used for picking. `InputInterface` has no pad API, so pass `VioMenuPad::reader()` (d-pad, A, B;
   null without php-vio pad functions) - pad presses fire on the edge. Tests inject `Input::handleKeyEvent`.
 - `MenuStyle(...)`: palette (panel, border, dim, title/text/body/value/disabled, focus fill + focus text, accent),
   `fontId`, `titleFontId`, sizes, `itemHeight`, `panelWidth`, `margin`, `placement` (`MenuPlacement::Left|Center`);

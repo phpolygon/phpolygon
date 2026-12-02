@@ -9,12 +9,17 @@ use PHPolygon\Runtime\InputInterface;
 /**
  * Turns keyboard, mouse and gamepad state into {@see MenuCommand}s and feeds
  * them to a {@see MenuStack}. Reads only {@see InputInterface}, so a test drives
- * it by injecting key presses into an {@see \PHPolygon\Runtime\Input}.
+ * it with a {@see \PHPolygon\Testing\ScriptedInput}.
  *
  * Keys: arrows or W/A/S/D move and adjust, Enter / Space confirm, Escape backs out.
  * Mouse: moving the pointer over a row selects it, a left click selects and
  * activates it. Gamepad: d-pad, A confirms, B backs; the engine's InputInterface
  * has no pad API, so pass a reader such as {@see VioMenuPad::reader()}.
+ *
+ * Whatever is already held when a screen opens (first call, any stack change,
+ * {@see reset()}) is ignored until it was released: no key repeat moves the
+ * selection of a menu the player has not seen, and the press or click that
+ * opened a screen does not act on it.
  */
 final class MenuInput
 {
@@ -37,6 +42,13 @@ final class MenuInput
     private ?float $lastX = null;
     private ?float $lastY = null;
 
+    /** @var array<int, true> keys ignored until they are up again */
+    private array $latchedKeys = [];
+    private bool $latchedMouse = false;
+    private bool $latchPending = true;
+    private ?MenuStack $stack = null;
+    private int $revision = 0;
+
     /**
      * @param (\Closure(MenuCommand): bool)|null $pad whether the pad control for a command is held right now
      */
@@ -46,23 +58,46 @@ final class MenuInput
     ) {}
 
     /**
+     * Treat the next call as the opening of a menu. Needed only when a host hides
+     * and shows a menu without touching the stack.
+     */
+    public function reset(): void
+    {
+        $this->latchPending = true;
+    }
+
+    /**
      * Call once per frame. $layout (from the last {@see MenuRenderer::draw()}) enables mouse picking.
      *
      * @return list<MenuEvent> what the menus did this frame
      */
     public function process(MenuStack $stack, ?MenuLayout $layout = null): array
     {
+        $this->releaseLatches();
+        if ($this->latchPending || $stack !== $this->stack || $stack->revision() !== $this->revision) {
+            $this->latch($stack);
+        }
+
         $events = [];
         foreach ($this->commands() as $command) {
             $event = $stack->handle($command);
             if ($event !== null) {
                 $events[] = $event;
             }
+            if ($stack->revision() !== $this->revision) {
+                // Another screen is up now: the rest of this frame's input was meant for the old one.
+                $this->latch($stack);
+
+                return $events;
+            }
         }
-        if ($layout !== null) {
-            $event = $this->pointer($stack, $layout);
+        if ($layout !== null && $layout->menu === $stack->top()) {
+            $event = $this->pointer($layout);
             if ($event !== null) {
                 $events[] = $event;
+            }
+            if ($stack->revision() !== $this->revision) {
+                $this->latch($stack);
             }
         }
 
@@ -73,20 +108,15 @@ final class MenuInput
     public function commands(): array
     {
         $commands = [];
-        $keys = [
-            [MenuCommand::Up, [self::KEY_UP, self::KEY_W]],
-            [MenuCommand::Down, [self::KEY_DOWN, self::KEY_S]],
-            [MenuCommand::Left, [self::KEY_LEFT, self::KEY_A]],
-            [MenuCommand::Right, [self::KEY_RIGHT, self::KEY_D]],
-            [MenuCommand::Confirm, [self::KEY_ENTER, self::KEY_KP_ENTER, self::KEY_SPACE]],
-            [MenuCommand::Back, [self::KEY_ESCAPE]],
-        ];
         $padNow = [];
-        foreach ($keys as [$command, $codes]) {
+        foreach (MenuCommand::cases() as $command) {
             $fired = false;
-            foreach ($codes as $code) {
+            foreach ($this->keysOf($command) as $code) {
+                if (isset($this->latchedKeys[$code])) {
+                    continue;
+                }
                 // Navigation repeats while held; confirm and back fire once per press.
-                $hit = in_array($command, [MenuCommand::Confirm, MenuCommand::Back], true)
+                $hit = $command === MenuCommand::Confirm || $command === MenuCommand::Back
                     ? $this->input->isKeyPressed($code)
                     : $this->input->isKeyTyped($code);
                 $fired = $fired || $hit;
@@ -105,15 +135,73 @@ final class MenuInput
         return $commands;
     }
 
-    private function pointer(MenuStack $stack, MenuLayout $layout): ?MenuEvent
+    /** @return list<int> */
+    private function keysOf(MenuCommand $command): array
     {
-        $menu = $stack->top();
-        if ($menu === null) {
-            return null;
+        return match ($command) {
+            MenuCommand::Up => [self::KEY_UP, self::KEY_W],
+            MenuCommand::Down => [self::KEY_DOWN, self::KEY_S],
+            MenuCommand::Left => [self::KEY_LEFT, self::KEY_A],
+            MenuCommand::Right => [self::KEY_RIGHT, self::KEY_D],
+            MenuCommand::Confirm => [self::KEY_ENTER, self::KEY_KP_ENTER, self::KEY_SPACE],
+            MenuCommand::Back => [self::KEY_ESCAPE],
+        };
+    }
+
+    /** Remember everything that is held (or was pressed this frame) as belonging to the previous screen. */
+    private function latch(MenuStack $stack): void
+    {
+        $this->stack = $stack;
+        $this->revision = $stack->revision();
+        // A suppressed input reports nothing; look again once it can be read.
+        $this->latchPending = $this->input->isSuppressed();
+
+        $this->latchedKeys = [];
+        $this->padPrev = [];
+        foreach (MenuCommand::cases() as $command) {
+            foreach ($this->keysOf($command) as $code) {
+                $down = $this->input->isKeyDown($code);
+                $pressed = $this->input->isKeyPressed($code);
+                $typed = $this->input->isKeyTyped($code);
+                if ($down || $pressed || $typed) {
+                    $this->latchedKeys[$code] = true;
+                }
+            }
+            if ($this->pad !== null) {
+                $this->padPrev[$command->value] = ($this->pad)($command);
+            }
         }
+        $this->latchedMouse = $this->input->isMouseButtonDown(self::MOUSE_LEFT)
+            || $this->input->isMouseButtonPressed(self::MOUSE_LEFT);
+        // A pointer resting where the new screen appears has not "moved onto" a row.
+        $this->lastX = $this->input->getMouseX();
+        $this->lastY = $this->input->getMouseY();
+    }
+
+    private function releaseLatches(): void
+    {
+        if ($this->input->isSuppressed()) {
+            return;
+        }
+        foreach (array_keys($this->latchedKeys) as $code) {
+            // The press edge must be gone too: several update ticks can share one input frame.
+            if (!$this->input->isKeyDown($code) && !$this->input->isKeyPressed($code)) {
+                unset($this->latchedKeys[$code]);
+            }
+        }
+        if ($this->latchedMouse
+            && !$this->input->isMouseButtonDown(self::MOUSE_LEFT)
+            && !$this->input->isMouseButtonPressed(self::MOUSE_LEFT)) {
+            $this->latchedMouse = false;
+        }
+    }
+
+    private function pointer(MenuLayout $layout): ?MenuEvent
+    {
+        $menu = $layout->menu;
         $x = $this->input->getMouseX();
         $y = $this->input->getMouseY();
-        $moved = $this->lastX !== null && ($x !== $this->lastX || $y !== $this->lastY);
+        $moved = $x !== $this->lastX || $y !== $this->lastY;
         $this->lastX = $x;
         $this->lastY = $y;
 
@@ -121,7 +209,7 @@ final class MenuInput
         if ($row === null) {
             return null;
         }
-        $clicked = $this->input->isMouseButtonPressed(self::MOUSE_LEFT);
+        $clicked = !$this->latchedMouse && $this->input->isMouseButtonPressed(self::MOUSE_LEFT);
         // A resting pointer must not fight the keyboard: hover only selects once it moved.
         if ($moved || $clicked) {
             $menu->selectIndex($row);
