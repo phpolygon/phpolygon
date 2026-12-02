@@ -5207,6 +5207,36 @@ Contract (see `src/Branding/StudioSplashInterface.php`):
 Engine fonts (`regular`, `semibold`) are loaded **before** the studio splash
 starts, so implementations can `setFont('semibold')` without warmup concerns.
 
+**Ready-made implementation: `CodeStreamStudioSplash`** (`src/Branding/`). Horizontal
+code stream over the whole viewport, the studio name types itself out with a
+blinking caret, holds, fades out (3.8 s by default, skippable after 0.4 s). It is
+a pure function of `$elapsed` (per-row config from an inline LCG, no clock, no
+global random), so a frame is reproducible headless. Look comes from an immutable
+`StudioSplashStyle` (studio name, background, foreground, accent, stream tint,
+title-specific `streamTokens`, optional `attribution` line, font ids). The engine
+ships no studio or game values; palette presets only:
+
+- `StudioSplashStyle::mint($name, $streamTokens = [], $attribution = '')`: Signal Mint accent
+- `StudioSplashStyle::gold($name, ...)`: Rescue Gold accent
+- `StudioSplashStyle::withAccent($name, Color $accent, ...)`: custom accent
+
+Presets use a constant core (Deep Petrol `#0A1217`, Warm Off-White `#F2F2EB`) and
+exactly one accent: it colours the first letter of each word of the name and,
+dimmed (alpha 0.45), the code stream. Never mix accents.
+
+```php
+use PHPolygon\Branding\CodeStreamStudioSplash;
+use PHPolygon\Branding\StudioSplashStyle;
+
+$engine = new Engine(new EngineConfig(
+    studioSplash: new CodeStreamStudioSplash(
+        StudioSplashStyle::mint('Mennen Games', streamTokens: ['hack()', 'breach()'])
+    ),
+));
+// Timings are constructor arguments: fadeInSeconds, animationSeconds, holdSeconds,
+// fadeOutSeconds, skipGuardSeconds, wordmarkFontSize, rowCount.
+```
+
 ### Init progress: single label vs. task checklist
 
 Two compatible ways to surface progress during `onInit`:
