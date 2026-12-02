@@ -25,6 +25,8 @@ final class MenuItem
 
     public bool|string|null $value = null;
 
+    public MenuRole $role = MenuRole::Default;
+
     /** Text (or locale key) of the row's second button; null = the row has none. */
     public ?string $secondaryLabel = null;
 
@@ -117,6 +119,13 @@ final class MenuItem
             $names,
             true,
         );
+    }
+
+    public function withRole(MenuRole $role): self
+    {
+        $this->role = $role;
+
+        return $this;
     }
 
     /**

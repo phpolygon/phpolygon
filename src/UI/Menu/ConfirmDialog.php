@@ -17,6 +17,7 @@ final class ConfirmDialog
      * @param (\Closure(): void)|null $onCancel
      * @param bool $cancelFirst select Cancel on open - the safe default for destructive confirmations
      * @param (\Closure(string): string)|null $translate resolves locale keys in title, body and both button texts
+     * @param MenuRole $confirmRole colours the confirm row ({@see MenuRole::Danger} for deletions)
      */
     public static function push(
         MenuStack $stack,
@@ -28,6 +29,7 @@ final class ConfirmDialog
         ?\Closure $onCancel = null,
         bool $cancelFirst = true,
         ?\Closure $translate = null,
+        MenuRole $confirmRole = MenuRole::Default,
     ): Menu {
         $dialog = null;
         $close = static function () use ($stack, &$dialog): void {
@@ -43,7 +45,7 @@ final class ConfirmDialog
                     if ($onConfirm !== null) {
                         $onConfirm();
                     }
-                }),
+                })->withRole($confirmRole),
                 MenuItem::action('cancel', $cancelLabel, static function () use ($close, $onCancel): void {
                     $close();
                     if ($onCancel !== null) {

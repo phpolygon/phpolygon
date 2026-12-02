@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace PHPolygon\UI\Menu;
 
 use PHPolygon\Math\Rect;
+use PHPolygon\Math\Vec2;
 use PHPolygon\Rendering\Renderer2DInterface;
 use PHPolygon\Rendering\TextAlign;
 
@@ -66,12 +67,13 @@ final class MenuRenderer
         bool $focused,
         ?Rect $button,
     ): void {
-        $color = $item->enabled ? $style->textColor : $style->disabledColor;
+        $roleColor = $style->roleColor($item->role);
+        $color = $item->enabled ? ($roleColor ?? $style->textColor) : $style->disabledColor;
         $valueColor = $item->enabled ? $style->valueColor : $style->disabledColor;
         $inset = $style->padding * 0.5;
 
         if ($focused) {
-            $renderer->drawRoundedRect($row->x, $row->y, $row->width, $row->height, $style->cornerRadius, $style->focusColor);
+            $renderer->drawRoundedRect($row->x, $row->y, $row->width, $row->height, $style->cornerRadius, $roleColor ?? $style->focusColor);
             $renderer->drawRoundedRectOutline($row->x, $row->y, $row->width, $row->height, $style->cornerRadius, $style->accentColor, 2.0);
             $renderer->drawRect($row->x + 4.0, $row->y + 8.0, 4.0, $row->height - 16.0, $style->accentColor);
             $color = $style->focusTextColor;
@@ -80,7 +82,13 @@ final class MenuRenderer
 
         $midY = $row->y + $row->height / 2.0;
         $renderer->setTextAlign(TextAlign::LEFT | TextAlign::MIDDLE);
-        $renderer->drawText($menu->labelOf($item), $row->x + $inset + 12.0, $midY, $style->textSize, $color);
+        $label = $menu->labelOf($item);
+        $labelX = $row->x + $inset + 12.0;
+        $renderer->drawText($label, $labelX, $midY, $style->textSize, $color);
+        if ($style->strikeDisabled && !$item->enabled) {
+            $width = $renderer->measureText($label, $style->textSize)->width;
+            $renderer->drawLine(new Vec2($labelX, $midY), new Vec2($labelX + $width, $midY), $color, 2.0);
+        }
 
         $value = $menu->valueTextOf($item);
         if ($value !== '') {

@@ -3934,6 +3934,9 @@ Tab-focus model does. The pieces are headless and drawn on any `Renderer2DInterf
   right end of the row (`MenuLayout::$secondary`, `secondaryAt()`, at least 44 px, colour
   `MenuStyle::$secondaryColor`), Delete (`MenuInput(..., secondaryKeys:)`) and pad X on the selected row, event
   `MenuEventKind::Secondary`. A click on the button does not activate the row; disabled rows offer none.
+- **Row roles**: `$item->withRole(MenuRole::Confirm|Danger)`; the label takes `MenuStyle::$confirmColor` /
+  `$dangerColor`, a focused row is filled with it (`focusContrast($role)`). `ConfirmDialog::push(...,
+  confirmRole:)`. `MenuStyle(strikeDisabled: true)` strikes through the label of disabled rows.
 - `MenuStyle(...)`: palette (panel, border, dim, title/text/body/value/disabled, focus fill + focus text, accent),
   `fontId`, `titleFontId`, sizes, `itemHeight`, `panelWidth`, `margin`, `placement` (`MenuPlacement::Left|Center`);
   a `Menu::$placement` overrides it per screen. Defaults are a neutral dark theme; the game supplies its brand.
