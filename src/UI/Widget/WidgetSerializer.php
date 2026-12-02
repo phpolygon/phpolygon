@@ -263,6 +263,9 @@ final class WidgetSerializer
         if ($value instanceof Color || $value instanceof Vec2 || $value instanceof Rect) {
             return $value->toArray();
         }
+        if ($value instanceof MenuButtonItem) {
+            return ['id' => $value->id, 'label' => $value->label, 'enabled' => $value->enabled, 'variant' => $value->variant];
+        }
         if ($value instanceof Sizing) {
             return $this->plainToArray($value);
         }

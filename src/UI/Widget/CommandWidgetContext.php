@@ -93,7 +93,8 @@ final class CommandWidgetContext implements WidgetContext
 
     /**
      * The row this click came from: repeaters hand their item along, the
-     * innermost one last.
+     * innermost one last. A {@see MenuButton}'s picked item is the action, not
+     * the row, so it is passed over.
      *
      * @param list<mixed> $args
      */
@@ -101,7 +102,7 @@ final class CommandWidgetContext implements WidgetContext
     {
         $row = null;
         foreach ($args as $arg) {
-            if (is_array($arg) || is_object($arg)) {
+            if (!$arg instanceof MenuButtonItem && (is_array($arg) || is_object($arg))) {
                 $row = $arg;
             }
         }

@@ -6,6 +6,7 @@ namespace PHPolygon\UI\Accessibility;
 
 use PHPolygon\Math\Rect;
 use PHPolygon\UI\Widget\Dropdown;
+use PHPolygon\UI\Widget\MenuButton;
 use PHPolygon\UI\Widget\TabView;
 use PHPolygon\UI\Widget\Widget;
 use PHPolygon\UI\Widget\WidgetTree;
@@ -332,6 +333,13 @@ final class AccessibilityBridge
                 continue;
             }
 
+            if ($part === 'item' && $widget instanceof MenuButton) {
+                if ($action === 'click') {
+                    $changed = $tree->selectMenuItem($widget, $index) || $changed;
+                }
+                continue;
+            }
+
             $changed = match ($action) {
                 'click' => $tree->activate($widget),
                 'focus' => $this->focus($tree, $widget),
@@ -341,8 +349,8 @@ final class AccessibilityBridge
                     : false,
                 'increment' => $tree->adjust($widget, 1),
                 'decrement' => $tree->adjust($widget, -1),
-                'expand' => $widget instanceof Dropdown && !$widget->open && $tree->activate($widget),
-                'collapse' => $widget instanceof Dropdown && $widget->open && $tree->activate($widget),
+                'expand' => ($widget instanceof Dropdown || $widget instanceof MenuButton) && !$widget->open && $tree->activate($widget),
+                'collapse' => ($widget instanceof Dropdown || $widget instanceof MenuButton) && $widget->open && $tree->activate($widget),
                 default => false,
             } || $changed;
         }

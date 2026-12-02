@@ -3835,7 +3835,10 @@ doesn't cover. `measureText()` uses the full chain for width calculation.
   A font named in `addFallbackFont()` therefore loads from a copy whose hhea ascender/descender are rescaled to
   sum to units per EM (`<temp>/phpolygon-font-em/<hash>-<file>`, written once; cache key suffix `#em`): glyphs fill
   their advances, measured widths are unchanged. Primary fonts are loaded as they are (Latin keeps its look) -
-  the real fix is php-vio rasterising per EM, which draws the copies exactly like the sources.
+  the real fix is php-vio rasterising per EM, which draws the copies exactly like the sources. Until then primary
+  Latin text looks letter-spaced: Inter SemiBold caps come out 0.600 of `size` instead of the font's 0.7275 on full
+  advances (measured 2026-12-03 at 40 and 100 px, php-vio 2.45.2, RTX 2080; `vio_text_shape.c:193` is unchanged in
+  v2.45.4 and origin/main).
 - **Right-to-left text** (`Text\BidiOrder`, `VioRenderer2DBidiRunsTest`, `VioRenderer2DArabicTextTest`). A string
   split across the chain is placed in visual order (reduced UAX #9: paragraph direction from the first strong
   character, numbers left to right, neutrals by their neighbours, brackets mirrored; a `$`/`#`/`%` glued to a word
@@ -3986,6 +3989,60 @@ honours `align`). An unknown value draws as ghost. `flat` still suppresses every
 not depend on the variant. Borders use `drawRoundedRectOutline`. `UIStyle` gained trailing role colours `dangerColor`,
 `successColor`, `warningColor`, `infoColor` and `onAccentColor` (also set in `light()`) so a game can draw status chips
 and dangerous actions without hard-coding colours. Tests: `tests/UI/Widget/ButtonVariantTest.php`.
+
+## Widget overflow menu (`PHPolygon\UI\Widget\MenuButton`)
+
+A "..." button that opens a popup list of actions, for the secondary actions of a card or row. (`Dropdown` selects a
+value, the menu kit below `UI\Menu` is a full screen list outside `WidgetTree`; neither is an action popup.) It extends
+`Button`, so `label` (default `...`), `variant`, sizing and padding work as there.
+
+```json
+{ "_widget": "PHPolygon\\UI\\Widget\\Repeater", "$each": "cards", "template": {
+    "_widget": "PHPolygon\\UI\\Widget\\HBox", "children": [
+      { "_widget": "PHPolygon\\UI\\Widget\\Label", "text": { "$bind": "title" } },
+      { "_widget": "PHPolygon\\UI\\Widget\\MenuButton",
+        "items": { "$bind": "actions" },
+        "menuKey": { "$bind": "id" },
+        "accessibleLabel": { "$bind": "actionsName" },
+        "$on": { "click": "cardAction", "item:delete": "deleteCard" } } ] } }
+```
+
+```php
+'actions' => [
+    ['id' => 'rename', 'label' => $t('card.rename')],
+    ['id' => 'archive', 'label' => $t('card.archive'), 'enabled' => false],
+    ['id' => 'delete', 'label' => $t('card.delete'), 'variant' => 'danger'],
+],
+// handlers: repeater row(s) first, outermost first, then the picked item
+'cardAction' => fn (array $card, MenuButtonItem $item) => ...,   // $item->id, ->label, ->variant, ->source
+'deleteCard' => fn (array $card, MenuButtonItem $item) => ...,
+```
+
+- `items`: arrays or objects with `id`, `label`, `enabled` (default true), `variant` (`default` | `danger`); bindable,
+  inside a repeater row against the row first. Literal lists work too. Labels arrive translated.
+- Events: picking an enabled item closes the popup, then emits `item:<id>` and `click`. Opening emits no `click`.
+  A `cmd:` action (`CommandWidgetContext`) reads its data from the repeater row, never from the picked item, so name
+  one command per item with `item:<id>`.
+- `menuKey`: bind it to the row's id. A repeater recycles widgets while the row count stays the same; the popup closes
+  when `menuKey` or the list of item ids changes, so it cannot act on another row.
+- `menuWidth` (0 = longest label, at least 140). The popup sits under the button with right edges flush, above it when
+  there is no room below (`UI\PopupPlacement`), inside the tree's viewport, and scrolls when it is too tall.
+- Input: the popup is drawn after the whole tree, outside every `ScrollView` clip. While open it owns the tree's input
+  and suppresses the game's: a release outside only closes it (another `MenuButton` opens directly), Escape closes it
+  with or without keyboard navigation (the key is only read while a popup is open), the wheel outside closes it and
+  scrolls. It also closes when the button gets hidden, disabled or scrolled out of its view. One popup per tree.
+- Keyboard navigation: Enter, Space or Down open with the first enabled item marked; Up / Down skip disabled items and
+  wrap; Home / End; Enter or Space pick; Esc closes and keeps focus; Tab closes and moves on.
+- Accessibility: role `button` with expand / collapse, open: a `menu` node with `menu_item` children. A label without
+  a letter or digit is no name: set `accessibleLabel` (or a tooltip).
+- Rebuilt trees: open state lives on the widget, so a cached root with a new tree every frame works.
+- A host must know: the popup belongs to its tree, so anything it draws after `WidgetTree::draw()` covers it, and code
+  that reads Escape or clicks *before* the tree processes input asks `$tree->hasOpenMenu()` first. With several trees
+  per frame, process the one with the open popup first: a tree processed earlier sees the click before the popup can
+  suppress it. Escape closes on the press; a game that acts on the Escape *release* has to ignore the one that follows.
+  `openMenu()`, `closeMenus()` and `selectMenuItem()` drive it from code.
+- Tests: `tests/UI/Widget/MenuButtonTest.php`, `tests/UI/PopupPlacementTest.php`,
+  `tests/UI/Accessibility/MenuButtonAccessibilityTest.php`.
 
 ## Widget accessibility — keyboard focus and screen reader (`PHPolygon\UI\Widget`, `PHPolygon\UI\Accessibility`)
 

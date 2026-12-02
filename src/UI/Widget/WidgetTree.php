@@ -364,6 +364,8 @@ class WidgetTree
         if ($current instanceof Dropdown) {
             $current->open = false;
             $current->highlightedIndex = -1;
+        } elseif ($current instanceof MenuButton) {
+            $current->closeMenu();
         }
         $this->setFocus($order[$next], true);
         $this->scrollIntoView($order[$next]);
@@ -373,16 +375,23 @@ class WidgetTree
 
     /**
      * Do what a click (or Enter) on $widget does: press a button, flip a
-     * checkbox or toggle, open or close a dropdown, focus a text field. The same
-     * events fire as for the mouse. False when nothing was done (disabled, or a
-     * widget with no activation).
+     * checkbox or toggle, open or close a dropdown or an overflow menu, focus a
+     * text field. The same events fire as for the mouse. False when nothing was
+     * done (disabled, or a widget with no activation).
      */
     public function activate(Widget $widget): bool
     {
         if (!$widget->enabled || !$widget->visible) {
             return false;
         }
-        if ($widget instanceof Button) {
+        if ($widget instanceof MenuButton) {
+            if ($widget->open) {
+                $widget->closeMenu();
+            } elseif (!$this->openMenu($widget, true)) {
+                return false;
+            }
+            $widget->emit('press');
+        } elseif ($widget instanceof Button) {
             $widget->emit('press');
             $widget->emit('click');
         } elseif ($widget instanceof Checkbox) {
@@ -406,6 +415,61 @@ class WidgetTree
         } else {
             return false;
         }
+
+        return true;
+    }
+
+    // ── Overflow menus ───────────────────────────────────────────
+
+    /**
+     * Whether a {@see MenuButton} popup is open. A game that reads Escape or
+     * clicks before the tree processes its input asks this first.
+     */
+    public function hasOpenMenu(): bool
+    {
+        return $this->findOpenMenu() !== null;
+    }
+
+    /** Close every open overflow menu. */
+    public function closeMenus(): void
+    {
+        $this->forEachMenu($this->root, true, static function (MenuButton $menu): void {
+            $menu->closeMenu();
+        });
+    }
+
+    /**
+     * Open an overflow menu, closing any other menu and dropdown. False when it
+     * is disabled or has no items.
+     */
+    public function openMenu(MenuButton $menu, bool $highlightFirst = false): bool
+    {
+        $this->closeMenus();
+        $this->closeOpenDropdownsExcept(null);
+        if (!$menu->openMenu()) {
+            return false;
+        }
+        $menu->placePopup($this->viewportRect());
+        if ($highlightFirst) {
+            $menu->highlightEdge(false);
+        }
+
+        return true;
+    }
+
+    /**
+     * Pick item $index of a menu: the popup closes, then `item:<id>` and `click`
+     * fire with the item. False (and the popup stays) for a disabled or missing item.
+     */
+    public function selectMenuItem(MenuButton $menu, int $index): bool
+    {
+        $item = $menu->menuItems()[$index] ?? null;
+        if (!$menu->enabled || $item === null || !$item->enabled) {
+            return false;
+        }
+        $menu->closeMenu();
+        $menu->emit('item:' . $item->id, $item);
+        $menu->emit('click', $item);
 
         return true;
     }
@@ -604,6 +668,13 @@ class WidgetTree
             return false;
         }
 
+        // An open menu is handled before this; a closed one also opens on Down.
+        if ($focused instanceof MenuButton && $down) {
+            $this->activate($focused);
+
+            return true;
+        }
+
         if ($focused instanceof Slider) {
             if ($left || $down) {
                 $this->adjust($focused, -1);
@@ -742,6 +813,12 @@ class WidgetTree
 
         $mouse = $this->input->getMousePosition();
 
+        // An open overflow menu owns the input until it closes.
+        $menu = $this->findOpenMenu();
+        if ($menu !== null && $this->processOpenMenu($menu, $mouse)) {
+            return;
+        }
+
         // Clamp every open dropdown's floating list to the viewport so a long
         // option set becomes a scrollable window rather than running off the
         // bottom of the screen. Must run before hit-testing the list below, since
@@ -870,7 +947,167 @@ class WidgetTree
         if ($this->isFocusRingVisible()) {
             $this->drawFocusRing();
         }
+        $menu = $this->findOpenMenu();
+        if ($menu !== null) {
+            $this->renderer->setFont($this->style->fontName);
+            $menu->placePopup($this->viewportRect());
+            $menu->drawPopup($this->renderer);
+
+            return; // a tooltip would sit on top of the popup
+        }
         $this->drawTooltip();
+    }
+
+    private function viewportRect(): Rect
+    {
+        return new Rect($this->viewportX, $this->viewportY, $this->viewportWidth, $this->viewportHeight);
+    }
+
+    /**
+     * The open overflow menu, if any. Closes on the way every popup that can no
+     * longer be shown: its button is hidden, disabled, on another tab or
+     * scrolled out of its view, or its items are no longer the ones it was
+     * opened for. Only one stays open.
+     */
+    private function findOpenMenu(): ?MenuButton
+    {
+        $found = null;
+        $this->forEachMenu($this->root, true, function (MenuButton $menu, bool $shown) use (&$found): void {
+            $menu->syncMenuState();
+            if (!$menu->open) {
+                return;
+            }
+            if (!$shown || $found !== null || $this->isScrolledAway($menu)) {
+                $menu->closeMenu();
+
+                return;
+            }
+            $found = $menu;
+        });
+
+        return $found;
+    }
+
+    /** @param \Closure(MenuButton, bool): void $visit receives each menu and whether it is on screen */
+    private function forEachMenu(Widget $widget, bool $shown, \Closure $visit): void
+    {
+        $shown = $shown && $widget->visible;
+        if ($widget instanceof MenuButton) {
+            $visit($widget, $shown);
+        }
+        $children = $widget->getChildren();
+        if ($children === []) {
+            return;
+        }
+        $active = $widget->getFocusChildren();
+        foreach ($children as $child) {
+            $this->forEachMenu($child, $shown && in_array($child, $active, true), $visit);
+        }
+    }
+
+    private function isScrolledAway(Widget $widget): bool
+    {
+        for ($node = $widget->getParent(); $node !== null; $node = $node->getParent()) {
+            if ($node instanceof ScrollView && !$node->getBounds()->intersects($widget->getBounds())) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Input of a frame with an open menu. Returns false when the menu closed in
+     * a way that leaves the frame to the tree (the wheel outside the popup).
+     */
+    private function processOpenMenu(MenuButton $menu, Vec2 $mouse): bool
+    {
+        $menu->placePopup($this->viewportRect());
+
+        // Escape closes the popup with or without keyboard navigation. Read only
+        // while one is open: the read takes the key edge from the game.
+        if ($this->input->isKeyPressed(self::KEY_ESCAPE)) {
+            $menu->closeMenu();
+            $this->input->suppress();
+
+            return true;
+        }
+        if ($this->keyboardNavigation && $this->handleMenuKeys($menu)) {
+            $this->input->suppress();
+
+            return true;
+        }
+
+        $popup = $menu->popupRect();
+        $inPopup = $popup !== null && $popup->contains($mouse);
+        $hit = $inPopup ? null : $this->root->widgetAt($mouse);
+        $this->updateHover($inPopup || $hit === $menu ? $menu : null);
+        $menu->hoverAt($mouse);
+
+        $scrollDelta = $this->input->getScrollY();
+        if (abs($scrollDelta) > 0.01) {
+            if (!$inPopup) {
+                $menu->closeMenu();
+
+                return false;
+            }
+            $menu->scrollMenuBy(-$scrollDelta * 30.0);
+        }
+
+        // Release picks or dismisses, as release clicks a button. Nothing under a
+        // dismissing click reacts, except another menu button, which opens.
+        if ($this->input->isMouseButtonReleased(0)) {
+            if ($inPopup) {
+                $index = $menu->itemIndexAt($mouse);
+                if ($index >= 0) {
+                    $this->selectMenuItem($menu, $index);
+                }
+            } else {
+                $menu->closeMenu();
+                if ($hit instanceof MenuButton && $hit !== $menu && $hit->enabled && $this->openMenu($hit)) {
+                    $hit->emit('press');
+                }
+            }
+        }
+        $this->input->suppress();
+
+        return true;
+    }
+
+    /** Keys of an open menu with keyboard navigation on; true when one was taken. */
+    private function handleMenuKeys(MenuButton $menu): bool
+    {
+        $input = $this->input;
+        if ($input->isKeyPressed(self::KEY_TAB)) {
+            $shift = $input->isKeyDown(self::KEY_LEFT_SHIFT) || $input->isKeyDown(self::KEY_RIGHT_SHIFT);
+            if ($this->focusedWidget !== $menu) {
+                $this->setFocus($menu, true);
+            }
+            $menu->closeMenu();
+            $this->moveFocus($shift ? -1 : 1);
+
+            return true;
+        }
+        if ($input->isKeyTyped(self::KEY_DOWN)) {
+            $menu->moveHighlight(1);
+        } elseif ($input->isKeyTyped(self::KEY_UP)) {
+            $menu->moveHighlight(-1);
+        } elseif ($input->isKeyPressed(self::KEY_HOME)) {
+            $menu->highlightEdge(false);
+        } elseif ($input->isKeyPressed(self::KEY_END)) {
+            $menu->highlightEdge(true);
+        } elseif ($input->isKeyPressed(self::KEY_ENTER) || $input->isKeyPressed(self::KEY_KP_ENTER)
+            || $input->isKeyPressed(self::KEY_SPACE)) {
+            if ($menu->highlightedIndex < 0) {
+                $menu->closeMenu();
+            } else {
+                $this->selectMenuItem($menu, $menu->highlightedIndex);
+            }
+        } else {
+            return false;
+        }
+
+        return true;
     }
 
     /**
@@ -1091,7 +1328,12 @@ class WidgetTree
         }
         $this->pressedWidget = null;
 
-        if ($hit instanceof Button && $hit->enabled) {
+        if ($hit instanceof MenuButton) {
+            // Opens the popup; its `click` fires when an item is picked.
+            if ($hit->enabled) {
+                $this->openMenu($hit);
+            }
+        } elseif ($hit instanceof Button && $hit->enabled) {
             $hit->emit('click');
         }
 

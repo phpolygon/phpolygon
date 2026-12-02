@@ -11,6 +11,7 @@ use PHPolygon\UI\Widget\Checkbox;
 use PHPolygon\UI\Widget\Dropdown;
 use PHPolygon\UI\Widget\Image;
 use PHPolygon\UI\Widget\Label;
+use PHPolygon\UI\Widget\MenuButton;
 use PHPolygon\UI\Widget\Panel;
 use PHPolygon\UI\Widget\ProgressBar;
 use PHPolygon\UI\Widget\Slider;
@@ -183,9 +184,12 @@ final class WidgetAccessibilityMapper
         $focusId = null;
         $focused = $tree->getFocusedWidget();
         if ($focused !== null) {
-            // A tab view's focus sits on its selected tab; any other widget on its own node.
-            $wantPart = $focused instanceof TabView ? 'tab' : 'widget';
-            $wantIndex = $focused instanceof TabView ? $focused->selectedIndex : 0;
+            // A tab view's focus sits on its selected tab, an open menu's on the item under
+            // the keyboard cursor; any other widget on its own node.
+            $onItem = $focused instanceof MenuButton && $focused->open && $focused->highlightedIndex >= 0;
+            $wantPart = $focused instanceof TabView ? 'tab' : ($onItem ? 'item' : 'widget');
+            $wantIndex = $focused instanceof TabView ? $focused->selectedIndex
+                : ($onItem && $focused instanceof MenuButton ? $focused->highlightedIndex : 0);
             foreach ($this->targets as $id => [$widget, $part, $index]) {
                 if ($widget === $focused && $part === $wantPart && $index === $wantIndex) {
                     $focusId = $id;
@@ -231,6 +235,8 @@ final class WidgetAccessibilityMapper
         }
         if ($widget instanceof Dropdown) {
             $childIds = $this->dropdownOptions($widget, $id, $own);
+        } elseif ($widget instanceof MenuButton && $widget->open) {
+            $childIds = [$this->popupMenu($widget, $id, is_string($own['label'] ?? null) ? $own['label'] : '')];
         }
         if ($childIds !== []) {
             $own['children'] = $childIds;
@@ -272,7 +278,14 @@ final class WidgetAccessibilityMapper
         $tooltipHead = $this->firstLine($widget->tooltip);
         $explicit = $widget->accessibleLabel;
 
-        if ($widget instanceof Button) {
+        if ($widget instanceof MenuButton) {
+            // A "..." or icon label is no name: it only counts when nothing else names the button.
+            $name = preg_match('/[\p{L}\p{N}]/u', $widget->label) === 1
+                ? $this->first($explicit, $widget->label, $tooltipHead)
+                : $this->first($explicit, $tooltipHead, $widget->label);
+            $node = $this->base($id, 'button', $name, $widget);
+            $node['actions'] = ['click', 'focus', $widget->open ? 'collapse' : 'expand'];
+        } elseif ($widget instanceof Button) {
             $node = $this->base($id, 'button', $this->first($explicit, $widget->label, $tooltipHead), $widget);
             $node['actions'] = ['click', 'focus'];
         } elseif ($widget instanceof Checkbox) {
@@ -438,6 +451,41 @@ final class WidgetAccessibilityMapper
         }
 
         return $ids;
+    }
+
+    /** The popup of an open overflow menu: a 'menu' node with one 'menu_item' per action. */
+    private function popupMenu(MenuButton $button, string $id, string $label): string
+    {
+        $menuId = $this->unique($id . '/menu');
+        $ids = [];
+        foreach ($button->menuItems() as $index => $item) {
+            $itemId = $this->unique($menuId . '/' . $index);
+            $node = [
+                'id' => $itemId,
+                'role' => 'menu_item',
+                'label' => $item->label,
+                'bounds' => $this->bounds($button->itemRect($index)),
+                'actions' => ['click'],
+            ];
+            if (!$item->enabled) {
+                $node['disabled'] = true;
+            }
+            $this->nodes[$itemId] = $node;
+            $this->target($itemId, $button, 'item', $index);
+            $ids[] = $itemId;
+        }
+        $menu = ['id' => $menuId, 'role' => 'menu'];
+        if ($label !== '') {
+            $menu['label'] = $label;
+        }
+        $popup = $button->popupRect();
+        if ($popup !== null) {
+            $menu['bounds'] = $this->bounds($popup);
+        }
+        $menu['children'] = $ids;
+        $this->nodes[$menuId] = $menu;
+
+        return $menuId;
     }
 
     private function target(string $id, Widget $widget, string $part, int $index): void
