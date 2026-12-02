@@ -36,8 +36,11 @@ final class VioMenuPad
             }
             $button = constant($name);
             foreach (vio_gamepads() as $id) {
-                if ((vio_gamepad_buttons((int) $id)[$button] ?? false) === true) {
-                    return true;
+                // Compare keys instead of indexing with a constant whose type depends on whether php-vio is loaded.
+                foreach (vio_gamepad_buttons((int) $id) as $key => $pressed) {
+                    if ($key === $button && $pressed === true) {
+                        return true;
+                    }
                 }
             }
 
