@@ -3013,6 +3013,10 @@ All four 3D backends (`OpenGL`, `Vio`, `Metal`, `Vulkan`) implement
 default-settings games render byte-identically. Standalone Vulkan FXAA falls
 back to a plain blit on older ext-vulkan builds without `Vk\Sampler`.
 
+**One-row presets**: `Rendering\Quality\QualityPreset` (`Low | Medium | High`) `applyTo($settings)` /
+`matching($settings)` (null = custom). Quality tiers only (Medium = defaults); field table in
+`docs/graphics-settings.md`. Design values, not measured. Test: `QualityPresetTest`.
+
 ### Visual quality additions
 
 The mesh shader runs a number of analytic visual-quality features beyond
