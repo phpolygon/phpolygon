@@ -15,6 +15,7 @@ class NullWindow extends Window
     private int $nullHeight;
     private bool $nullFullscreen = false;
     private bool $nullBorderless = false;
+    private bool $nullCursorDisabled = false;
     private int $nullWindowedWidth = 0;
     private int $nullWindowedHeight = 0;
 
@@ -121,5 +122,21 @@ class NullWindow extends Window
 
     public function isFullscreen(): bool { return $this->nullFullscreen; }
     public function isBorderless(): bool { return $this->nullBorderless; }
+    public function setCursorDisabled(): void
+    {
+        $this->nullCursorDisabled = true;
+    }
+
+    public function setCursorNormal(): void
+    {
+        $this->nullCursorDisabled = false;
+    }
+
+    /** What the last cursor call asked for; headless tests assert on it. */
+    public function isCursorDisabled(): bool
+    {
+        return $this->nullCursorDisabled;
+    }
+
     public function destroy(): void {}
 }
