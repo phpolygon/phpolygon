@@ -5217,7 +5217,7 @@ title-specific `streamTokens`, optional `attribution` line, font ids). The engin
 ships no studio or game values; palette presets only:
 
 - `StudioSplashStyle::mint($name, $streamTokens = [], $attribution = '')`: Signal Mint accent
-- `StudioSplashStyle::gold($name, ...)`: Rescue Gold accent
+- `StudioSplashStyle::gold($name, ...)`: Gold accent
 - `StudioSplashStyle::withAccent($name, Color $accent, ...)`: custom accent
 
 Presets use a constant core (Deep Petrol `#0A1217`, Warm Off-White `#F2F2EB`) and

@@ -27,7 +27,7 @@ final class StudioSplashStyle
     /** Signal mint (#4DD9BF). */
     public const array ACCENT_MINT = [0.30, 0.85, 0.75];
 
-    /** Rescue gold (#F5D475). */
+    /** Warm gold (#F5D475). */
     public const array ACCENT_GOLD = [0.96, 0.83, 0.46];
 
     /** Alpha of the accent for the code stream; the master fade scales it further. */
@@ -72,7 +72,7 @@ final class StudioSplashStyle
     }
 
     /**
-     * Rescue Gold accent.
+     * Gold accent.
      *
      * @param list<string> $streamTokens
      */
