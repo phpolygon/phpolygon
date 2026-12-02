@@ -11,9 +11,11 @@ use PHPolygon\Runtime\InputInterface;
  * them to a {@see MenuStack}. Reads only {@see InputInterface}, so a test drives
  * it with a {@see \PHPolygon\Testing\ScriptedInput}.
  *
- * Keys: arrows or W/A/S/D move and adjust, Enter / Space confirm, Escape backs out.
+ * Keys: arrows or W/A/S/D move and adjust, Enter / Space confirm, Escape backs out,
+ * Delete runs the selected row's secondary action.
  * Mouse: moving the pointer over a row selects it, a left click selects and
- * activates it. Gamepad: d-pad, A confirms, B backs; the engine's InputInterface
+ * activates it (on the row's second button: its secondary action instead).
+ * Gamepad: d-pad, A confirms, B backs, X secondary; the engine's InputInterface
  * has no pad API, so pass a reader such as {@see VioMenuPad::reader()}.
  *
  * Whatever is already held when a screen opens (first call, any stack change,
@@ -31,6 +33,7 @@ final class MenuInput
     private const KEY_DOWN = 264;
     private const KEY_UP = 265;
     private const KEY_KP_ENTER = 335;
+    private const KEY_DELETE = 261;
     private const KEY_W = 87;
     private const KEY_A = 65;
     private const KEY_S = 83;
@@ -51,10 +54,12 @@ final class MenuInput
 
     /**
      * @param (\Closure(MenuCommand): bool)|null $pad whether the pad control for a command is held right now
+     * @param list<int> $secondaryKeys keys for the selected row's secondary action
      */
     public function __construct(
         private readonly InputInterface $input,
         private readonly ?\Closure $pad = null,
+        private readonly array $secondaryKeys = [self::KEY_DELETE],
     ) {}
 
     /**
@@ -115,10 +120,11 @@ final class MenuInput
                 if (isset($this->latchedKeys[$code])) {
                     continue;
                 }
-                // Navigation repeats while held; confirm and back fire once per press.
-                $hit = $command === MenuCommand::Confirm || $command === MenuCommand::Back
-                    ? $this->input->isKeyPressed($code)
-                    : $this->input->isKeyTyped($code);
+                // Navigation repeats while held; confirm, back and secondary fire once per press.
+                $hit = match ($command) {
+                    MenuCommand::Up, MenuCommand::Down, MenuCommand::Left, MenuCommand::Right => $this->input->isKeyTyped($code),
+                    MenuCommand::Confirm, MenuCommand::Back, MenuCommand::Secondary => $this->input->isKeyPressed($code),
+                };
                 $fired = $fired || $hit;
             }
             if ($this->pad !== null) {
@@ -145,6 +151,7 @@ final class MenuInput
             MenuCommand::Right => [self::KEY_RIGHT, self::KEY_D],
             MenuCommand::Confirm => [self::KEY_ENTER, self::KEY_KP_ENTER, self::KEY_SPACE],
             MenuCommand::Back => [self::KEY_ESCAPE],
+            MenuCommand::Secondary => $this->secondaryKeys,
         };
     }
 
@@ -215,6 +222,10 @@ final class MenuInput
             $menu->selectIndex($row);
         }
 
-        return $clicked && $menu->selectedIndex() === $row ? $menu->activate() : null;
+        if (!$clicked || $menu->selectedIndex() !== $row) {
+            return null;
+        }
+
+        return $layout->secondaryAt($x, $y) === $row ? $menu->secondary() : $menu->activate();
     }
 }

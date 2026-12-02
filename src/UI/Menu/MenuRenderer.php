@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace PHPolygon\UI\Menu;
 
+use PHPolygon\Math\Rect;
 use PHPolygon\Rendering\Renderer2DInterface;
 use PHPolygon\Rendering\TextAlign;
 
@@ -43,7 +44,11 @@ final class MenuRenderer
             }
 
             foreach ($menu->items() as $index => $item) {
-                self::drawRow($renderer, $menu, $style, $item, $layout->rows[$index], $index === $menu->selectedIndex());
+                $button = $layout->secondary[$index] ?? null;
+                self::drawRow($renderer, $menu, $style, $item, $layout->rows[$index], $index === $menu->selectedIndex(), $button);
+                if ($button !== null) {
+                    self::drawSecondary($renderer, $menu, $style, $item, $button);
+                }
             }
         } finally {
             $renderer->restoreState();
@@ -57,8 +62,9 @@ final class MenuRenderer
         Menu $menu,
         MenuStyle $style,
         MenuItem $item,
-        \PHPolygon\Math\Rect $row,
+        Rect $row,
         bool $focused,
+        ?Rect $button,
     ): void {
         $color = $item->enabled ? $style->textColor : $style->disabledColor;
         $valueColor = $item->enabled ? $style->valueColor : $style->disabledColor;
@@ -79,7 +85,22 @@ final class MenuRenderer
         $value = $menu->valueTextOf($item);
         if ($value !== '') {
             $renderer->setTextAlign(TextAlign::RIGHT | TextAlign::MIDDLE);
-            $renderer->drawText($item->type === MenuItem::CHOICE ? "< $value >" : $value, $row->right() - $inset, $midY, $style->textSize, $valueColor);
+            $right = $button !== null ? $button->x : $row->right();
+            $renderer->drawText($item->type === MenuItem::CHOICE ? "< $value >" : $value, $right - $inset, $midY, $style->textSize, $valueColor);
         }
+    }
+
+    /** The second button keeps its own dark backing, so it reads the same on a focused and a plain row. */
+    private static function drawSecondary(Renderer2DInterface $renderer, Menu $menu, MenuStyle $style, MenuItem $item, Rect $button): void
+    {
+        $gap = 4.0;
+        $x = $button->x + $gap;
+        $y = $button->y + $gap;
+        $w = $button->width - 2.0 * $gap;
+        $h = $button->height - 2.0 * $gap;
+        $renderer->drawRoundedRect($x, $y, $w, $h, $style->cornerRadius, $style->panelColor);
+        $renderer->drawRoundedRectOutline($x, $y, $w, $h, $style->cornerRadius, $style->secondaryColor, 1.0);
+        $renderer->setTextAlign(TextAlign::CENTER | TextAlign::MIDDLE);
+        $renderer->drawText($menu->text((string) $item->secondaryLabel), $x + $w / 2.0, $y + $h / 2.0, $style->bodySize, $style->secondaryColor);
     }
 }

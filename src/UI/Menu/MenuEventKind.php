@@ -13,4 +13,6 @@ enum MenuEventKind: string
     case Change = 'change';
     /** Back / Escape / pad B. */
     case Back = 'back';
+    /** A row's secondary action (delete a save slot, ...). */
+    case Secondary = 'secondary';
 }

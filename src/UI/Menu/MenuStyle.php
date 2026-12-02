@@ -35,6 +35,8 @@ final class MenuStyle
     public Color $focusTextColor;
     /** Marker bar and outline of the focused row. */
     public Color $accentColor;
+    /** Text and outline of a row's second button, drawn on {@see $panelColor} (focused rows too). */
+    public Color $secondaryColor;
 
     public function __construct(
         ?Color $panelColor = null,
@@ -61,6 +63,7 @@ final class MenuStyle
         public float $margin = 64.0,
         public float $cornerRadius = 6.0,
         public MenuPlacement $placement = MenuPlacement::Center,
+        ?Color $secondaryColor = null,
     ) {
         $this->panelColor = $panelColor ?? Color::rgba(16, 24, 32, 235);
         $this->panelBorderColor = $panelBorderColor ?? Color::rgba(80, 96, 112, 255);
@@ -73,6 +76,7 @@ final class MenuStyle
         $this->focusColor = $focusColor ?? Color::rgba(242, 177, 52);
         $this->focusTextColor = $focusTextColor ?? Color::rgba(16, 24, 32);
         $this->accentColor = $accentColor ?? Color::rgba(255, 255, 255);
+        $this->secondaryColor = $secondaryColor ?? Color::rgba(255, 128, 116);
     }
 
     /** Row height after the minimum hit size is applied. */

@@ -101,6 +101,7 @@ final class MenuStack
             MenuCommand::Right => $top->adjust(1),
             MenuCommand::Confirm => $top->activate(),
             MenuCommand::Back => $this->back(),
+            MenuCommand::Secondary => $top->secondary(),
         };
     }
 

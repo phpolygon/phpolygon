@@ -3930,6 +3930,10 @@ Tab-focus model does. The pieces are headless and drawn on any `Renderer2DInterf
   after `MenuInput::reset()` (a host that hides a menu without touching the stack). A layout of another screen is
   not used for picking. `InputInterface` has no pad API, so pass `VioMenuPad::reader()` (d-pad, A, B;
   null without php-vio pad functions) - pad presses fire on the edge. Tests inject `Input::handleKeyEvent`.
+- **Second action per row** (delete a save slot): `$item->withSecondary($labelOrKey, $onSecondary)`. A button at the
+  right end of the row (`MenuLayout::$secondary`, `secondaryAt()`, at least 44 px, colour
+  `MenuStyle::$secondaryColor`), Delete (`MenuInput(..., secondaryKeys:)`) and pad X on the selected row, event
+  `MenuEventKind::Secondary`. A click on the button does not activate the row; disabled rows offer none.
 - `MenuStyle(...)`: palette (panel, border, dim, title/text/body/value/disabled, focus fill + focus text, accent),
   `fontId`, `titleFontId`, sizes, `itemHeight`, `panelWidth`, `margin`, `placement` (`MenuPlacement::Left|Center`);
   a `Menu::$placement` overrides it per screen. Defaults are a neutral dark theme; the game supplies its brand.

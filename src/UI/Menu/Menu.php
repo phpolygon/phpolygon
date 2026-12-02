@@ -153,6 +153,21 @@ final class Menu
         return $this->fire($item, new MenuEvent(MenuEventKind::Change, $item->id, $item->value));
     }
 
+    /** Delete / pad X / the row's second button: the selected row's secondary action, if it has one. */
+    public function secondary(): ?MenuEvent
+    {
+        $item = $this->selectedItem();
+        if ($item === null || !$item->hasSecondary()) {
+            return null;
+        }
+        $event = new MenuEvent(MenuEventKind::Secondary, $item->id);
+        if ($item->secondaryCallback !== null) {
+            ($item->secondaryCallback)($event);
+        }
+
+        return $event;
+    }
+
     /** Escape / pad B. Runs {@see $onBack}; the stack decides whether the screen goes away. */
     public function back(): MenuEvent
     {

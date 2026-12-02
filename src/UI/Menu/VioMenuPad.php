@@ -10,7 +10,8 @@ final class VioMenuPad
     private function __construct() {}
 
     /**
-     * Held-state reader: d-pad = up/down/left/right, A = confirm, B = back, any connected pad.
+     * Held-state reader: d-pad = up/down/left/right, A = confirm, B = back, X = secondary,
+     * any connected pad.
      * Null when php-vio lacks the pad functions, in which case the menu simply has no pad input.
      *
      * @return (\Closure(MenuCommand): bool)|null
@@ -27,6 +28,7 @@ final class VioMenuPad
             MenuCommand::Right->value => 'VIO_GAMEPAD_DPAD_RIGHT',
             MenuCommand::Confirm->value => 'VIO_GAMEPAD_A',
             MenuCommand::Back->value => 'VIO_GAMEPAD_B',
+            MenuCommand::Secondary->value => 'VIO_GAMEPAD_X',
         ];
 
         return static function (MenuCommand $command) use ($constants): bool {

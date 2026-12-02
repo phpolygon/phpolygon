@@ -15,6 +15,7 @@ final class MenuLayout
 {
     /**
      * @param list<Rect> $rows one rect per menu item, in item order
+     * @param array<int, Rect> $secondary row index => its second button, at the right end inside the row
      */
     private function __construct(
         public readonly Menu $menu,
@@ -23,6 +24,7 @@ final class MenuLayout
         public readonly float $bodyY,
         public readonly float $bodyWidth,
         public readonly array $rows,
+        public readonly array $secondary,
     ) {}
 
     public static function compute(Renderer2DInterface $renderer, Menu $menu, MenuStyle $style): self
@@ -59,7 +61,33 @@ final class MenuLayout
             $rows[] = new Rect($x + $style->padding, $y + $rowsTop + $i * ($rowH + $style->itemGap), $innerW, $rowH);
         }
 
-        return new self($menu, new Rect($x, $y, $width, $height), $y + $titleY, $y + $bodyY, $innerW, $rows);
+        $secondary = [];
+        foreach ($menu->items() as $i => $item) {
+            if (!$item->hasSecondary()) {
+                continue;
+            }
+            if ($style->fontId !== '') {
+                $renderer->setFont($style->fontId);
+            }
+            $text = $renderer->measureText($menu->text((string) $item->secondaryLabel), $style->bodySize)->width;
+            // At least a square of the row height (so never below the minimum hit size), at most half the row.
+            $w = min(max($rowH, ceil($text) + 24.0), max($rowH, $innerW / 2.0));
+            $secondary[$i] = new Rect($rows[$i]->right() - $w, $rows[$i]->y, $w, $rows[$i]->height);
+        }
+
+        return new self($menu, new Rect($x, $y, $width, $height), $y + $titleY, $y + $bodyY, $innerW, $rows, $secondary);
+    }
+
+    /** Index of the row whose second button is under the pointer, or null. */
+    public function secondaryAt(float $x, float $y): ?int
+    {
+        foreach ($this->secondary as $index => $rect) {
+            if ($x >= $rect->x && $x < $rect->right() && $y >= $rect->y && $y < $rect->bottom()) {
+                return $index;
+            }
+        }
+
+        return null;
     }
 
     /** Index of the row under the pointer, or null. The gap between rows belongs to neither. */
