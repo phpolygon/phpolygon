@@ -3908,6 +3908,53 @@ is a bounded, turnable grid on a horizontal plane: `cellAt($unprojector, x, y)`,
 drag end), `localAt()`, `world($x, $z, $lift)`, `local($world)`. Click versus drag needs no extra helper:
 `Camera\CameraPointerControl::update()` already returns a `PointerClick` for a release that did not drag.
 
+## Menu kit — main menu, pause menu, dialogs (`PHPolygon\UI\Menu`)
+
+A small list-menu layer for title and pause screens. It is separate from `WidgetTree` on purpose: a game menu
+wants Up/Down that wrap and skip disabled rows, Left/Right on choices, Esc = back and a pad, none of which the
+Tab-focus model does. The pieces are headless and drawn on any `Renderer2DInterface`.
+
+- `Menu($id, list<MenuItem> $items, $title = '', $body = '', ?Closure $onBack = null, ?Closure $translate = null)`:
+  selection (`moveSelection`, `select`, `setEnabled`), `activate()`, `adjust(±1)`, `back()`; each returns a
+  `MenuEvent(kind Activate|Change|Back, itemId, value)` and the item/menu callback gets the same event.
+  `MenuItem::action / actionKey (locale key) / toggle / choice`, and `MenuItem::localeChoice($id, $label,
+  LocaleManager, $names, $then)` for a language row (options = `getAvailableLocales()`, change = `setLocale()`).
+- `MenuStack`: `push / pop / replace / top / back / handle(MenuCommand)`. Only the top screen gets input. Back
+  runs the screen's `onBack` and pops it unless it is the root (a main menu ignores Esc, a pause root resumes).
+  `ConfirmDialog::push($stack, $title, $body, $confirmLabel, $cancelLabel, $onConfirm, $onCancel, cancelFirst: true)`
+  closes itself before running the callback; Esc counts as cancel.
+- `MenuInput($input, ?Closure $pad)`: `process($stack, ?MenuLayout)` per frame. Arrows/WASD (held keys repeat),
+  Enter/Space confirm, Esc back; the pointer selects a row once it has moved, a left click selects and activates
+  (disabled rows are not pickable). `InputInterface` has no pad API, so pass `VioMenuPad::reader()` (d-pad, A, B;
+  null without php-vio pad functions) - pad presses fire on the edge. Tests inject `Input::handleKeyEvent`.
+- `MenuStyle(...)`: palette (panel, border, dim, title/text/body/value/disabled, focus fill + focus text, accent),
+  `fontId`, `titleFontId`, sizes, `itemHeight`, `panelWidth`, `margin`, `placement` (`MenuPlacement::Left|Center`);
+  a `Menu::$placement` overrides it per screen. Defaults are a neutral dark theme; the game supplies its brand.
+  Rows are at least `MenuStyle::MIN_HIT_SIZE` (44) logical px high. `focusContrast()` is the WCAG ratio of focus
+  text on focus fill (default 10+; check yours >= 4.5). The focused row is a filled bar plus outline and marker
+  bar, so focus does not rely on colour alone.
+- `MenuRenderer::draw($renderer, $menu, $style): MenuLayout` draws the screen and returns the geometry for
+  `MenuInput::process()`. Scale: draw through `ScaledRenderer2D`/`ScaledInput` on one `UIScale` (see above), the
+  layout then works in logical pixels.
+
+```php
+$stack = new MenuStack();
+$main = new Menu('main', [
+    MenuItem::actionKey('play', 'menu.play', fn() => $startGame()),
+    MenuItem::localeChoice('lang', $t('menu.language'), $locales, ['en' => 'English', 'de' => 'Deutsch']),
+    MenuItem::actionKey('quit', 'menu.quit', fn() => ConfirmDialog::push($stack, 'Quit?', '', 'Quit', 'Stay', $exit)),
+], title: 'menu.title', translate: fn(string $k) => $locales->t($k));
+$stack->push($main);
+$style = new MenuStyle(textColor: $brandText, focusColor: $brandAccent, fontId: 'ui', placement: MenuPlacement::Left);
+$menuInput = new MenuInput($engine->input, VioMenuPad::reader());
+// per frame
+$layout = MenuRenderer::draw($renderer, $stack->top(), $style);   // draw lower screens first if you want them visible
+$menuInput->process($stack, $layout);
+```
+- The game must: build its menus and callbacks, pass its `MenuStyle`, call `draw` + `process` once per frame
+  while the menu is up, and pause its own gameplay input meanwhile (`$input->suppress()` or skip its systems).
+- Test: `tests/UI/Menu/MenuTest.php`, `MenuInputRenderTest.php`.
+
 ## Widget button variants and role colours (`PHPolygon\UI\Widget\Button`, `PHPolygon\UI\UIStyle`)
 
 `Button::$variant` (a public string, so it is serialized to `.ui.json` and bindable like any prop) picks the look:
