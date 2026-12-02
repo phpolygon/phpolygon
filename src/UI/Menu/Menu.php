@@ -137,7 +137,8 @@ final class Menu
             return $this->fire($item, new MenuEvent(MenuEventKind::Activate, $item->id));
         }
 
-        return $this->adjust(1);
+        // Right switches a toggle on and Left off; activating it flips whatever it is.
+        return $this->adjust($item->type === MenuItem::TOGGLE && $item->value === true ? -1 : 1);
     }
 
     /** Left (-1) / right (+1) on a toggle or choice; other rows ignore it. */

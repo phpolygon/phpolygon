@@ -93,6 +93,18 @@ final class MenuTest extends TestCase
         self::assertSame([true, false], $values);
     }
 
+    public function testActivateFlipsAToggleBothWays(): void
+    {
+        $values = [];
+        $menu = new Menu('m', [MenuItem::toggle('t', 'T', true, function (MenuEvent $e) use (&$values): void {
+            $values[] = $e->value;
+        })]);
+        $menu->activate();
+        $menu->activate();
+        $menu->activate();
+        self::assertSame([false, true, false], $values);
+    }
+
     public function testChoiceCyclesBothWaysAndWraps(): void
     {
         $menu = new Menu('m', [MenuItem::choice('c', 'C', ['x', 'y', 'z'], 'z')]);
