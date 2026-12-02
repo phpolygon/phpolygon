@@ -3920,14 +3920,19 @@ Tab-focus model does. The pieces are headless and drawn on any `Renderer2DInterf
 
 - `Menu($id, list<MenuItem> $items, $title = '', $body = '', ?Closure $onBack = null, ?Closure $translate = null)`:
   selection (`moveSelection`, `select`, `setEnabled`), `activate()`, `adjust(±1)`, `back()`; each returns a
-  `MenuEvent(kind Activate|Change|Back, itemId, value)` and the item/menu callback gets the same event.
-  `MenuItem::action / actionKey (locale key) / toggle / choice`, and `MenuItem::localeChoice($id, $label,
-  LocaleManager, $names, $then)` for a language row (options = `getAvailableLocales()`, change = `setLocale()`).
+  `MenuEvent(kind Activate|Change|Back|Secondary, itemId, value)` and the item/menu callback gets the same event.
+  `activate()` on a toggle flips it; Left/Right set it off/on.
+  `MenuItem::action / toggle / choice`, and `MenuItem::localeChoice($id, $label, LocaleManager, $names, $then)`
+  for a language row (options = `getAvailableLocales()`, change = `setLocale()`).
+- **Texts**: with `$translate`, every row label, option label, title, body, On/Off and secondary label is a locale
+  key or literal text (a key the translator does not know shows as written). An option without a label shows its
+  raw value, untranslated. `actionKey()` remains and behaves like `action()`.
 - `MenuStack`: `push / pop / replace / top / back / handle(MenuCommand)`. Only the top screen gets input. Back
   runs the screen's `onBack` and pops it unless it is the root (a main menu ignores Esc, a pause root resumes).
   `ConfirmDialog::push($stack, $title, $body, $confirmLabel, $cancelLabel, $onConfirm, $onCancel, cancelFirst: true)`
   closes itself before running the callback; Esc counts as cancel.
-- `MenuInput($input, ?Closure $pad)`: `process($stack, ?MenuLayout)` per frame. Arrows/WASD (held keys repeat),
+- `MenuInput($input, ?Closure $pad)`: create it **once** and keep it (its first `process()` ignores whatever is
+  pressed, so a new instance per frame never reacts); `process($stack, ?MenuLayout)` per frame. Arrows/WASD (held keys repeat),
   Enter/Space confirm, Esc back; the pointer selects a row once it has moved, a left click selects and activates
   (disabled rows are not pickable). **Whatever is held when a screen opens is ignored until released** (keys incl.
   auto-repeat, mouse button, pad): on the first `process()`, after every stack change (`MenuStack::revision()`) and
@@ -3954,9 +3959,10 @@ Tab-focus model does. The pieces are headless and drawn on any `Renderer2DInterf
 ```php
 $stack = new MenuStack();
 $main = new Menu('main', [
-    MenuItem::actionKey('play', 'menu.play', fn() => $startGame()),
-    MenuItem::localeChoice('lang', $t('menu.language'), $locales, ['en' => 'English', 'de' => 'Deutsch']),
-    MenuItem::actionKey('quit', 'menu.quit', fn() => ConfirmDialog::push($stack, 'Quit?', '', 'Quit', 'Stay', $exit)),
+    MenuItem::action('play', 'menu.play', fn() => $startGame()),
+    MenuItem::localeChoice('lang', 'menu.language', $locales, ['en' => 'English', 'de' => 'Deutsch']),
+    MenuItem::action('quit', 'menu.quit', fn() => ConfirmDialog::push($stack, 'menu.quit_title', '', 'menu.quit',
+        'menu.stay', $exit, translate: fn(string $k) => $locales->t($k), confirmRole: MenuRole::Danger)),
 ], title: 'menu.title', translate: fn(string $k) => $locales->t($k));
 $stack->push($main);
 $style = new MenuStyle(textColor: $brandText, focusColor: $brandAccent, fontId: 'ui', placement: MenuPlacement::Left);
@@ -3968,7 +3974,7 @@ $menuInput->process($stack, $layout);
 - The game must: build its menus and callbacks, pass its `MenuStyle`, call `draw` + `process` once per frame
   while the menu is up, and skip its own gameplay systems meanwhile. Do not call `$input->suppress()` on the
   input the menu reads: `MenuInput` would see no presses either.
-- Test: `tests/UI/Menu/MenuTest.php`, `MenuInputRenderTest.php`.
+- Test: `tests/UI/Menu/`.
 
 ## Widget button variants and role colours (`PHPolygon\UI\Widget\Button`, `PHPolygon\UI\UIStyle`)
 

@@ -191,8 +191,14 @@ final class MenuInput
             return;
         }
         foreach (array_keys($this->latchedKeys) as $code) {
-            // The press edge must be gone too: several update ticks can share one input frame.
-            if (!$this->input->isKeyDown($code) && !$this->input->isKeyPressed($code)) {
+            // Read the edges on every call, held or not: VioInput buffers presses and
+            // auto-repeats until somebody reads them, and a left-over one would fire
+            // right after the release. They must also be gone before unlatching,
+            // because several update ticks can share one input frame.
+            $down = $this->input->isKeyDown($code);
+            $pressed = $this->input->isKeyPressed($code);
+            $typed = $this->input->isKeyTyped($code);
+            if (!$down && !$pressed && !$typed) {
                 unset($this->latchedKeys[$code]);
             }
         }
