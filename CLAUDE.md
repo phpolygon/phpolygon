@@ -3952,7 +3952,8 @@ $layout = MenuRenderer::draw($renderer, $stack->top(), $style);   // draw lower 
 $menuInput->process($stack, $layout);
 ```
 - The game must: build its menus and callbacks, pass its `MenuStyle`, call `draw` + `process` once per frame
-  while the menu is up, and pause its own gameplay input meanwhile (`$input->suppress()` or skip its systems).
+  while the menu is up, and skip its own gameplay systems meanwhile. Do not call `$input->suppress()` on the
+  input the menu reads: `MenuInput` would see no presses either.
 - Test: `tests/UI/Menu/MenuTest.php`, `MenuInputRenderTest.php`.
 
 ## Widget button variants and role colours (`PHPolygon\UI\Widget\Button`, `PHPolygon\UI\UIStyle`)
