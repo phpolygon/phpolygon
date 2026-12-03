@@ -412,17 +412,17 @@ final class SkinnedMeshRendererSystemTest extends TestCase
         }
     }
 
-    public function testEntitiesThatLeaveAreForgotten(): void
+    public function testAFigureThatWasNotDrawnHasNoLastFrame(): void
     {
         $e = $this->figure(0.0, -6.0, 'wave');
         $this->frame(0.1);
-        $this->world->destroyEntity($e->id);
+        $this->world->getComponent($e->id, SkinnedMeshRenderer::class)->visible = false;
         self::assertSame([], $this->frame(0.1));
-        $again = $this->figure(0.0, -6.0, 'wave');
+        $this->world->getComponent($e->id, SkinnedMeshRenderer::class)->visible = true;
         $draws = $this->frame(0.1);
 
-        self::assertSame($again->id, $again->id);
-        self::assertSame([], $draws[0]->prevPalettes, 'a new figure has no last frame');
+        self::assertSame([], $draws[0]->prevPalettes, 'a frames-old palette is not last frame\'s');
+        self::assertNotSame([], $this->frame(0.1)[0]->prevPalettes);
     }
 
     public function testTheComponentSerialises(): void
