@@ -4619,6 +4619,8 @@ largest packages held 138 boxes, 5,392 terrain triangles, 115 meshes, 101 instan
 
 1. Raw `vio_mesh()` strings (`'vertices'` float32 interleaved, `'indices'` u16/u32, `'index_type'`): delivered, used by
    `VioRenderer3D::uploadMesh()` for `MeshRegistry::registerPacked()` meshes (see above).
+   Correction (2026-12-03): not in a release. php-vio 2.45.2 and `origin/main` v2.45.4 refuse strings (the code is on the unmerged branch
+   `feat/submit-and-raw-mesh`); there `uploadMesh()` materialises a packed mesh through `MeshRegistry::get()` and the registry keeps the arrays.
 2. A persistent instance buffer with safe range updates (`vio_instance_buffer`, `_update`, `_info`, `vio_draw_instanced_buffer`):
    delivered, `VioInstanceBufferSink` (see `CellInstanceBuffers`).
 
@@ -5649,26 +5651,28 @@ Pure PHP, deterministic, no renderer change; works on every backend and needs no
   `fromSkinnedMeshData()`, `toSkinnedMeshData()`, `gpuVertexBytes()` = 64 bytes per vertex), `SkinnedMeshRegistry::registerPacked($id, $packed,
   ?$bounds, ?$gpuVertices)`. `jointNames()`, `inverseBind()`, `skeletonKey()` and the renderer need no arrays; `get()` builds them on demand and
   keeps them. **Released php-vio takes only arrays in `vio_mesh()`** (2.45.2 answers raw strings with "vio_mesh requires 'vertices' array"; the
-  same check is in `origin/main` v2.45.4; raw strings are on the unmerged php-vio branch `feat/submit-and-raw-mesh`, so the "delivered" note under
-  "Requests for php-vio" below does not hold for releases): the renderer then unpacks each mesh into temporary arrays for the upload and keeps
-  none. With a raw-string `vio_mesh` (probed, `rawMeshesSupported()`) the bytes go straight in.
+  same check is in `origin/main` v2.45.4; raw strings are on the unmerged php-vio branch `feat/submit-and-raw-mesh`): the renderer then unpacks
+  each mesh into temporary arrays for the upload and keeps none. With a raw-string `vio_mesh` (probed, `rawMeshesSupported()`) the bytes go straight in.
 - **Renderer**: `prepareSkinFrame()` uploads an identical palette list once per frame (the parts of one figure group), see the numbers below.
-- **Measured** (2026-12-03, PHP 8.5.12 ZTS CLI without OPcache, php-vio 2.45.2, machine shared with other jobs: CPU load 26-87 %, GPU also
-  in use at times; synthetic figure of 100 parts on 33 joints, 1,500,000 triangles plus LOD levels of 240,000 and 38,400,
-  `benchmarks/skinned-figures.php`):
+- **Measured** (2026-12-03, PHP 8.5.12 ZTS CLI without OPcache, php-vio 2.45.2, D3D12; synthetic figure of 100 parts on 33 joints,
+  1,500,000 triangles plus LOD levels of 240,000 and 38,400, `benchmarks/skinned-figures.php`):
   - Memory of all three levels: heap held after registration 399.1 MB as arrays, 58.1 MB packed (2 runs, identical). First upload of the
-    300 meshes (RTX 2080, both through arrays on this php-vio): 1.39 / 1.57 s arrays, 1.62 / 1.94 s packed; peak above registration +32.1 vs
-    +36.9 MB; +32 MB stayed after the upload in both (not attributed). The bench builds its packed meshes from temporary arrays.
-  - Shared palette upload (`prepareSkinFrame()` alone, 100 commands x 16 instances, 16 poses of 33 joints plus last frame's): 11.5-12.6 ms and
-    6.64 MB -> 1.50-1.54 ms and 0.26 MB (3 runs each, D3D12 RTX 2080).
-  - Command building, 16 figures x 100 parts with two LOD steps (`SkinnedMeshRendererBench`): 5.1 ms standing still, 8.3 ms with every
-    figure moving (`PosePlayerSystem` included).
-  - 16 figures, 1280x720 `renderToImage` incl. readback, three cascades, D3D12, medians of 30 frames, 3 runs. RTX 2080, GPU time / whole
-    frame: hand-built full density (24 M camera triangles) 15.9-18.6 / 33.9-44.4 ms; system, full density, distinct poses 18.8-34.5 /
-    49.1-55.9 ms (an earlier series without GPU timing: 36.5-45.3 ms frames); shared pose 15.7-34.8 / 31.9-52.0 ms; LODs (7.3 M) 5.9-7.4 /
-    32.0-32.4 ms; LODs with `shadowLodOffset` 1 3.4-5.2 / 30.5-36.8 ms. On this card the whole frame is bounded by the CPU and the readback:
-    the LODs show in the GPU time, hardly in the frame time. Intel UHD 630, 12 frames, 2 runs: full density 396 / 428 ms (GPU 374 / 402),
-    LODs 140 / 141 ms (GPU 116), LODs + shadow offset 114 / 172 ms (GPU 84 / 98).
+    300 meshes (RTX 2080, both through arrays on this php-vio, machine under load): 1.39 / 1.57 s arrays, 1.62 / 1.94 s packed; peak above
+    registration +32.1 vs +36.9 MB; +32 MB stayed after the upload in both (not attributed). The bench builds its packed meshes from
+    temporary arrays.
+  - Shared palette upload (`prepareSkinFrame()` alone, 100 commands x 16 instances, 16 poses of 33 joints plus last frame's, quiet machine,
+    3 runs each): 6.26-6.28 ms and 6.64 MB before (`1b5f111`) -> 1.38-1.39 ms and 0.26 MB.
+  - Command building, 16 figures x 100 parts with two LOD steps (`SkinnedMeshRendererBench`, quiet machine): 3.2 ms standing still, 5.9 ms
+    with every figure moving (`PosePlayerSystem` included).
+  - 16 figures, 1280x720 `renderToImage` (a new render target and a readback every frame), three cascades, RTX 2080, CPU load 1-16 %,
+    medians of 40 frames, 3 runs, GPU time / whole frame. Full density (24 M camera triangles): hand-built commands and the system,
+    alternating, 15.4 ms GPU in all six runs; frame 29.0-29.4 ms hand-built, 31.7-33.5 ms through the system (command build 2.5 against
+    5.0-5.3 ms). System, shared pose: 15.5-15.6 / 29.1-29.9 ms. LODs (7.3 M), distinct poses: 8.7-16.9 / 31.6-38.9 ms; shared pose:
+    7.3-7.6 / 25.6-26.0 ms; `shadowLodOffset` 1, distinct: 12.7 / 38.4-39.9 ms (one later run 3.4 / 28.3 ms). **The LOD GPU times on this
+    card are not comparable with the full-density ones**: the frame is bounded by the CPU and the readback and the card clocks down
+    (sampled with nvidia-smi: 1995 MHz at full density, 915-975 MHz in a LOD run that reported 12.0 ms).
+  - Intel UHD 630 (GPU bound; machine under 32-59 % CPU load, 12 frames, 2 runs), whole frame / GPU: full density 396 and 428 ms
+    (374 / 402), LODs 140 and 141 ms (116), LODs + shadow offset 114 and 172 ms (84 / 98).
 - Not done: time quantisation for crowd sharing, per-instance motion of the figure itself (as before), a skin-aware simplifier, a cross-thread
   container for `PackedSkinnedMeshData`, unregistering skinned meshes, pre-upload of LOD meshes (the first switch to a level uploads it inside that
   frame; `FrameSpikeRecorder` names it).
