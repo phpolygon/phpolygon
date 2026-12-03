@@ -155,6 +155,14 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
 
     /** Resident u_has_albedo_texture (u_albedo_texture is always slot 0), null = unknown. */
     private ?int $lastHasAlbedoTexture = null;
+    /** @var array<string, string> resident material-map uniform value per MaterialMap value */
+    private array $lastMapState = [];
+    /** @var array<string, true> MaterialMap values some registered material names (only grows) */
+    private array $mapsNeeded = [];
+    /** @var array<string, int> texture unit per MaterialMap value the mesh programs are built with */
+    private array $mapSlots = [];
+    /** A mesh program with material maps did not compile: they stay off. */
+    private bool $mapsOff = false;
     /** Resident u_has_normal_texture, null = unknown. */
     private ?int $lastHasNormalTexture = null;
 
@@ -5310,6 +5318,8 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         $fetch = function_exists('vio_texture_units') ? (vio_texture_units($this->ctx)['fetch_units'] ?? null) : null;
         ProcModeShaderRegistry::setFetchUnits(is_int($fetch) ? $fetch : null);
         ProcModeShaderRegistry::assertSamplerBudget();
+        // Maps named before the unit count was known get their units now.
+        $this->mapSlots = $this->wantedMapSlots();
         // After the unit count is known: the pyramid takes the highest unit.
         $this->hizUnitBuilt = $this->settings->occlusionCulling ? $this->hizUnit() : -1;
         $this->refreshAutoOmissions(false);
@@ -5319,11 +5329,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         try {
             $this->compileShaderFromFiles('default',    'mesh3d.vert.glsl',     'mesh3d.frag.glsl');
         } catch (\RuntimeException $e) {
-            if ($this->autoOmit === []) {
-                throw $e;
-            }
-            $this->disableAutoOmissions($e);
-            $this->compileShaderFromFiles('default',    'mesh3d.vert.glsl',     'mesh3d.frag.glsl');
+            $this->retryBaseMeshProgram($e);
         }
         $this->compileShaderFromFiles('unlit',     'unlit.vert.glsl',      'unlit.frag.glsl');
         $this->compileShaderFromFiles('shadow',     'shadow.vert.glsl',     'shadow.frag.glsl');
@@ -5421,6 +5427,76 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         // Planned programs that were skipped or failed count as finished steps.
         $this->warmProgress?->finish();
     }
+
+    /**
+     * The first base mesh program did not compile. What the materials added to or took from it is
+     * given up step by step - first the material maps, then the automatic omissions - until it does.
+     */
+    private function retryBaseMeshProgram(\RuntimeException $error): void
+    {
+        while ($this->giveUpMeshExtras($error)) {
+            try {
+                $this->compileShaderFromFiles('default', 'mesh3d.vert.glsl', 'mesh3d.frag.glsl');
+                return;
+            } catch (\RuntimeException $e) {
+                $error = $e;
+            }
+        }
+        throw $error;
+    }
+
+    /** A mesh program failed to compile: switch off what is optional in it. False when nothing is left to drop. */
+    private function giveUpMeshExtras(\Throwable $e): bool
+    {
+        if ($this->mapSlots !== []) {
+            fwrite(STDERR, "[VioRenderer3D] material maps unavailable, materials draw without them: {$e->getMessage()}\n");
+            $this->mapsOff = true;
+            $this->mapSlots = [];
+            return true;
+        }
+        if ($this->autoOmit !== []) {
+            $this->disableAutoOmissions($e);
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * Texture units of the material maps the registered materials name ({@see ProcModeShaderRegistry::materialMapSlots()}).
+     *
+     * @return array<string, int>
+     */
+    private function wantedMapSlots(): array
+    {
+        if ($this->mapsOff) {
+            return [];
+        }
+        $needed = array_values(array_filter(MaterialMap::cases(), fn (MaterialMap $map): bool => isset($this->mapsNeeded[$map->value])));
+        $slots = ProcModeShaderRegistry::materialMapSlots($needed);
+        foreach ($needed as $map) {
+            if (!isset($slots[$map->value]) && !isset($this->mapsReported[$map->value]) && ProcModeShaderRegistry::textureUnits() !== null) {
+                $this->mapsReported[$map->value] = true;
+                $message = "material map {$map->sampler()} has no free texture unit or sampler register, materials draw without it";
+                fwrite(STDERR, "[VioRenderer3D] {$message}\n");
+                \PHPolygon\Log\Log::engine($message);
+            }
+        }
+        return $slots;
+    }
+
+    /**
+     * The material maps the mesh programs of this renderer sample, as of the last frame or warm. A map
+     * a registered material names that is missing here is not drawn.
+     *
+     * @return list<MaterialMap>
+     */
+    public function activeMaterialMaps(): array
+    {
+        return array_values(array_filter(MaterialMap::cases(), fn (MaterialMap $map): bool => isset($this->mapSlots[$map->value])));
+    }
+
+    /** @var array<string, true> MaterialMap values reported as unavailable */
+    private array $mapsReported = [];
 
     private function initPostProcess(): void
     {
@@ -5605,6 +5681,12 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         }
         if (ProcModeShaderRegistry::normalMapAvailable()) {
             $source = self::withDefine($source, 'PHPOLYGON_NORMAL_MAP');
+        }
+        foreach (array_keys($this->mapSlots) as $map) {
+            $source = self::withDefine($source, MaterialMap::from($map)->define());
+        }
+        if ($this->mapSlots !== []) {
+            $source = self::withDefine($source, 'PHPOLYGON_MATERIAL_MAPS');
         }
         if (self::sceneColorAvailable()) {
             $source = self::withDefine($source, 'PHPOLYGON_SCENE_COLOR');
@@ -5936,7 +6018,17 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             }
             $this->autoOmit = $omit;
         }
-        return ['rebuild' => $this->autoOmit !== $before, 'changed' => $changed];
+        // Material maps work the other way round: compiled in once a material names one, never dropped again.
+        foreach ($changed as $material) {
+            foreach (MaterialMap::cases() as $map) {
+                if ($map->textureOf($material) !== null) {
+                    $this->mapsNeeded[$map->value] = true;
+                }
+            }
+        }
+        $slotsBefore = $this->mapSlots;
+        $this->mapSlots = $this->wantedMapSlots();
+        return ['rebuild' => $this->autoOmit !== $before || $this->mapSlots !== $slotsBefore, 'changed' => $changed];
     }
 
     /** The program with the grid that belongs to a plain program in gridSkipMode(); null where there is none (Lite, profiles). */
@@ -6140,10 +6232,9 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
                 $this->compileShaderFromFiles('default_mrt_mv', 'mesh3d.vert.glsl', 'mesh3d.frag.glsl', true, true);
             }
         } catch (\RuntimeException $e) {
-            if ($this->autoOmit === []) {
+            if (!$this->giveUpMeshExtras($e)) {
                 throw $e;
             }
-            $this->disableAutoOmissions($e);
             $this->pendingRebuild = [$mrt, $motion];
             $this->rebuildMeshPrograms();
             return;
@@ -6177,6 +6268,9 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             }
         }
         $this->failedVariants = [];
+        // Whether a material's emission is muted depends on the maps the programs have.
+        $this->materialUniformCache = null;
+        $this->residentStatic = null;
         $this->pendingWarmMaterials = null;
         $this->liteWarm = false;
         $this->gridlessWarm = false;
@@ -6245,12 +6339,11 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             try {
                 $job();
             } catch (\RuntimeException $e) {
-                // The mesh program does not compile without a left-out path being needed: as the
-                // synchronous rebuild does, switch the omissions off and plan the rest again.
-                if ($this->autoOmit === []) {
+                // The mesh program does not compile without a left-out path being needed (or with
+                // its material maps): as the synchronous rebuild does, drop that and plan the rest again.
+                if (!$this->giveUpMeshExtras($e)) {
                     throw $e;
                 }
-                $this->disableAutoOmissions($e);
                 $jobs = $this->materialWarmJobs(true, null);
                 $this->pendingRebuild = $this->dropMeshPrograms();
                 $total = $done + count($jobs);
@@ -6964,6 +7057,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         $this->lastUseInstancing = null;
         $this->lastHasAlbedoTexture = null;
         $this->lastHasNormalTexture = null;
+        $this->lastMapState = [];
         $this->lastAlbedoSlot = null;
         $this->lastGbufferWrite = null;
         $this->lastHasPrev = null;
@@ -12244,12 +12338,21 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         }
         $this->materialUniformCache ??= new \WeakMap();
         $byId = $this->materialUniformCache[$material] ?? [];
-        if (!isset($byId[$materialId])) {
-            $byId[$materialId] = $this->staticMaterialUniforms($material, $materialId, $params);
+        // An emission texture the bound program cannot sample (no unit for the map, a shader
+        // override) leaves the material dark: unmasked, its whole surface would glow.
+        $mute = $material->emissionTexture !== null
+            && (!isset($this->mapSlots[MaterialMap::Emission->value]) || $this->activeShaderId() !== 'default');
+        $cacheId = $mute ? $materialId . "\0muted" : $materialId;
+        if (!isset($byId[$cacheId])) {
+            $built = $this->staticMaterialUniforms($material, $materialId, $params);
+            if ($mute) {
+                $built['u_emission'] = [0.0, 0.0, 0.0];
+            }
+            $byId[$cacheId] = $built;
             $this->materialUniformCache[$material] = $byId;
         }
-        $static = $byId[$materialId];
-        $key = spl_object_id($material) . ':' . $materialId;
+        $static = $byId[$cacheId];
+        $key = spl_object_id($material) . ':' . $cacheId;
         $prev = $this->residentStatic;
         if ($prev === null) {
             /** @var array<string, int|float|array<float>> $static */
@@ -12482,6 +12585,9 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
                 $this->lastHasNormalTexture = $hasNormal;
             }
         }
+        if ($this->mapSlots !== []) {
+            $this->bindMaterialMaps($material);
+        }
         if ($this->bindlessBuilt) {
             $this->bindAlbedoSlot($material, $instanceTextures);
             return;
@@ -12502,6 +12608,38 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
                 'u_albedo_texture'     => 0,
             ]);
             $this->lastHasAlbedoTexture = $has;
+        }
+    }
+
+    /**
+     * The material maps the programs are built with: each sampler gets the material's texture, or white
+     * so it is never left unbound; the uniform says which of the two it is.
+     */
+    private function bindMaterialMaps(Material $material): void
+    {
+        foreach ($this->mapSlots as $value => $slot) {
+            $map = MaterialMap::from($value);
+            $id = $map->textureOf($material);
+            $texture = $id !== null ? $this->resolveTexture($id) : null;
+            if ($texture === null) {
+                $this->ensureWhiteTexture();
+            }
+            $bound = $texture ?? $this->whiteTexture;
+            if ($bound !== null) {
+                vio_bind_texture($this->ctx, $bound, $slot);
+            }
+            $has = $texture !== null ? 1.0 : 0.0;
+            [$uniform, $state] = match ($map) {
+                MaterialMap::Orm => ['u_orm_map', [$has, $material->occlusionStrength]],
+                MaterialMap::Emission => ['u_emission_map', $texture !== null ? 1.0 : ($id !== null ? 2.0 : 0.0)],
+                MaterialMap::DetailNormal => ['u_detail_normal', [$has, $material->detailNormalScale, $material->detailNormalIntensity]],
+            };
+            // Sticky like the other material uniforms: upload on a change (or a fresh pipeline) only.
+            $key = is_array($state) ? implode(':', $state) : (string) $state;
+            if (($this->lastMapState[$value] ?? null) !== $key) {
+                $this->setUniforms([$uniform => $state, $map->sampler() => $slot]);
+                $this->lastMapState[$value] = $key;
+            }
         }
     }
 

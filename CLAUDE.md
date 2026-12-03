@@ -612,6 +612,39 @@ at 30 m (3.7 texels per pixel) with `mipBias` -1: stroke contrast 6.2 -> 15.0 of
 little without temporal AA; -0.5: 9.2, 0.83); the panel turned 80 degrees with `anisotropy` 16: setting 1x contrast 19.8 -> 23.7 of 23.4,
 correlation 0.73 -> 0.87; setting 4x 23.0 -> 24.1, 0.83 -> 0.86.
 
+**Material maps** (`Material::$ormTexture` + `$occlusionStrength`, `$emissionTexture`, `$detailNormalTexture` +
+`$detailNormalScale` / `$detailNormalIntensity`; `withOrmTexture()`, `withEmissionTexture()`, `withDetailNormal()`;
+`Rendering\MaterialMap`; `MaterialMapTest`, `VioMaterialMapsTest`). Vio mesh shader only.
+- ORM: glTF layout, linear data. R darkens the ambient terms only (by `$occlusionStrength`), G multiplies `$roughness`,
+  B multiplies `$metallic` (default 0: set 1 to take it from the map), before patterns, wear and wetness. The MRT G-buffer
+  follows the textured values; the forward-path `gbuffer.frag` (SSR reflectivity with MSAA or without MRT) and the
+  ray-traced hit materials still read the constants.
+- Emission: RGB multiplies `$emission` (which stays the colour / strength factor). Where it cannot be sampled (map not
+  available, texture missing, a `SetShader` override such as `unlit`, the OpenGL renderer) the material emits nothing.
+- Detail normal: tiled `$detailNormalScale` times per UV unit, bent over the surface's normal including `$normalTexture`
+  and normal patterns; not in the Lite tier. The texture has to repeat (file or KTX2; `loadRgba()` plates are clamped).
+  All maps read the mesh UV (no triplanar, no flipbook cells).
+- **Compiled only on demand.** A program gets a map (`PHPOLYGON_ORM_MAP`, `_EMISSION_MAP`, `_DETAIL_NORMAL_MAP`) once a
+  registered material names one; the set only grows. Without such a material the program source is unchanged (the pinned
+  preprocess hash) and so are the frames. A map registered after the warm rebuilds the mesh programs once, like an
+  automatic omission: register materials before `warmShaders()` or drive `warmMaterialPrograms()`.
+- **Samplers** (`ProcModeShaderRegistry::materialMapSlots()`). One unit and one ordinary sampler register per map. Maps
+  yield to snippet samplers and the scene depth, in the order ORM, emission, detail (detail yields first). With 16 units
+  (D3D11, D3D12, Metal) they take free slots 14, 13, 12, then 11 without `requireSceneDepth()`; with more units
+  (OpenGL, Vulkan) units 30 downwards. Of the 12 registers the engine holds 8, so all three fit beside the scene depth and
+  no snippet sampler, or beside one snippet sampler without it. A map left out is logged once and not drawn;
+  `VioRenderer3D::activeMaterialMaps()` lists what the programs have. A program that fails to compile with maps drops them.
+- **Colour textures are sampled as linear** (`$emissionTexture` and `$albedoTexture` alike, KTX2 sRGB formats included):
+  php-vio has no sRGB texture format yet.
+- **GPU cost**, measured 2026-12-03, RTX 2080, Vulkan, 1920x1080, 128 full-screen walls drawn back to front (fill-bound
+  overdraw), AA / shadows / SSAO off, 1024² textures, detail scale 8, 3 runs of 200 frames, GPU at 1980-1995 MHz, opaque
+  ms (median of the runs). These are program configurations, not a price per map: how the driver compiles each program
+  moves the number more than sampling does. No map: 6.89. All three compiled, material using none: 6.66; in that same
+  program using ORM +0.04, emission +0.01, detail +0.55, all three +0.63. A program built with only one map: ORM 7.27,
+  emission 6.20, detail 8.51. The emission texel is sampled before the lighting on purpose: sampled after it, the
+  all-maps program cost a material using no map 0.4 ms more than no map at all (8-wall variant of the scene).
+  D3D12 cost is not measured (the headless pass without a post chain read back black, so its timings say nothing).
+
 **KTX2 files:** a `.ktx2` beside an image path wins (`VioTextureManager::ktx2Sibling()`).
 `PHPolygon\Rendering\Ktx2Container` writes them for pre-bakes (`bc7()`, `build()`, `ddsPayload()`)
 and, with `zlibLevel` 1-9, compresses each mip level with zlib (KTX2 supercompression scheme 3).

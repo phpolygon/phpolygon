@@ -598,6 +598,24 @@ uniform int u_has_normal_texture;
 uniform sampler2D u_cloud_shadow_map;   // r = sun transmittance, seen from above
 uniform vec4 u_cloud_shadow_info;       // centre x, centre z, half size, 1 = baked this frame
 #endif
+#ifdef PHPOLYGON_ORM_MAP
+// Material maps (Rendering\MaterialMap): declared after every other sampler, so a program without them
+// keeps its registers.
+// Material::$ormTexture, linear data: R ambient occlusion, G roughness factor, B metallic factor.
+uniform sampler2D u_orm_texture;
+uniform vec2 u_orm_map;             // x: 1 = this material has one, y: occlusion strength
+vec2 ormFactor = vec2(1.0);         // roughness and metallic factor of the fragment, for gbufferValue()
+#endif // PHPOLYGON_ORM_MAP
+#ifdef PHPOLYGON_EMISSION_MAP
+// Material::$emissionTexture: coloured mask of u_emission.
+uniform sampler2D u_emission_texture;
+uniform float u_emission_map;       // 0: material has none, 1: sampled, 2: it has one that did not load (no glow)
+#endif // PHPOLYGON_EMISSION_MAP
+#ifdef PHPOLYGON_DETAIL_NORMAL_MAP
+// Material::$detailNormalTexture: tiled tangent-space normals over the surface's normal.
+uniform sampler2D u_detail_normal_texture;
+uniform vec3 u_detail_normal;       // x: 1 = this material has one, y: tiling per UV unit, z: strength
+#endif // PHPOLYGON_DETAIL_NORMAL_MAP
 
 float cloudHash13(vec3 p) {
     p = fract(p * 0.1031);
@@ -1548,6 +1566,10 @@ vec4 gbufferValue(vec3 worldN) {
     // Rain: a wet film reflects a little, a puddle a lot (rainSoak, shader plan 4.1).
     vec2 soak = rainSoak(v_worldPos, worldN);
     float metalRefl = u_metallic * smoothness;
+#ifdef PHPOLYGON_ORM_MAP
+    smoothness = 1.0 - clamp(u_roughness * ormFactor.x, 0.0, 1.0);
+    metalRefl = u_metallic * ormFactor.y * smoothness;
+#endif // PHPOLYGON_ORM_MAP
     float wetRefl   = max(u_wetness * smoothness * smoothness, soak.x * 0.3 + soak.y * 0.6);
     float reflectivity = clamp(max(metalRefl, wetRefl), 0.0, 1.0);
     if (u_proc_mode == 2) {
@@ -2213,6 +2235,26 @@ vec3 perturbNormalMap(vec3 N, vec3 worldPos, vec2 uv, vec2 sampleUv, float inten
     return normalize(mat3(T, B, N) * normalize(nMap));
 }
 #endif
+#ifdef PHPOLYGON_DETAIL_NORMAL_MAP
+// The detail map's normal in the cotangent frame around N, which already carries the base normal map and
+// patterns: the detail bends that surface instead of replacing it. Same frame and convention as the base
+// normal map; read at uv * tiling with the mesh UV's footprint times tiling.
+vec3 perturbDetailNormal(vec3 N, vec3 worldPos, vec2 uv, vec2 sampleUv, vec2 dx, vec2 dy, float tiling, float strength) {
+    vec3 dpx = dFdx(worldPos);
+    vec3 dpy = dFdy(worldPos);
+    vec2 duvx = dFdx(uv);
+    vec2 duvy = dFdy(uv);
+    float det = duvx.x * duvy.y - duvy.x * duvx.y;
+    vec3 nMap = textureGrad(u_detail_normal_texture, sampleUv * tiling, dx * tiling, dy * tiling).xyz * 2.0 - 1.0;
+    if (abs(det) < 1e-8 || strength <= 0.0) return N;
+    vec3 T = (dpx * duvy.y - dpy * duvx.y) / det;
+    T = normalize(T - N * dot(N, T));
+    vec3 B = (dpy * duvx.x - dpx * duvy.x) / det;
+    B = -normalize(B - N * dot(N, B) - T * dot(T, B));
+    nMap.xy *= clamp(strength, 0.0, 4.0);
+    return normalize(mat3(T, B, N) * normalize(nMap));
+}
+#endif // PHPOLYGON_DETAIL_NORMAL_MAP
 
 // ================================================================
 //  Main
@@ -2335,6 +2377,9 @@ void main() {
     o_local   = vec4(0.0, 0.0, 0.0, u_alpha);
     o_ambient = vec4(0.0, 0.0, 0.0, u_alpha);
     o_gbuffer = gbufferValue(N);
+#ifdef PHPOLYGON_ORM_MAP
+    vec3 ormGeometryN = N;
+#endif // PHPOLYGON_ORM_MAP
 #ifdef PHPOLYGON_MOTION
     vec2 currNdc = v_currClip.xy / v_currClip.w;
     vec2 prevNdc = v_prevClip.xy / v_prevClip.w;
@@ -2484,6 +2529,38 @@ void main() {
         }
     }
 
+#ifdef PHPOLYGON_MATERIAL_MAPS
+    // Material maps follow the albedo texture's footprint (the mesh UV, with the temporal upscaling bias).
+#ifdef PHPOLYGON_MOTION
+    float mapMip = exp2(u_mip_bias);
+#else
+    float mapMip = 1.0;
+#endif // PHPOLYGON_MOTION
+#endif // PHPOLYGON_MATERIAL_MAPS
+#ifdef PHPOLYGON_ORM_MAP
+    // A factor of the material's constants, so everything from here on - the surface detail of the
+    // proc modes (which depends on roughness), patterns, wear, wetness - works on the textured values.
+    float ormOcclusion = 1.0;
+    if (u_orm_map.x > 0.5) {
+        vec3 orm = textureGrad(u_orm_texture, patternUv, uvDx * mapMip, uvDy * mapMip).rgb;
+        ormOcclusion = mix(1.0, orm.r, clamp(u_orm_map.y, 0.0, 1.0));
+        roughness = clamp(roughness * orm.g, 0.04, 1.0);
+        metallic *= orm.b;
+#ifdef PHPOLYGON_MRT
+        ormFactor = orm.gb;
+        o_gbuffer = gbufferValue(ormGeometryN);
+#endif // PHPOLYGON_MRT
+    }
+#endif // PHPOLYGON_ORM_MAP
+#ifdef PHPOLYGON_EMISSION_MAP
+    // Sampled up here although it is used after the lighting: its coordinates and their derivatives
+    // would otherwise stay live across all of it.
+    vec3 emissionTexel = vec3(0.0);     // stays black for a texture that did not load
+    if (u_emission_map > 0.5 && u_emission_map < 1.5) {
+        emissionTexel = textureGrad(u_emission_texture, patternUv, uvDx * mapMip, uvDy * mapMip).rgb;
+    }
+#endif // PHPOLYGON_EMISSION_MAP
+
     // ---- Material selection ----
 /* PHPOLYGON:PROCMODE_BRANCHES */ {
         // World-space detail variation (shader plan 5.1): a large patchy
@@ -2557,6 +2634,14 @@ void main() {
         N = normalize(mix(Nplain, N, patternFade(patternUv * nScale, normalPatternFreq(nPattern))));
     }
 #endif // PHPOLYGON_OMIT_NORMAL_PATTERNS
+#ifdef PHPOLYGON_DETAIL_NORMAL_MAP
+#ifndef PHPOLYGON_LITE
+    if (u_detail_normal.x > 0.5) {
+        N = perturbDetailNormal(N, v_worldPos, v_uv, patternUv, uvDx * mapMip, uvDy * mapMip,
+                                u_detail_normal.y, u_detail_normal.z);
+    }
+#endif // PHPOLYGON_LITE
+#endif // PHPOLYGON_DETAIL_NORMAL_MAP
 
 #ifndef PHPOLYGON_OMIT_SURFACE_PATTERNS
     if (u_surface_pattern > 0 && u_surface_intensity > 0.0) {
@@ -2959,6 +3044,9 @@ void main() {
         liteAo = clamp(texture(u_ssao_map, gl_FragCoord.xy / u_viewport_size).r, 0.0, 1.0);
     }
 #endif
+#ifdef PHPOLYGON_ORM_MAP
+    liteAo *= ormOcclusion;
+#endif // PHPOLYGON_ORM_MAP
     float liteHemi = N.y * 0.5 + 0.5;
     vec3 liteSky = u_ambient_color * 1.3 + vec3(0.015, 0.03, 0.06);
     vec3 liteGround = u_ambient_color * 0.7;
@@ -3073,6 +3161,9 @@ void main() {
     }
 #endif
     ao *= patternCavity;
+#ifdef PHPOLYGON_ORM_MAP
+    ao *= ormOcclusion;
+#endif // PHPOLYGON_ORM_MAP
 
     // Fieldtracing SDF trace-pass result (SdfOcclusion / SdfBounce): fold the
     // screen-space SDF AO into `ao` (contact darkening on the ambient terms) and
@@ -3525,6 +3616,11 @@ void main() {
     if (u_emission_mask > 0.5) {
         emission *= emissionMask;
     }
+#ifdef PHPOLYGON_EMISSION_MAP
+    if (u_emission_map > 0.5) {
+        emission *= emissionTexel;
+    }
+#endif // PHPOLYGON_EMISSION_MAP
 #ifndef PHPOLYGON_OMIT_EMISSIVE_LOOK
     if (u_emissive_look.x > 0.0 && dot(emission, vec3(1.0)) > 0.0) {
         // Windows: a grid on the wall plane (u_window_grid, 2.2 m x 2.8 m by default), a share of them lit

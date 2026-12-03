@@ -219,6 +219,61 @@ final class ProcModeShaderRegistry
             || count(self::$samplers) < self::MAX_SAMPLERS;
     }
 
+    /** Units a context is assumed to offer while php-vio reports none. */
+    private const MIN_TEXTURE_UNITS = 16;
+
+    /** First and last unit material maps take on a context with many units: above the vertex stage's, below the Hi-Z pyramid's. */
+    private const HIGH_MAP_UNITS = [19, 30];
+
+    /**
+     * Texture units of the material maps among $needed that a mesh program of this context has room for, by
+     * {@see MaterialMap} value. Maps yield to everything declared before them: a map gets a unit that no
+     * snippet sampler (nor the scene depth) holds, and only while every program has an ordinary sampler
+     * register left after its snippet samplers. A map missing from the result is not compiled; the
+     * materials naming it draw without it. $needed is served in {@see MaterialMap::cases()} order, so with
+     * little room the ORM texture comes first and the detail normal map yields first.
+     *
+     * @param list<MaterialMap> $needed
+     * @return array<string, int>
+     */
+    public static function materialMapSlots(array $needed): array
+    {
+        if ($needed === [] || self::samplerRegisters() < self::SAMPLER_REGISTERS_2_40) {
+            return [];
+        }
+        $registers = PHP_INT_MAX;
+        foreach ([self::BASE_VARIANT, ...self::variants()] as $variant) {
+            $declared = count(array_filter(array_keys(self::$samplers), static fn (string $n): bool => self::samplerIn($n, $variant)));
+            $registers = min($registers, self::samplerBudget($variant) - $declared);
+        }
+        $units = self::$textureUnits ?? self::MIN_TEXTURE_UNITS;
+        $candidates = [];
+        [$low, $high] = self::HIGH_MAP_UNITS;
+        // The top unit is the Hi-Z pyramid's (VioRenderer3D::hizUnit()).
+        for ($unit = min($units - 2, $high); $unit >= $low; $unit--) {
+            $candidates[] = $unit;
+        }
+        // The snippet slots below the normal map's (snippets fill them from the bottom), then the scene
+        // depth's unit while no program reads it.
+        for ($unit = self::NORMAL_MAP_SLOT - 1; $unit >= self::FIRST_SAMPLER_SLOT; $unit--) {
+            $candidates[] = $unit;
+        }
+        if (!self::sceneDepthRequired()) {
+            $candidates[] = self::FIRST_SAMPLER_SLOT - 1;
+        }
+        $free = array_values(array_diff($candidates, self::$samplers));
+
+        $slots = [];
+        foreach (MaterialMap::cases() as $map) {
+            if (!in_array($map, $needed, true) || $free === [] || count($slots) >= $registers) {
+                continue;
+            }
+            $slots[$map->value] = array_shift($free);
+        }
+
+        return $slots;
+    }
+
     /**
      * Whether mesh3d.frag reads the point shadow cube: a plain samplerCube (the four
      * comparison samplers are taken), so only with php-vio's 12 sampler registers.
