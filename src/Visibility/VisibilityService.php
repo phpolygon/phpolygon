@@ -154,6 +154,9 @@ final class VisibilityService
     private int $casterMemoHits = 0;
     private int $casterMemoMisses = 0;
 
+    /** @var list<array{0: float, 1: float, 2: float, 3: float}>|null the sun's caster volume of the last classification */
+    private ?array $casterPlanes = null;
+
     public function __construct()
     {
         $this->index = new SpatialIndex();
@@ -574,6 +577,37 @@ final class VisibilityService
     }
 
     /**
+     * {@see testSphere()} with the rest of what drops a registered entry from the view: the
+     * fog cap of this frame and the {@see OcclusionSource}. For a producer that culls what the
+     * index does not hold ({@see \PHPolygon\System\SkinnedMeshRendererSystem}).
+     */
+    public function seesSphere(float $x, float $y, float $z, float $radius): bool
+    {
+        if ($this->currentVolume === null) {
+            return true;
+        }
+
+        return $this->currentVolume->containsSphere($x, $y, $z, $radius)
+            && !$this->isCulledByFogOrOcclusion(
+                ['x' => $x, 'y' => $y, 'z' => $z, 'radius' => $radius, 'unbounded' => false],
+                $this->currentVolume->cameraPosition,
+                $this->memoFogFar,
+            );
+    }
+
+    /**
+     * Whether a caster with this sphere lies in the sun's caster volume of this frame and is at
+     * least {@see setMinShadowCasterRadius()} big: the test behind {@see shadowOnlyEntities()}
+     * for a caster the index does not hold. False without a sun or without culling.
+     */
+    public function castsShadowSphere(float $x, float $y, float $z, float $radius): bool
+    {
+        return $this->casterPlanes !== null
+            && ($this->minShadowCasterRadius <= 0.0 || $radius >= $this->minShadowCasterRadius)
+            && !Frustum::sphereOutside($this->casterPlanes, $x, $y, $z, $radius);
+    }
+
+    /**
      * Placeholder ahead of Phase 4's real `ActivityTier` enum
      * (Visible/Near/Far/Dormant, per the visibility plan). The only
      * distinction available this phase is whether the cell at (x, z) is part
@@ -867,6 +901,7 @@ final class VisibilityService
      */
     private function classifyCasters(?Vec3 $lightDir, float $casterOrthoSize, int $casterResolution): void
     {
+        $this->casterPlanes = null;
         if ($lightDir === null || $this->visibleSet === null) {
             // No sun this frame, or nothing is being culled anyway (no
             // camera / NO_CULL) - there is no "off screen but shadow-worthy"
@@ -881,6 +916,8 @@ final class VisibilityService
             $this->shadowOnlySet = [];
             return;
         }
+
+        $this->casterPlanes = $planes;
 
         [$insideCells, $intersectedCells] = $this->index->classify($planes);
         $casters = [];

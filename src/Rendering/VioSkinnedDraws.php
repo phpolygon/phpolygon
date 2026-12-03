@@ -9,6 +9,7 @@ use PHPolygon\Geometry\SkinnedMeshRegistry;
 use PHPolygon\Math\Mat4;
 use PHPolygon\Math\Vec3;
 use PHPolygon\Rendering\Command\DrawSkinnedMesh;
+use PHPolygon\Runtime\FrameSpikeRecorder;
 
 /**
  * GPU skinning for {@see VioRenderer3D}: DrawSkinnedMesh commands drawn in the opaque
@@ -146,6 +147,8 @@ trait VioSkinnedDraws
             return;
         }
         $bytes = '';
+        /** @var array<string, list<array{0: list<list<float>|string>, 1: list<list<float>|string>, 2: int, 3: int, 4: int}>> $blocks */
+        $blocks = [];
         $planes = $this->cameraProjectionMatrix !== null && $this->currentViewMatrix !== null && getenv('PHPOLYGON_NO_CULL') !== '1'
             ? Frustum::planes($this->cameraProjectionMatrix, $this->currentViewMatrix)
             : null;
@@ -155,39 +158,53 @@ trait VioSkinnedDraws
             $cam = [$eye->x, $eye->y, $eye->z];
         }
         foreach ($found as $cmd) {
-            $skin = SkinnedMeshRegistry::get($cmd->meshId);
+            $jointNames = SkinnedMeshRegistry::jointNames($cmd->meshId);
             $material = MaterialRegistry::get($cmd->materialId);
-            if ($skin === null || $material === null) {
+            if ($jointNames === null || $material === null) {
                 continue;
             }
-            $joints = count($skin->jointNames);
-            $paletteBytes = [];
-            foreach ($cmd->palettes as $p) {
-                $packed = is_string($p) ? $p : SkinnedMeshData::packPalette($p);
-                if (strlen($packed) !== $joints * 64) {
-                    continue 2;
+            $joints = count($jointNames);
+            // Commands with the very same palettes (the parts of a figure group) share one upload.
+            $blockKey = is_string($cmd->palettes[0] ?? null) ? $cmd->palettes[0] : '';
+            $block = null;
+            foreach ($blocks[$blockKey] ?? [] as $candidate) {
+                if ($candidate[0] === $cmd->palettes && $candidate[1] === $cmd->prevPalettes && $candidate[2] === $joints) {
+                    $block = $candidate;
+                    break;
                 }
-                $paletteBytes[] = $packed;
             }
-            $base = intdiv(strlen($bytes), 64);
-            $bytes .= implode('', $paletteBytes);
-            // Last frame's palettes (same indexing), for the motion vectors of a temporal frame.
-            $prevBase = -1;
-            if ($cmd->prevPalettes !== [] && count($cmd->prevPalettes) === count($cmd->palettes)) {
-                $prevBytes = [];
-                foreach ($cmd->prevPalettes as $p) {
+            if ($block !== null) {
+                [, , , $base, $prevBase] = $block;
+            } else {
+                $paletteBytes = [];
+                foreach ($cmd->palettes as $p) {
                     $packed = is_string($p) ? $p : SkinnedMeshData::packPalette($p);
-                    if (strlen($packed) === $joints * 64) {
-                        $prevBytes[] = $packed;
+                    if (strlen($packed) !== $joints * 64) {
+                        continue 2;
+                    }
+                    $paletteBytes[] = $packed;
+                }
+                $base = intdiv(strlen($bytes), 64);
+                $bytes .= implode('', $paletteBytes);
+                // Last frame's palettes (same indexing), for the motion vectors of a temporal frame.
+                $prevBase = -1;
+                if ($cmd->prevPalettes !== [] && count($cmd->prevPalettes) === count($cmd->palettes)) {
+                    $prevBytes = [];
+                    foreach ($cmd->prevPalettes as $p) {
+                        $packed = is_string($p) ? $p : SkinnedMeshData::packPalette($p);
+                        if (strlen($packed) === $joints * 64) {
+                            $prevBytes[] = $packed;
+                        }
+                    }
+                    if (count($prevBytes) === count($cmd->prevPalettes)) {
+                        $prevBase = intdiv(strlen($bytes), 64);
+                        $bytes .= implode('', $prevBytes);
                     }
                 }
-                if (count($prevBytes) === count($cmd->prevPalettes)) {
-                    $prevBase = intdiv(strlen($bytes), 64);
-                    $bytes .= implode('', $prevBytes);
-                }
+                $blocks[$blockKey][] = [$cmd->palettes, $cmd->prevPalettes, $joints, $base, $prevBase];
             }
             $inst = intdiv(strlen($bytes), 64);
-            $sphere = $planes === null ? null : SkinnedMeshRegistry::sphere($cmd->meshId);
+            $sphere = $planes === null ? null : ($cmd->sphere ?? SkinnedMeshRegistry::sphere($cmd->meshId));
             $records = [];
             $visible = [];
             $depth = [];
@@ -358,34 +375,60 @@ trait VioSkinnedDraws
         if (isset($this->skinMeshCache[$meshId]) && ($this->skinMeshVersions[$meshId] ?? -1) === $version) {
             return $this->skinMeshCache[$meshId];
         }
-        $skin = SkinnedMeshRegistry::get($meshId);
-        if ($skin === null) {
-            return null;
+        $layout = [
+            ['location' => 0, 'components' => 3],
+            ['location' => 1, 'components' => 3],
+            ['location' => 2, 'components' => 2],
+            ['location' => 7, 'components' => 4],
+            ['location' => 8, 'components' => 4],
+        ];
+        // A first use inside a frame: the frame recorder has to be able to name this hitch.
+        $uploadStart = hrtime(true);
+        $packed = SkinnedMeshRegistry::packed($meshId);
+        if ($packed !== null && $this->rawMeshesSupported()) {
+            // Raw strings straight into vio_mesh: no float arrays at all.
+            $mesh = vio_mesh($this->ctx, [
+                'vertices' => SkinnedMeshRegistry::gpuVertices($meshId) ?? $packed->gpuVertexBytes(),
+                'indices' => $packed->mesh->gpuIndexBytes(),
+                'index_type' => $packed->mesh->index32 ? VIO_INDEX_UINT32 : VIO_INDEX_UINT16,
+                'layout' => $layout,
+            ]);
+            if ($mesh !== false) {
+                SkinnedMeshRegistry::releaseGpuVertices($meshId);
+            }
+        } elseif ($packed !== null) {
+            // A vio_mesh that only takes arrays: the arrays live for this call, the registry keeps the bytes.
+            $vertices = unpack('g*', SkinnedMeshRegistry::gpuVertices($meshId) ?? $packed->gpuVertexBytes());
+            $indices = unpack($packed->mesh->index32 ? 'V*' : 'v*', $packed->mesh->gpuIndexBytes());
+            if ($vertices === false || $indices === false) {
+                return null;
+            }
+            $mesh = vio_mesh($this->ctx, ['vertices' => array_values($vertices), 'indices' => array_values($indices), 'layout' => $layout]);
+            unset($vertices, $indices);
+            if ($mesh !== false) {
+                SkinnedMeshRegistry::releaseGpuVertices($meshId);
+            }
+        } else {
+            $skin = SkinnedMeshRegistry::get($meshId);
+            if ($skin === null) {
+                return null;
+            }
+            $m = $skin->mesh;
+            $n = $m->vertexCount();
+            $data = [];
+            for ($i = 0; $i < $n; $i++) {
+                array_push(
+                    $data,
+                    (float) $m->vertices[$i * 3], (float) $m->vertices[$i * 3 + 1], (float) $m->vertices[$i * 3 + 2],
+                    (float) ($m->normals[$i * 3] ?? 0.0), (float) ($m->normals[$i * 3 + 1] ?? 1.0), (float) ($m->normals[$i * 3 + 2] ?? 0.0),
+                    (float) ($m->uvs[$i * 2] ?? 0.0), (float) ($m->uvs[$i * 2 + 1] ?? 0.0),
+                    (float) $skin->joints[$i * 4], (float) $skin->joints[$i * 4 + 1], (float) $skin->joints[$i * 4 + 2], (float) $skin->joints[$i * 4 + 3],
+                    (float) $skin->weights[$i * 4], (float) $skin->weights[$i * 4 + 1], (float) $skin->weights[$i * 4 + 2], (float) $skin->weights[$i * 4 + 3],
+                );
+            }
+            $mesh = vio_mesh($this->ctx, ['vertices' => $data, 'indices' => $m->indices, 'layout' => $layout]);
         }
-        $m = $skin->mesh;
-        $n = $m->vertexCount();
-        $data = [];
-        for ($i = 0; $i < $n; $i++) {
-            array_push(
-                $data,
-                (float) $m->vertices[$i * 3], (float) $m->vertices[$i * 3 + 1], (float) $m->vertices[$i * 3 + 2],
-                (float) ($m->normals[$i * 3] ?? 0.0), (float) ($m->normals[$i * 3 + 1] ?? 1.0), (float) ($m->normals[$i * 3 + 2] ?? 0.0),
-                (float) ($m->uvs[$i * 2] ?? 0.0), (float) ($m->uvs[$i * 2 + 1] ?? 0.0),
-                (float) $skin->joints[$i * 4], (float) $skin->joints[$i * 4 + 1], (float) $skin->joints[$i * 4 + 2], (float) $skin->joints[$i * 4 + 3],
-                (float) $skin->weights[$i * 4], (float) $skin->weights[$i * 4 + 1], (float) $skin->weights[$i * 4 + 2], (float) $skin->weights[$i * 4 + 3],
-            );
-        }
-        $mesh = vio_mesh($this->ctx, [
-            'vertices' => $data,
-            'indices' => $m->indices,
-            'layout' => [
-                ['location' => 0, 'components' => 3],
-                ['location' => 1, 'components' => 3],
-                ['location' => 2, 'components' => 2],
-                ['location' => 7, 'components' => 4],
-                ['location' => 8, 'components' => 4],
-            ],
-        ]);
+        FrameSpikeRecorder::note(FrameSpikeRecorder::NOTE_UPLOAD, 1, hrtime(true) - $uploadStart);
         if ($mesh === false) {
             return null;
         }
@@ -452,7 +495,7 @@ trait VioSkinnedDraws
      */
     private function skinCommandInFrustum(DrawSkinnedMesh $cmd, array $planes): bool
     {
-        $sphere = SkinnedMeshRegistry::sphere($cmd->meshId);
+        $sphere = $cmd->sphere ?? SkinnedMeshRegistry::sphere($cmd->meshId);
         if ($sphere === null) {
             return true;
         }
@@ -565,7 +608,7 @@ trait VioSkinnedDraws
     /** Whether any instance of the command can touch the sphere (a point light's reach). */
     private function skinCommandReachesSphere(DrawSkinnedMesh $cmd, Vec3 $centre, float $radius): bool
     {
-        $sphere = SkinnedMeshRegistry::sphere($cmd->meshId);
+        $sphere = $cmd->sphere ?? SkinnedMeshRegistry::sphere($cmd->meshId);
         if ($sphere === null) {
             return true;
         }

@@ -164,6 +164,7 @@ jobs:
             "src/System/SignalMotionSystem:System"
             "src/System/NavigationSystem:System"
             "src/System/PosePlayerSystem:System"
+            "src/System/SkinnedMeshRendererSystem:System"
             "src/System/WeaponSystem:System"
             "src/System/ProjectileSystem:System"
             "src/System/ShooterControllerSystem:System"

@@ -1042,6 +1042,7 @@ components on the same entity.
 | System | Purpose |
 |---|---|
 | `Renderer3DSystem` | Collects `MeshRenderer` + `Transform3D`, builds `RenderCommandList`, flushes |
+| `SkinnedMeshRendererSystem` | Emits `DrawSkinnedMesh` for `SkinnedMeshRenderer` figures (palettes, culling, LODs); before `Renderer3DSystem` |
 
 `Renderer3DSystem` culling and selection (`Renderer3DSystemCullingTest`): the camera position is the
 inverse view of the queued `SetCamera`; frustum radii use the world-matrix scale (parents included).
@@ -4708,6 +4709,8 @@ largest packages held 138 boxes, 5,392 terrain triangles, 115 meshes, 101 instan
 
 1. Raw `vio_mesh()` strings (`'vertices'` float32 interleaved, `'indices'` u16/u32, `'index_type'`): delivered, used by
    `VioRenderer3D::uploadMesh()` for `MeshRegistry::registerPacked()` meshes (see above).
+   Correction (2026-12-03): not in a release. php-vio 2.45.2 and `origin/main` v2.45.4 refuse strings (the code is on the unmerged branch
+   `feat/submit-and-raw-mesh`); there `uploadMesh()` materialises a packed mesh through `MeshRegistry::get()` and the registry keeps the arrays.
 2. A persistent instance buffer with safe range updates (`vio_instance_buffer`, `_update`, `_info`, `vio_draw_instanced_buffer`):
    delivered, `VioInstanceBufferSink` (see `CellInstanceBuffers`).
 
@@ -5708,6 +5711,63 @@ Pure PHP, deterministic, no renderer change; works on every backend and needs no
   16 units) instead of 6. The engine never calls it; a program that needs SM 6 does.
 - `Material::$windowVary` (opt-in, `withWindowGrid(..., ?bool $vary)`): with `windowUv` the cell choice mixes the world position of the cell centre
   (10 cm grid), so identical quads show different lit windows (D3D12: halves of two identical quads differ 4.0 without, 47.0 with).
+
+### Skinned renderer component, skinned LODs, packed skinned meshes (branch `feat/skinned-renderer`, 2026-12-03)
+
+- **`Component\SkinnedMeshRenderer`** + **`System\SkinnedMeshRendererSystem($commandList)`**: a figure is ONE entity with a `Transform3D` and a
+  list of parts (`['mesh', 'material', 'castShadows'?]`, `addPart()`; the constructor takes the first one). `castShadows`, `visible`,
+  `hiddenFromMainCamera`, `renderLayers` as on `MeshRenderer`. Register the system after `Camera3DSystem` and before `Renderer3DSystem` (and
+  `PosePlayerSystem` as documented there). With no component in the world it returns before it touches the command list or the visibility service.
+  The renderer draws the commands only with `skinningAvailable()`; a game checks that and poses on the CPU otherwise.
+- **Pose**: `setPalette(floats|packed|null)` (the game's own palette; packed once per call, not serialised) wins; else the `PosePlayer` of
+  `$poseEntityId` (null = own entity); else the bind pose. `PosePlayerSystem` now keeps the blended raw pose on the player (`$rawPose`,
+  `$poseRevision`) and solves no rig for a player without bound parts. The palette is built once per (rig object, skeleton, pose CONTENT): figures
+  in the same pose of the same rig share it, parts of one skeleton share it, a figure whose pose did not change keeps it. There is no time
+  quantisation: figures share only when their poses are identical.
+- **Commands**: one instanced `DrawSkinnedMesh` per (mesh, material, castShadows, shadowOnly, layers, figure sphere) with `paletteIndex`; last
+  frame's palettes go along only when a pose in the command changed.
+- **Culling** as for `MeshRenderer`: dormancy, frustum, fog far and `OcclusionSource` (`VisibilityService::seesSphere()`), the screen-size drop
+  (`PHPOLYGON_LOD_NEAR` / `_RATIO`), the sun's caster volume for a figure outside the view (`VisibilityService::castsShadowSphere()`, honours
+  `setMinShadowCasterRadius()`; emitted `shadowOnly`), a planar mirror's frustum (shadow-only, no shadow). `PHPOLYGON_NO_CULL=1` off. A figure is
+  one sphere around the registered spheres of its parts' base meshes, sent as `DrawSkinnedMesh::$sphere` (new; replaces the mesh's own sphere for
+  the renderer's per-instance culls, so a part never vanishes alone). Register the base meshes with bounds that hold every pose. Local-light
+  casters outside the view are not emitted (neither are `MeshRenderer`'s).
+- **LODs**: `SkinnedMeshRegistry::registerLods($id, [[$distance, $meshId|null], ...])` (ascending distances in metres, same joint names, null =
+  the part is dropped from there). The system picks per part by the distance from the camera to the figure sphere's centre times
+  `$lodDistanceScale`; a step back to a finer level needs `$lodHysteresis` (0.05, a design value). `$shadowLodOffset` (default 0) lets the shadow
+  maps draw that many levels coarser through a `shadowOnly`, `layers: 0` command. There is no skin-aware mesh simplifier: the game generates the
+  levels.
+- **Packed meshes**: `Geometry\PackedSkinnedMeshData(PackedMeshData, jointBytes, weightFloats, jointNames, inverseBind)` (at most 256 joints;
+  `fromSkinnedMeshData()`, `toSkinnedMeshData()`, `gpuVertexBytes()` = 64 bytes per vertex), `SkinnedMeshRegistry::registerPacked($id, $packed,
+  ?$bounds, ?$gpuVertices)`. `jointNames()`, `inverseBind()`, `skeletonKey()` and the renderer need no arrays; `get()` builds them on demand and
+  keeps them. **Released php-vio takes only arrays in `vio_mesh()`** (2.45.2 answers raw strings with "vio_mesh requires 'vertices' array"; the
+  same check is in `origin/main` v2.45.4; raw strings are on the unmerged php-vio branch `feat/submit-and-raw-mesh`): the renderer then unpacks
+  each mesh into temporary arrays for the upload and keeps none. With a raw-string `vio_mesh` (probed, `rawMeshesSupported()`) the bytes go straight in.
+- **Renderer**: `prepareSkinFrame()` uploads an identical palette list once per frame (the parts of one figure group), see the numbers below.
+- **Measured** (2026-12-03, PHP 8.5.12 ZTS CLI without OPcache, php-vio 2.45.2, D3D12; synthetic figure of 100 parts on 33 joints,
+  1,500,000 triangles plus LOD levels of 240,000 and 38,400, `benchmarks/skinned-figures.php`):
+  - Memory of all three levels: heap held after registration 399.1 MB as arrays, 58.1 MB packed (2 runs, identical). First upload of the
+    300 meshes (RTX 2080, both through arrays on this php-vio, machine under load): 1.39 / 1.57 s arrays, 1.62 / 1.94 s packed; peak above
+    registration +32.1 vs +36.9 MB; +32 MB stayed after the upload in both (not attributed). The bench builds its packed meshes from
+    temporary arrays.
+  - Shared palette upload (`prepareSkinFrame()` alone, 100 commands x 16 instances, 16 poses of 33 joints plus last frame's, quiet machine,
+    3 runs each): 6.26-6.28 ms and 6.64 MB before (`1b5f111`) -> 1.38-1.39 ms and 0.26 MB.
+  - Command building, 16 figures x 100 parts with two LOD steps (`SkinnedMeshRendererBench`, quiet machine): 3.2 ms standing still, 5.9 ms
+    with every figure moving (`PosePlayerSystem` included).
+  - 16 figures, 1280x720 `renderToImage` (a new render target and a readback every frame), three cascades, RTX 2080, CPU load 1-16 %,
+    medians of 40 frames, 3 runs, GPU time / whole frame. Full density (24 M camera triangles): hand-built commands and the system,
+    alternating, 15.4 ms GPU in all six runs; frame 29.0-29.4 ms hand-built, 31.7-33.5 ms through the system (command build 2.5 against
+    5.0-5.3 ms). System, shared pose: 15.5-15.6 / 29.1-29.9 ms. LODs (7.3 M), distinct poses: 8.7-16.9 / 31.6-38.9 ms; shared pose:
+    7.3-7.6 / 25.6-26.0 ms; `shadowLodOffset` 1, distinct: 12.7 / 38.4-39.9 ms (one later run 3.4 / 28.3 ms). **The LOD GPU times on this
+    card are not comparable with the full-density ones**: the frame is bounded by the CPU and the readback and the card clocks down
+    (sampled with nvidia-smi: 1995 MHz at full density, 915-975 MHz in a LOD run that reported 12.0 ms).
+  - Intel UHD 630 (GPU bound; machine under 32-59 % CPU load, 12 frames, 2 runs), whole frame / GPU: full density 396 and 428 ms
+    (374 / 402), LODs 140 and 141 ms (116), LODs + shadow offset 114 and 172 ms (84 / 98).
+- Not done: time quantisation for crowd sharing, per-instance motion of the figure itself (as before), a skin-aware simplifier, a cross-thread
+  container for `PackedSkinnedMeshData`, unregistering skinned meshes, pre-upload of LOD meshes (the first switch to a level uploads it inside that
+  frame; `FrameSpikeRecorder` names it).
+- Tests: `SkinnedMeshRendererSystemTest`, `PackedSkinnedMeshDataTest` (headless), `VioSkinnedRendererTest` (`native-gpu`). Benches:
+  `benchmarks/skinned-figures.php`, `benchmarks/micro/System/SkinnedMeshRendererBench.php`.
 
 ### Realism round (branch `feat/photoreal-engine`, 2026-11-13) - from the photoreal gap analysis
 

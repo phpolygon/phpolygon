@@ -120,7 +120,10 @@ class PosePlayerSystem extends AbstractSystem
         if ($previous !== null) {
             $pose = Pose::blendRaw($previous->sampleRaw($player->previousTime), $pose, $weight);
         }
-        $joints = $rig->solveRaw($pose);
+        $player->rawPose = $pose;
+        $player->poseRevision++;
+        // A skinned figure binds no parts: nothing to solve here, its palette is built from rawPose.
+        $joints = $player->bindings === [] ? [] : $rig->solveRaw($pose);
         foreach ($player->bindings as $joint => $entityId) {
             $j = $joints[$joint] ?? null;
             if ($j === null) {
