@@ -647,12 +647,13 @@ correlation 0.73 -> 0.87; setting 4x 23.0 -> 24.1, 0.83 -> 0.86.
 
 **sRGB textures, opt-in** (`Material::$albedoSrgb`, `$emissionSrgb`, `withSrgbTextures(albedo: true, emission: true)`;
 php-vio >= 2.48 with `VIO_FEATURE_TEXTURE_SRGB`, probed per context by `VioTextureManager::srgbAvailable()`; `SrgbTextureTest`,
-`VioSrgbTextureTest`). Vio mesh programs (and `unlit`) only; no shader text changes, the sampler converts.
+`VioSrgbTextureTest`). Vio mesh programs only; no shader text changes, the sampler converts.
 - An opted-in colour map gets a native sRGB upload: the shader reads linear values, filtering and mips are linear, alpha is
   untouched. `$albedoSrgb` covers `$albedoTexture`, the per-instance `DrawMeshInstanced::$albedoTextures` drawn with the
   material (bound and bindless) and the skinned cut-out shadow; `$emissionSrgb` covers `$emissionTexture`. Normal, ORM,
   detail normal, VAT, ocean and snippet textures are data and always read as stored. Default off: the frames are those of
-  before, byte for byte. Without the feature, and in the OpenGL and native Vulkan renderers, the flags change nothing.
+  before, byte for byte. Without the feature, and in `OpenGLRenderer3D` (php-glfw) and `VulkanRenderer3D`, the flags change
+  nothing.
 - **An sRGB upload is its own GPU texture**, cached apart from the linear one under the same id, so one file can be a
   colour map of one material and data of another. It is never registered with the 2D renderer (2D draws stored values into
   a display-referred target). It is made from the file at the first opted-in draw; `TextureManager::loadSrgb($id, ?$path)`

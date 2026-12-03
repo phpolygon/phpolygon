@@ -595,7 +595,7 @@ class Material
          * $albedoTexture (and the per-instance albedo textures of a batch drawn with this material) holds
          * sRGB-encoded colour: it is uploaded in a native sRGB format, so the shader reads linear values, filtered
          * and mipped in linear space; alpha is not converted. Off = sampled as stored. Needs php-vio with
-         * VIO_FEATURE_TEXTURE_SRGB; without it, and in the OpenGL and native Vulkan renderers, the flag changes
+         * VIO_FEATURE_TEXTURE_SRGB; without it, and in OpenGLRenderer3D (php-glfw) and VulkanRenderer3D, the flag changes
          * nothing. Only a KTX2 sibling written as an _SRGB format gets the conversion, a UNORM one stays linear.
          */
         public readonly bool $albedoSrgb = false,
