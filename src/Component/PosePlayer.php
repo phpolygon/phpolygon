@@ -97,6 +97,20 @@ class PosePlayer extends AbstractComponent
     public bool $posed = false;
 
     /**
+     * The raw pose {@see \PHPolygon\System\PosePlayerSystem} applied last (blended, as
+     * {@see \PHPolygon\Animation\Pose::raw()}), null before its first update. Runtime
+     * state: a skinned figure builds its bone palette from it.
+     *
+     * @var array{0: array<string, array{0: float, 1: float, 2: float, 3: float}>, 1: array{0: float, 1: float, 2: float}|null}|null
+     */
+    #[Hidden]
+    public ?array $rawPose = null;
+
+    /** Counted up each time {@see $rawPose} is written. */
+    #[Hidden]
+    public int $poseRevision = 0;
+
+    /**
      * @param array<string, int> $bindings
      */
     public function __construct(string $rig = '', array $bindings = [], string $clip = '', int $seed = 0)

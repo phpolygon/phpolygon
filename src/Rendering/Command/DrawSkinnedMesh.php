@@ -48,6 +48,13 @@ readonly class DrawSkinnedMesh
         public bool $shadowOnly = false,
         /** What a mirror ({@see SetPlanarMirror::$layerMask}) sees this draw as; see {@see \PHPolygon\Rendering\RenderLayers}. */
         public int $layers = \PHPolygon\Rendering\RenderLayers::WORLD,
+        /**
+         * Local culling sphere (centre xyz, radius) of every instance, instead of the mesh's registered one
+         * ({@see \PHPolygon\Geometry\SkinnedMeshRegistry::sphere()}): the parts of one figure are culled as a whole.
+         *
+         * @var array{0: float, 1: float, 2: float, 3: float}|null
+         */
+        public ?array $sphere = null,
     ) {
         if ($models === [] || $palettes === []) {
             throw new \InvalidArgumentException('DrawSkinnedMesh needs at least one model and one palette');
