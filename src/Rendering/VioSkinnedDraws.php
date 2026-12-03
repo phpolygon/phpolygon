@@ -647,7 +647,8 @@ trait VioSkinnedDraws
             }
             $material = $d['material'];
             if ($material->alphaCutoff > 0.0 && $material->albedoTexture !== null && $this->ensureSkinCutoutShadow()) {
-                $texture = $this->resolveTexture($material->albedoTexture);
+                // The upload the colour pass binds (the test reads alpha only, which sRGB leaves alone).
+                $texture = $this->resolveTexture($material->albedoTexture, $material->albedoSrgb);
                 if ($texture !== null) {
                     $cutout[] = [$d, $texture];
                     continue;

@@ -794,6 +794,9 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
     /** {@see VioTextureManager::removals()} the texture cache is current with. */
     private int $textureCacheRemovals = 0;
 
+    /** @var array<string, VioTexture> sRGB uploads this renderer bound, by texture id (see resolveTexture()) */
+    private array $srgbTextureCache = [];
+
     /**
      * Live graphics settings. applySettings() may be called at any time to
      * hot-swap shadow tier, view-distance clamp, fog, cloud-shadows, anisotropy
@@ -12593,7 +12596,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             return;
         }
         if ($material->albedoTexture !== null && ($this->textureManager !== null || isset($this->gpuTextures[$material->albedoTexture]))) {
-            $vioTex = $this->resolveTexture($material->albedoTexture);
+            $vioTex = $this->resolveTexture($material->albedoTexture, $material->albedoSrgb);
             if ($vioTex !== null) {
                 vio_bind_texture($this->ctx, $vioTex, 0);
                 $hasTexture = true;
@@ -12620,7 +12623,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         foreach ($this->mapSlots as $value => $slot) {
             $map = MaterialMap::from($value);
             $id = $map->textureOf($material);
-            $texture = $id !== null ? $this->resolveTexture($id) : null;
+            $texture = $id !== null ? $this->resolveTexture($id, $map === MaterialMap::Emission && $material->emissionSrgb) : null;
             if ($texture === null) {
                 $this->ensureWhiteTexture();
             }
@@ -12643,7 +12646,12 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         }
     }
 
-    private function resolveTexture(string $textureId): ?VioTexture
+    /**
+     * The GPU texture of a texture id. $srgb asks for the upload in a native sRGB format (colour maps of
+     * materials that opted in); where there is none (php-vio without the feature, a raw-pixel plate, a
+     * registered GPU image) it is the same texture as without the flag.
+     */
+    private function resolveTexture(string $textureId, bool $srgb = false): ?VioTexture
     {
         if (isset($this->gpuTextures[$textureId])) {
             return $this->gpuTextures[$textureId];
@@ -12660,6 +12668,27 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
                     }
                     unset($this->textureCache[$id], $this->albedoSlots[$id]);
                 }
+            }
+            foreach ($this->srgbTextureCache as $id => $_) {
+                if ($this->textureManager?->hasSrgb($id) !== true) {
+                    $key = self::srgbSlotKey($id);
+                    if (isset($this->albedoSlots[$key]) && function_exists('vio_texture_release_index')) {
+                        vio_texture_release_index($this->ctx, $this->albedoSlots[$key][0]);
+                    }
+                    unset($this->srgbTextureCache[$id], $this->albedoSlots[$key]);
+                }
+            }
+        }
+
+        if ($srgb && $this->textureManager !== null && $this->textureManager->srgbAvailable()) {
+            if (isset($this->srgbTextureCache[$textureId])) {
+                return $this->srgbTextureCache[$textureId];
+            }
+            $uploadStart = hrtime(true);
+            $vioTex = $this->textureManager->srgbTexture($textureId);
+            if ($vioTex !== null) {
+                FrameSpikeRecorder::note(FrameSpikeRecorder::NOTE_UPLOAD, 1, hrtime(true) - $uploadStart);
+                return $this->srgbTextureCache[$textureId] = $vioTex;
             }
         }
 
@@ -13030,17 +13059,24 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
      * edge (loadRgba plates, engine-made images) so the shader takes the clamped table
      * sampler. Added on first use; null when it does not load.
      */
-    private function albedoSlot(string $textureId): ?int
+    private function albedoSlot(string $textureId, bool $srgb = false): ?int
     {
-        if (isset($this->albedoSlots[$textureId])) {
-            return $this->albedoSlots[$textureId][1];
+        // A key of its own for the sRGB upload, only where there can be one.
+        $srgb = $srgb && !isset($this->gpuTextures[$textureId]) && $this->textureManager?->srgbAvailable() === true;
+        $key = $srgb ? self::srgbSlotKey($textureId) : $textureId;
+        if (isset($this->albedoSlots[$key])) {
+            return $this->albedoSlots[$key][1];
         }
         if ($this->textureManager === null && !isset($this->gpuTextures[$textureId])) {
             return null;
         }
-        $tex = $this->resolveTexture($textureId);
+        $tex = $this->resolveTexture($textureId, $srgb);
         if ($tex === null) {
             return null;
+        }
+        // No sRGB upload after all: that is the linear texture, whose slot lives under the plain id.
+        if ($srgb && !$this->textureManager->hasSrgb($textureId)) {
+            return $this->albedoSlot($textureId);
         }
         $slot = vio_texture_index($this->ctx, $tex);
         if ($slot === false) {
@@ -13048,8 +13084,14 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         }
         $clamped = isset($this->gpuTextures[$textureId]) || $this->textureManager?->isClamped($textureId) === true;
         $code = $slot * 2 + ($clamped ? 1 : 0);
-        $this->albedoSlots[$textureId] = [$tex, $code];
+        $this->albedoSlots[$key] = [$tex, $code];
         return $code;
+    }
+
+    /** The bindless-table key of a texture's sRGB upload. */
+    private static function srgbSlotKey(string $textureId): string
+    {
+        return "\0srgb:" . $textureId;
     }
 
     /** The white texture's slot: the albedo of an instance without a texture of its own. */
@@ -13072,7 +13114,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
      */
     private function bindAlbedoSlot(Material $material, bool $instanceTextures): void
     {
-        $slot = $material->albedoTexture !== null ? $this->albedoSlot($material->albedoTexture) : null;
+        $slot = $material->albedoTexture !== null ? $this->albedoSlot($material->albedoTexture, $material->albedoSrgb) : null;
         $has = $slot !== null || $instanceTextures;
         $slot ??= $this->whiteSlot();
         $key = ($has ? '1:' : '0:') . $slot;
@@ -13088,13 +13130,14 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
      * 1 keeps the draw's), read and cleared by the vertex stage.
      *
      * @param list<?string> $textures
+     * @param bool $srgb the drawing material's $albedoSrgb
      */
-    private function withInstanceSlots(string $packed, int $count, array $textures): string
+    private function withInstanceSlots(string $packed, int $count, array $textures, bool $srgb): string
     {
         $records = str_split($packed, 64);
         for ($i = 0; $i < $count && $i < count($records); $i++) {
             $id = $textures[$i] ?? null;
-            $slot = $id !== null ? $this->albedoSlot($id) : null;
+            $slot = $id !== null ? $this->albedoSlot($id, $srgb) : null;
             if ($slot !== null) {
                 $records[$i] = substr($records[$i], 0, 60) . pack('g', 2.0 + $slot);
             }
@@ -13110,7 +13153,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
     {
         if ($this->bindlessBuilt) {
             $this->bindAlbedoSlot($material, true);
-            vio_draw_instanced($this->ctx, $mesh, $this->withInstanceSlots($packed, $count, $cmd->albedoTextures), $count);
+            vio_draw_instanced($this->ctx, $mesh, $this->withInstanceSlots($packed, $count, $cmd->albedoTextures, $material->albedoSrgb), $count);
             return;
         }
         $groups = [];
@@ -13120,7 +13163,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         }
         foreach ($groups as $id => $records) {
             $texture = $id === "\0material" ? $material->albedoTexture : $id;
-            $vioTex = $texture !== null ? $this->resolveTexture($texture) : null;
+            $vioTex = $texture !== null ? $this->resolveTexture($texture, $material->albedoSrgb) : null;
             if ($vioTex !== null) {
                 vio_bind_texture($this->ctx, $vioTex, 0);
             }
@@ -13358,7 +13401,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             return;
         }
         if ($cmd->albedoTextures !== []) {
-            $packed = $this->withInstanceSlots($packed, $count, $cmd->albedoTextures);
+            $packed = $this->withInstanceSlots($packed, $count, $cmd->albedoTextures, $material->albedoSrgb);
         }
         $key = strlen($packed) . ':' . hash('xxh128', $packed);
         $entry = $this->meshletInstances[$key] ?? null;
