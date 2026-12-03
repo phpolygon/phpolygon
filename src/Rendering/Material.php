@@ -591,7 +591,26 @@ class Material
         public readonly float $detailNormalScale = 8.0,
         /** Strength of the detail normal map (0 = none, 1 = as authored, up to 4). */
         public readonly float $detailNormalIntensity = 1.0,
+        /**
+         * $albedoTexture (and the per-instance albedo textures of a batch drawn with this material) holds
+         * sRGB-encoded colour: it is uploaded in a native sRGB format, so the shader reads linear values, filtered
+         * and mipped in linear space; alpha is not converted. Off = sampled as stored. Needs php-vio with
+         * VIO_FEATURE_TEXTURE_SRGB; without it, and in the OpenGL and native Vulkan renderers, the flag changes
+         * nothing. Only a KTX2 sibling written as an _SRGB format gets the conversion, a UNORM one stays linear.
+         */
+        public readonly bool $albedoSrgb = false,
+        /**
+         * The same for $emissionTexture. The other textures (normal, ORM, detail normal, ...) are data and are
+         * always sampled as stored.
+         */
+        public readonly bool $emissionSrgb = false,
     ) {}
+
+    /** This material with its colour textures read as sRGB (see {@see $albedoSrgb}, {@see $emissionSrgb}). */
+    public function withSrgbTextures(bool $albedo = true, bool $emission = true): self
+    {
+        return $this->derive(['albedoSrgb' => $albedo, 'emissionSrgb' => $emission]);
+    }
 
     /** This material with an occlusion / roughness / metallic texture (see {@see $ormTexture}); null removes it. */
     public function withOrmTexture(?string $textureId, float $occlusionStrength = 1.0): self
@@ -1040,6 +1059,8 @@ class Material
             detailNormalTexture: $this->detailNormalTexture,
             detailNormalScale: $this->detailNormalScale,
             detailNormalIntensity: $this->detailNormalIntensity,
+            albedoSrgb: $this->albedoSrgb,
+            emissionSrgb: $this->emissionSrgb,
         );
     }
 

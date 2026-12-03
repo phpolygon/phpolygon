@@ -124,6 +124,8 @@ const VIO_SHADING_RATE_4X4 = 4;
 const VIO_FEATURE_RENDER_TARGET_DEPTH_SAMPLE = 68;
 const VIO_FEATURE_RENDER_TARGET_STORAGE = 69;
 const VIO_FEATURE_UPSCALER_NATIVE = 70;
+// php-vio >= 2.48 (native sRGB texture formats); probed with defined() / constant()
+const VIO_FEATURE_TEXTURE_SRGB = 75;
 // HLSL stage override (hull/domain shaders handed in as HLSL); probed with defined() / constant()
 const VIO_FEATURE_HLSL_STAGE_OVERRIDE = 44;
 const VIO_MAX_COLOR_ATTACHMENTS = 8;
@@ -349,6 +351,10 @@ function vio_shader(VioContext $ctx, array $desc): VioShader|false {}
 function vio_pipeline(VioContext $ctx, array $desc): VioPipeline|false {}
 
 /**
+ * 'vertices' is a float array or, from php-vio 2.48, a string of packed float32 interleaved per 'layout';
+ * 'indices' an int array or such a string of uint16 / uint32 with 'index_type' naming the width (default
+ * VIO_INDEX_UINT32). Older builds refuse strings with a warning and false.
+ *
  * @param array<string, mixed> $desc
  * @return VioMesh|false
  */
@@ -371,6 +377,10 @@ function vio_draw_instanced(VioContext $ctx, VioMesh $mesh, array|string $matric
 // ----------------------------------------------------------------
 
 /**
+ * 'srgb' => true (php-vio >= 2.48, VIO_FEATURE_TEXTURE_SRGB): the colour channels of the file or data are
+ * sRGB encoded - native sRGB format, the sampler returns linear values, alpha stays linear, generated mips
+ * are filtered in linear space. RGBA8, BC1, BC3, BC7, ASTC; not with BC4 / BC5 or 'storage'.
+ *
  * @param array<string, mixed> $desc
  * @return VioTexture|false
  */
@@ -631,15 +641,19 @@ function vio_read_pixels(VioContext $ctx): string {}
 // ----------------------------------------------------------------
 
 /**
- * @param array<string, mixed> $options
- * @return int Thread handle
+ * Decode an image file on a worker thread.
+ *
+ * @param array{srgb?: bool} $options php-vio >= 2.48: 'srgb' => true is carried into the poll result, which
+ *                                    vio_texture() takes as is. Older builds have no second parameter.
+ * @return resource|false
  */
-function vio_texture_load_async(VioContext $ctx, string $path, array $options = []): int {}
+function vio_texture_load_async(string $path, array $options = []): mixed {}
 
 /**
- * @return VioTexture|null Returns texture when loaded, null while still loading
+ * @param resource $handle
+ * @return array{width: int, height: int, data: string, srgb?: bool}|false|null null while still loading
  */
-function vio_texture_load_poll(VioContext $ctx, int $handle): ?VioTexture {}
+function vio_texture_load_poll(mixed $handle): array|false|null {}
 
 // ----------------------------------------------------------------
 // Async font loading
@@ -774,7 +788,10 @@ function vio_draw_indirect(VioContext $context, VioMesh $mesh, VioBuffer $args, 
  * php-vio >= 2.18: texture from a KTX2 container in memory (2D / 2D array; R8, RGBA8,
  * BC1 / BC3 / BC4 / BC5 / BC7; no supercompression), stored mip chain uploaded as-is.
  *
- * @param array{mip_offset?: int, filter?: int, wrap?: int, anisotropy?: int, mipmaps?: bool}|null $options
+ * sRGB containers load as UNORM unless 'srgb' => true (php-vio >= 2.48, VIO_FEATURE_TEXTURE_SRGB; a UNORM
+ * container stays linear, an sRGB cubemap / 3D file is refused with it).
+ *
+ * @param array{mip_offset?: int, filter?: int, wrap?: int, anisotropy?: int, mipmaps?: bool, srgb?: bool}|null $options
  */
 function vio_texture_ktx2(VioContext $context, string $bytes, ?array $options = null): VioTexture|false {}
 

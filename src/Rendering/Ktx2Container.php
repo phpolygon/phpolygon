@@ -118,6 +118,26 @@ final class Ktx2Container
         );
     }
 
+    /**
+     * Whether the container declares an sRGB format (R8, R8G8B8(A8), B8G8R8(A8),
+     * BC1, BC2, BC3, BC7 or ASTC _SRGB): what `vio_texture_ktx2(..., ['srgb' => true])`
+     * honours. False for linear formats and for anything that is not KTX2.
+     */
+    public static function isSrgb(string $bytes): bool
+    {
+        if (strlen($bytes) < self::HEADER_BYTES || !str_starts_with($bytes, self::IDENTIFIER)) {
+            return false;
+        }
+        $field = unpack('V', $bytes, 12);
+        if ($field === false || !is_int($field[1])) {
+            return false;
+        }
+        $format = $field[1];
+
+        return in_array($format, [15, 22, 29, 36, 43, 50, 57, 132, 134, 136, 138, self::VK_FORMAT_BC7_SRGB], true)
+            || ($format >= 158 && $format <= 184 && $format % 2 === 0);
+    }
+
     /** The supercompression scheme of a KTX2 container, or null when $bytes is none. */
     public static function supercompression(string $bytes): ?int
     {

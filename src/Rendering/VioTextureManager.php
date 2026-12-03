@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace PHPolygon\Rendering;
 
+use PHPolygon\Log\Log;
 use PHPolygon\Runtime\PerfProfiler;
 use RuntimeException;
 use VioContext;
@@ -36,6 +37,23 @@ class VioTextureManager extends TextureManager
 
     private int $removals = 0;
 
+    /**
+     * sRGB uploads, apart from the linear ones: one id can be a colour map of one
+     * material and data (a normal map, a mask) of another. Never registered with
+     * the 2D renderer, which draws stored values into a display-referred target.
+     *
+     * @var array<string, VioTexture>
+     */
+    private array $srgbObjects = [];
+
+    /** @var array<string, string> the path each file upload was asked with (not its .ktx2 sibling) */
+    private array $sourcePaths = [];
+
+    /** @var array<string, true> ids whose sRGB upload was refused (tried and logged once) */
+    private array $srgbRefused = [];
+
+    private ?bool $srgbSupport = null;
+
     public function __construct(
         private readonly VioContext $ctx,
         string $basePath = '',
@@ -55,7 +73,7 @@ class VioTextureManager extends TextureManager
             return $this->vioManagedTextures[$id];
         }
 
-        $filePath = $path ?? ($this->vioBasePath !== '' ? $this->vioBasePath . '/' . $id : $id);
+        $filePath = $path ?? $this->sourcePath($id);
 
         if (!file_exists($filePath)) {
             throw new RuntimeException("Texture file not found: {$filePath}");
@@ -72,6 +90,7 @@ class VioTextureManager extends TextureManager
             if ($ktx2 !== null) {
                 $vioTex = $this->loadKtx2($ktx2);
                 if ($vioTex !== null) {
+                    $this->sourcePaths[$id] = $filePath;
                     return $this->register($id, $vioTex, $ktx2);
                 }
             }
@@ -92,6 +111,7 @@ class VioTextureManager extends TextureManager
                 throw new RuntimeException("Failed to load texture via vio: {$filePath}");
             }
 
+            $this->sourcePaths[$id] = $filePath;
             return $this->register($id, $vioTex, $filePath);
         } finally {
             PerfProfiler::end();
@@ -123,6 +143,122 @@ class VioTextureManager extends TextureManager
             }
             $this->clampedIds[$id] = true;
             return $this->register($id, $vioTex, "rgba://{$id}");
+        } finally {
+            PerfProfiler::end();
+        }
+    }
+
+    private function sourcePath(string $id): string
+    {
+        return $this->sourcePaths[$id] ?? ($this->vioBasePath !== '' ? $this->vioBasePath . '/' . $id : $id);
+    }
+
+    public function srgbAvailable(): bool
+    {
+        return $this->srgbSupport ??= defined('VIO_FEATURE_TEXTURE_SRGB')
+            && vio_supports_feature($this->ctx, (int) constant('VIO_FEATURE_TEXTURE_SRGB'));
+    }
+
+    public function loadSrgb(string $id, ?string $path = null): bool
+    {
+        if (!$this->srgbAvailable()) {
+            return false;
+        }
+        if ($path !== null) {
+            unset($this->srgbRefused[$id]);
+        }
+        return isset($this->srgbObjects[$id]) || $this->uploadSrgbFile($id, $path) !== null;
+    }
+
+    public function loadRgbaSrgb(string $id, int $width, int $height, string $rgba): bool
+    {
+        if (!$this->srgbAvailable()) {
+            return $this->loadRgba($id, $width, $height, $rgba) !== null;
+        }
+        if (isset($this->srgbObjects[$id])) {
+            return true;
+        }
+
+        PerfProfiler::begin('texture.upload');
+        try {
+            $vioTex = vio_texture($this->ctx, [
+                'data' => $rgba,
+                'width' => $width,
+                'height' => $height,
+                'wrap' => VIO_WRAP_CLAMP,
+                'mipmaps' => true,
+                'anisotropy' => $this->anisotropy,
+                'srgb' => true,
+            ]);
+            if ($vioTex === false) {
+                return false;
+            }
+            $this->clampedIds[$id] = true;
+            $this->srgbObjects[$id] = $vioTex;
+            unset($this->srgbRefused[$id]);
+            return true;
+        } finally {
+            PerfProfiler::end();
+        }
+    }
+
+    /**
+     * The sRGB upload of $id, made from its file on first need. Null when the
+     * backend has no sRGB textures, the id has no file (a loadRgba() plate) or
+     * the upload is refused: the caller then takes {@see vioTexture()}.
+     */
+    public function srgbTexture(string $id): ?VioTexture
+    {
+        if (isset($this->srgbObjects[$id])) {
+            return $this->srgbObjects[$id];
+        }
+        if (isset($this->srgbRefused[$id]) || !$this->srgbAvailable()) {
+            return null;
+        }
+        return $this->uploadSrgbFile($id, null);
+    }
+
+    /** Whether an sRGB upload of $id is alive. */
+    public function hasSrgb(string $id): bool
+    {
+        return isset($this->srgbObjects[$id]);
+    }
+
+    private function uploadSrgbFile(string $id, ?string $path): ?VioTexture
+    {
+        if ($path === null && isset($this->vioManagedTextures[$id]) && !isset($this->sourcePaths[$id])) {
+            $this->srgbRefused[$id] = true;
+            Log::warning("texture '{$id}' holds raw pixels uploaded linear; use loadRgbaSrgb() to sample it as sRGB");
+            return null;
+        }
+        $filePath = $path ?? $this->sourcePath($id);
+        if (!file_exists($filePath)) {
+            return null;
+        }
+
+        PerfProfiler::begin('texture.upload');
+        try {
+            $vioTex = null;
+            $ktx2 = $this->ktx2Sibling($filePath);
+            if ($ktx2 !== null) {
+                $vioTex = $this->loadKtx2($ktx2, true);
+            }
+            if ($vioTex === null) {
+                $loaded = @vio_texture($this->ctx, [
+                    'file' => $filePath,
+                    'mipmaps' => true,
+                    'anisotropy' => $this->anisotropy,
+                    'srgb' => true,
+                ]);
+                if ($loaded === false) {
+                    $this->srgbRefused[$id] = true;
+                    Log::warning("texture '{$id}' could not be uploaded as sRGB, it is sampled as stored: {$filePath}");
+                    return null;
+                }
+                $vioTex = $loaded;
+            }
+            $this->sourcePaths[$id] = $filePath;
+            return $this->srgbObjects[$id] = $vioTex;
         } finally {
             PerfProfiler::end();
         }
@@ -173,9 +309,10 @@ class VioTextureManager extends TextureManager
      * the caller falls back to the source image; a warning from php-vio is
      * swallowed here because the fallback is the intended answer. A container
      * with zlib supercompression is inflated first ({@see Ktx2Container::inflate()}),
-     * since php-vio only takes plain ones.
+     * since php-vio only takes plain ones. With $srgb an _SRGB container gets a
+     * native sRGB texture; a UNORM one declares linear data and stays so.
      */
-    private function loadKtx2(string $path): ?VioTexture
+    private function loadKtx2(string $path, bool $srgb = false): ?VioTexture
     {
         if (!$this->ktx2Available()) {
             return null;
@@ -188,13 +325,20 @@ class VioTextureManager extends TextureManager
         if ($bytes === null) {
             return null;
         }
-        $tex = @vio_texture_ktx2($this->ctx, $bytes, [
+        $options = [
             'filter' => VIO_FILTER_LINEAR,
             'wrap' => VIO_WRAP_REPEAT,
             'anisotropy' => $this->anisotropy,
             'mip_offset' => $this->ktx2MipOffset,
             'mipmaps' => true,
-        ]);
+        ];
+        if ($srgb) {
+            $options['srgb'] = true;
+            if (!Ktx2Container::isSrgb($bytes)) {
+                Log::warning("KTX2 texture asked for as sRGB declares a linear format and stays linear (write it as an _SRGB format): {$path}");
+            }
+        }
+        $tex = @vio_texture_ktx2($this->ctx, $bytes, $options);
         return $tex === false ? null : $tex;
     }
 
@@ -237,7 +381,7 @@ class VioTextureManager extends TextureManager
         if ($texture !== null) {
             $this->renderer?->unregisterVioTexture($texture->glId);
         }
-        unset($this->vioTextureObjects[$id]);
+        unset($this->vioTextureObjects[$id], $this->srgbObjects[$id], $this->sourcePaths[$id], $this->srgbRefused[$id]);
         unset($this->vioManagedTextures[$id], $this->clampedIds[$id]);
         $this->removals++;
     }
@@ -249,6 +393,9 @@ class VioTextureManager extends TextureManager
         }
         $this->vioTextureObjects = [];
         $this->vioManagedTextures = [];
+        $this->srgbObjects = [];
+        $this->sourcePaths = [];
+        $this->srgbRefused = [];
         $this->removals++;
     }
 
