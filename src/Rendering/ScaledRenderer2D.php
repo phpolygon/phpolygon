@@ -28,7 +28,7 @@ use PHPolygon\UI\UIScale;
  * the pointer lands in the same logical space, and hand both to a UIContext
  * via {@see \PHPolygon\UI\UIContext::useBackends()} while it lays out.
  */
-final class ScaledRenderer2D implements Renderer2DInterface, EffectRenderer2DInterface, SdfFontRenderer2DInterface, GpuImageRenderer2DInterface
+final class ScaledRenderer2D implements Renderer2DInterface, EffectRenderer2DInterface, SdfFontRenderer2DInterface, GpuImageRenderer2DInterface, TextLineMetricsRenderer2DInterface
 {
     // effectAvailable() and applyEffectSettings() forward; drawEffect() below scales the padding first.
     use ForwardsEffects;
@@ -172,6 +172,24 @@ final class ScaledRenderer2D implements Renderer2DInterface, EffectRenderer2DInt
         $m = $this->inner->measureTextBox($text, $breakWidth * $s, $size * $s);
 
         return $s === 1.0 ? $m : new TextMetrics($m->width / $s, $m->height / $s);
+    }
+
+    public function textLineMetrics(string $text, float $size, string $font = ''): ?TextLineMetrics
+    {
+        if (!$this->inner instanceof TextLineMetricsRenderer2DInterface) {
+            return null;
+        }
+        $s = $this->scale->factor;
+        $m = $this->inner->textLineMetrics($text, $size * $s, $font);
+
+        return $m === null || $s === 1.0 ? $m : new TextLineMetrics(
+            $size,
+            $m->ascent / $s,
+            $m->descent / $s,
+            $m->pitch / $s,
+            $m->topBaseline / $s,
+            $m->alignHeight / $s,
+        );
     }
 
     public function loadFont(string $name, string $path): void

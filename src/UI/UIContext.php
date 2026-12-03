@@ -9,6 +9,8 @@ use PHPolygon\Math\Vec2;
 use PHPolygon\Rendering\Color;
 use PHPolygon\Rendering\Renderer2DInterface;
 use PHPolygon\Rendering\TextAlign;
+use PHPolygon\Rendering\TextLineMetrics;
+use PHPolygon\Rendering\TextLineMetricsRenderer2DInterface;
 use PHPolygon\Rendering\TextWrap;
 use PHPolygon\Log\Log;
 use PHPolygon\Runtime\ClipboardInterface;
@@ -932,7 +934,7 @@ class UIContext
         $s = $this->style;
         $w = $this->regionWidth;
         $text = $this->disclosureLabel($label, $w, $font);
-        $h = $this->rowHeight() + ($text->lines - 1) * $text->pitch;
+        $h = $this->disclosureBoxHeight($text);
 
         $rect = new Rect($this->cursorX, $this->cursorY, $w, $h);
         [$hovered, $clicked, $pressing] = $this->pressState($id, $rect, false);
@@ -973,7 +975,7 @@ class UIContext
     {
         $text = $this->disclosureLabel($label, $width > 0.0 ? $width : $this->regionWidth, $font);
 
-        return $this->rowHeight() + ($text->lines - 1) * $text->pitch;
+        return $this->disclosureBoxHeight($text);
     }
 
     /**
@@ -1077,6 +1079,23 @@ class UIContext
         return $this->rowLayouts[$key] = $layout;
     }
 
+    private function textLineMetrics(string $text, float $size, string $font): ?TextLineMetrics
+    {
+        return $text !== '' && $this->renderer instanceof TextLineMetricsRenderer2DInterface
+            ? $this->renderer->textLineMetrics($text, $size, $font)
+            : null;
+    }
+
+    /** {@see rowHeight()} plus a pitch per further line, and never less than a tall script's lines. */
+    private function disclosureBoxHeight(WrappedText $text): float
+    {
+        $h = $this->rowHeight() + ($text->lines - 1) * $text->pitch;
+
+        return $this->textLineMetrics($text->text, $this->style->fontSize, $this->style->fontName) !== null
+            ? max($h, $text->lines * $text->pitch)
+            : $h;
+    }
+
     private function disclosureLabel(string $label, float $width, string $font): WrappedText
     {
         $s = $this->style;
@@ -1086,7 +1105,7 @@ class UIContext
         }
 
         $used = $font !== '' ? $font : $s->fontName;
-        $pitch = $this->linePitch($used, $s->fontSize);
+        $pitch = $this->linePitch($used, $s->fontSize, $label);
         $text = WrappedText::fit(
             $label,
             max(1.0, $width - $s->padding - self::DISCLOSURE_CHEVRON),
@@ -1101,10 +1120,18 @@ class UIContext
         return $this->disclosureLabels[$key] = $text;
     }
 
-    /** Distance between two lines of a text box; leaves $font selected. */
-    private function linePitch(string $font, float $size): float
+    /**
+     * Distance between two lines of a text box; leaves $font selected. $text matters
+     * only to a renderer that takes the pitch from the fonts of the text
+     * ({@see TextLineMetricsRenderer2DInterface}).
+     */
+    private function linePitch(string $font, float $size, string $text = ''): float
     {
         $this->renderer->setFont($font);
+        $metrics = $this->textLineMetrics($text, $size, $font);
+        if ($metrics !== null) {
+            return $metrics->pitch;
+        }
 
         return $this->renderer->measureTextBox('Hg', 1.0e6, $size)->height;
     }

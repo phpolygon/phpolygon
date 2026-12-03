@@ -3872,7 +3872,7 @@ doesn't cover. `measureText()` uses the full chain for width calculation.
   the real fix is php-vio rasterising per EM, which draws the copies exactly like the sources. Until then primary
   Latin text looks letter-spaced: Inter SemiBold caps come out 0.600 of `size` instead of the font's 0.7275 on full
   advances (measured 2026-12-03 at 40 and 100 px, php-vio 2.45.2, RTX 2080; `vio_text_shape.c:193` is unchanged in
-  v2.45.4 and origin/main).
+  v2.45.4 and origin/main). With `EngineConfig::$fontEmSize` active (below) no copy is made.
 - **Right-to-left text** (`Text\BidiOrder`, `VioRenderer2DBidiRunsTest`, `VioRenderer2DArabicTextTest`). A string
   split across the chain is placed in visual order (reduced UAX #9: paragraph direction from the first strong
   character, numbers left to right, neutrals by their neighbours, brackets mirrored; a `$`/`#`/`%` glued to a word
@@ -3880,6 +3880,40 @@ doesn't cover. `measureText()` uses the full chain for width calculation.
   measured with `vio_text_bitmap`, because `vio_text_measure` shapes every run left to right (other joining
   forms, other widths). Strings without Hebrew/Arabic-range characters take the old path unchanged. The UI
   layout itself stays left to right: alignment and wrapping are the caller's.
+
+### VioRenderer2D — per-em glyphs (`EngineConfig::$fontEmSize`)
+
+Off by default; off, or on a php-vio without `VIO_HAS_FONT_EM_SIZE === 1`, text and layout are what they were (a widget
+panel with Latin, Arabic, Thai and CJK is byte for byte the frame of v0.134.0, D3D12, RTX 2080, 2026-12-03). Tests:
+`VioRenderer2DEmSizeTest` (GPU), `FontVerticalMetricsTest`, `TallScriptLayoutTest`.
+
+- **Raster.** `VioRenderer2D` (third constructor argument, `fontEmSizeActive()`) passes `vio_font(..., ['em_size' => true])`,
+  SDF or not: glyphs fill their advances (Inter cap height 72.75 px instead of 60 at size 100). Advances, widths and
+  wrapping do not change. `EmNormalizedFont` is not applied (fallback glyphs have the same size in both modes). Fonts
+  registered with `preloadFontAsync()` and `warmFonts()` load synchronously: `vio_font_load_async()` takes no options.
+- **Warm-up changes.** The synchronous atlas fills on demand, so `warmFonts()` only opens the fonts; a game that warms
+  against hitches draws the text off screen (`warmRender`). NotoSansSC at 18 and 32 px, 5 runs, medians: off
+  `warmFonts` 973 ms, 21942 of 21942 glyphs rasterised, first frame with a CJK paragraph in both sizes 4.4 ms; on
+  `warmFonts` 84 ms, 0 of 31036 rasterised, that first frame 32.5 ms, the second 4.1 ms (off: 2.3 ms).
+- **Box text.** `drawTextBox()` / `measureTextBox()` put the first baseline at `y + ascent` (off: `y + 0.65 size`) and
+  step by ascent + descent + line gap (off: `1.2 size`), from the hhea table (`Text\FontVerticalMetrics`) of the current
+  font and of the fallbacks that claim characters of the text, one pitch per box. Inter 1.21, CJK 1.45, Thai 1.51,
+  Arabic 2.11. Latin text in a box therefore sits about 0.32 size lower than before.
+- **`drawText()` alignment** is unchanged: TOP / MIDDLE / BOTTOM still anchor on the 'Hg' probe, so they scale with the
+  glyphs (measured, 'H' at 100 px, rows from y, off -> on: TOP -9..51 -> -11..62, MIDDLE -48..12 -> -59..14, BOTTOM
+  -88..-28 -> -106..-33). Caps reach above y with TOP and sit above y with MIDDLE in both modes.
+- **Widgets** (`TextLineMetricsRenderer2DInterface::textLineMetrics()`, null while off; `ScaledRenderer2D` forwards it, a
+  game's decorator has to as well or the widgets keep their old estimates). Only a line box beyond 1.3 size
+  (`TextLineMetrics::TALL`: CJK, Thai, Arabic) changes anything: `Label`, `Button`, `TextArea` and `Callout` take its
+  pitch and move the text into the box, so such widgets grow (a `TextArea` also once such text is typed). `measure()` has
+  no renderer: `WidgetTree::performLayout()` provides it, a widget measured by hand keeps the old size.
+  `UIContext::disclosure()` and `definitionRow()` reserve the pitch of their text.
+- **Cost** (a panel of 18 widgets with Latin, Arabic, Thai and CJK, D3D12, RTX 2080, medians of 300 frames, 3 runs):
+  `performLayout()` 0.28 ms off, 0.43-0.44 ms on (1.3-1.6 ms without the line box cache in `VioRenderer2D`); tree
+  draw 2.5-3.0 ms off, 2.9-3.2 ms on.
+- **Not covered:** the other single-line widgets (`TextInput`, `Checkbox`, `Toggle`, `Dropdown`, `Slider`, `ProgressBar`,
+  `Panel` title, `MenuButton` rows, `TabView`) and `UIContext::label()` / `button()` / `wrapButton()` (pitch
+  `UIStyle::$lineHeight`) / `textArea()` (1.35) keep their size-based heights.
 
 ### VioRenderer2D — 2D effects (`Effect2DRegistry`)
 

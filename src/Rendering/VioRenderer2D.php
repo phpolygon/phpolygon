@@ -17,12 +17,13 @@ use PHPolygon\Rendering\Effects\EffectRegistry;
 use PHPolygon\Rendering\Quality\ShaderQuality;
 use PHPolygon\Rendering\Text\BidiOrder;
 use PHPolygon\Rendering\Text\EmNormalizedFont;
+use PHPolygon\Rendering\Text\FontVerticalMetrics;
 use PHPolygon\Runtime\PerfProfiler;
 use VioContext;
 use VioFont;
 use VioTexture;
 
-class VioRenderer2D implements Renderer2DInterface, EffectRenderer2DInterface, AnimationClockInterface, SdfFontRenderer2DInterface, GpuImageRenderer2DInterface
+class VioRenderer2D implements Renderer2DInterface, EffectRenderer2DInterface, AnimationClockInterface, SdfFontRenderer2DInterface, GpuImageRenderer2DInterface, TextLineMetricsRenderer2DInterface
 {
     /** Frames an unregistered texture stays alive: more than php-vio ever has in flight. */
     private const int RETIRE_FRAMES = 8;
@@ -65,6 +66,21 @@ class VioRenderer2D implements Renderer2DInterface, EffectRenderer2DInterface, A
     /** @var array<string, string> font name -> file actually loaded (the copy or the source) */
     private array $fontFiles = [];
 
+    /** Glyphs rasterised per em ({@see $fontEmSizeRequested} and php-vio support), fixed for the renderer's life. */
+    private readonly bool $fontEmSize;
+
+    /** @var array<string, FontVerticalMetrics|null> font name -> hhea metrics of its file, em_size mode only */
+    private array $verticalMetrics = [];
+
+    /**
+     * Line boxes by font, size and text, em_size mode only: widgets ask for them in
+     * every measure and draw. Bounded like {@see $measureCache}, dropped whenever a
+     * font or a fallback chain changes.
+     *
+     * @var array<string, TextLineMetrics>
+     */
+    private array $lineMetricsCache = [];
+
     /**
      * Per font object id: the face and logical size its right-to-left runs are measured
      * with ({@see rtlRunWidth()}), null when that is not possible.
@@ -93,6 +109,7 @@ class VioRenderer2D implements Renderer2DInterface, EffectRenderer2DInterface, A
         // Keyed by font object id - a freed font's id can be reused.
         $this->alignHeightCache = [];
         $this->shapingFaces = [];
+        $this->lineMetricsCache = [];
     }
 
     /**
@@ -121,7 +138,7 @@ class VioRenderer2D implements Renderer2DInterface, EffectRenderer2DInterface, A
     private function fontCacheKey(string $name, int $roundedSize): string
     {
         return $name . ':' . $roundedSize . '@' . (int)round($this->fontRenderScale * 100)
-            . (isset($this->emNormalizedFonts[$name]) ? '#em' : '');
+            . (!$this->fontEmSize && isset($this->emNormalizedFonts[$name]) ? '#em' : '');
     }
 
     /** @var array<int, VioTexture> Texture glId/objectId -> VioTexture */
@@ -291,10 +308,16 @@ class VioRenderer2D implements Renderer2DInterface, EffectRenderer2DInterface, A
 
     private bool $animationDriven = false;
 
+    /**
+     * @param bool $fontEmSizeRequested rasterise glyphs per em where php-vio offers it
+     *     ({@see \PHPolygon\EngineConfig::$fontEmSize}, {@see fontEmSizeActive()})
+     */
     public function __construct(
         private readonly VioContext $ctx,
         int $measureCacheCap = 4096,
+        bool $fontEmSizeRequested = false,
     ) {
+        $this->fontEmSize = $fontEmSizeRequested && self::vioSupportsFontEmSize();
         $this->width = 1280;
         $this->height = 720;
         // Guard against pathological configs: a cap of 0 would disable caching
@@ -858,6 +881,11 @@ class VioRenderer2D implements Renderer2DInterface, EffectRenderer2DInterface, A
         $lineHeight = $size * 1.2;
         // vio_text renders from baseline — offset each line by ascender.
         $lineY = $y + $size * 0.65;
+        $metrics = $this->boxLineMetrics($chain, $text, $size);
+        if ($metrics !== null) {
+            $lineHeight = $metrics->pitch;
+            $lineY = $y + $metrics->ascent;
+        }
 
         // Wrap and draw across the whole font chain, exactly like drawText():
         // each line's break point AND its rendered runs honour fallback glyph
@@ -962,7 +990,8 @@ class VioRenderer2D implements Renderer2DInterface, EffectRenderer2DInterface, A
     public function loadFont(string $name, string $path): void
     {
         $this->fontPaths[$name] = $path;
-        unset($this->fontFiles[$name], $this->sdfFontNames[$name]);
+        unset($this->fontFiles[$name], $this->sdfFontNames[$name], $this->verticalMetrics[$name]);
+        $this->lineMetricsCache = [];
     }
 
     /**
@@ -988,23 +1017,42 @@ class VioRenderer2D implements Renderer2DInterface, EffectRenderer2DInterface, A
             && (new \ReflectionFunction('vio_font'))->getNumberOfParameters() >= 5;
     }
 
-    /** Synchronous atlas for $name at $size: SDF where registered and large enough. */
+    /** Whether this php-vio build rasterises glyphs per em (vio_font 'em_size'). */
+    public static function vioSupportsFontEmSize(): bool
+    {
+        return \defined('VIO_HAS_FONT_EM_SIZE') && \constant('VIO_HAS_FONT_EM_SIZE') === 1;
+    }
+
+    /** Whether this renderer rasterises per em: asked for, and php-vio offers it. */
+    public function fontEmSizeActive(): bool
+    {
+        return $this->fontEmSize;
+    }
+
+    /** Synchronous atlas for $name at $size: SDF where registered and large enough, per em when active. */
     private function openFont(string $name, string $file, float $size, float $scale): VioFont|false
     {
+        $options = [];
         if (isset($this->sdfFontNames[$name]) && $size * $scale >= self::SDF_MIN_ATLAS_PX && self::vioSupportsSdfFonts()) {
-            return vio_font($this->ctx, $file, $size, $scale, ['sdf' => true]);
+            $options['sdf'] = true;
         }
-        return vio_font($this->ctx, $file, $size, $scale);
+        if ($this->fontEmSize) {
+            $options['em_size'] = true;
+        }
+        return $options === []
+            ? vio_font($this->ctx, $file, $size, $scale)
+            : vio_font($this->ctx, $file, $size, $scale, $options);
     }
 
     /**
      * The file vio loads for $name: for a fallback font the {@see EmNormalizedFont}
      * copy (php-vio's shaped path otherwise draws its glyphs too small for their
      * advances - Arabic at 47 %, CJK at 69 %), for every other font its own file.
+     * Rasterising per em needs no copy (and its natural line height would be wrong).
      */
     private function fontFile(string $name): string
     {
-        if (!isset($this->emNormalizedFonts[$name])) {
+        if ($this->fontEmSize || !isset($this->emNormalizedFonts[$name])) {
             return $this->fontPaths[$name];
         }
 
@@ -1032,12 +1080,18 @@ class VioRenderer2D implements Renderer2DInterface, EffectRenderer2DInterface, A
      * No-op-safe: if vio lacks the async font functions (older extension build)
      * the renderer transparently falls back to synchronous loading, so games
      * keep working against any vio version.
+     *
+     * In em_size mode the font loads synchronously: vio_font_load_async() takes no
+     * options and its atlases are neither shaped nor per em. The synchronous atlas fills
+     * on demand, so neither this nor {@see warmFonts()} rasterises glyphs ahead then;
+     * draw the text off screen for that.
      */
     public function preloadFontAsync(string $name, string $path): void
     {
         $this->fontPaths[$name] = $path;
-        unset($this->fontFiles[$name]);
-        if (\function_exists('vio_font_load_async') && \function_exists('vio_font_load_poll')) {
+        unset($this->fontFiles[$name], $this->verticalMetrics[$name]);
+        $this->lineMetricsCache = [];
+        if (!$this->fontEmSize && \function_exists('vio_font_load_async') && \function_exists('vio_font_load_poll')) {
             $this->asyncFontNames[$name] = true;
         }
         // If the async API is unavailable we leave $asyncFontNames untouched, so
@@ -1111,7 +1165,8 @@ class VioRenderer2D implements Renderer2DInterface, EffectRenderer2DInterface, A
                 if (isset($this->fontCache[$key]) || isset($work[$key])) {
                     continue;
                 }
-                if (isset($this->sdfFontNames[$name])) {
+                // Loads that need options: vio_font_load_async() takes none.
+                if ($this->fontEmSize || isset($this->sdfFontNames[$name])) {
                     $font = $this->openFont($name, $path, $rounded, $this->fontRenderScale);
                     if ($font instanceof VioFont) {
                         $this->fontCache[$key] = $font;
@@ -1460,7 +1515,7 @@ class VioRenderer2D implements Renderer2DInterface, EffectRenderer2DInterface, A
         // Same chain-aware wrap as drawTextBox() so the reported box matches what
         // is rendered: line width is the per-claiming-font advance sum, height is
         // one lineHeight per emitted line (blank lines included).
-        $lineHeight = $size * 1.2;
+        $lineHeight = $this->boxLineMetrics($chain, $text, $size)->pitch ?? $size * 1.2;
         $lineWidth = fn (string $s): float => $this->measureTextWithChain($chain, $s)->width;
 
         $lines = TextWrap::lines($text, $breakWidth, $lineWidth);
@@ -1472,6 +1527,104 @@ class VioRenderer2D implements Renderer2DInterface, EffectRenderer2DInterface, A
         }
 
         return new TextMetrics($maxWidth, count($lines) * $lineHeight);
+    }
+
+    public function textLineMetrics(string $text, float $size, string $font = ''): ?TextLineMetrics
+    {
+        if (!$this->fontEmSize) {
+            return null;
+        }
+        $current = $this->currentFontName;
+        if ($font !== '' && isset($this->fontPaths[$font])) {
+            $this->currentFontName = $font;
+        }
+        try {
+            $chain = $this->resolveFontChain($size, $text);
+
+            return $chain === [] ? null : $this->boxLineMetrics($chain, $text, $size);
+        } finally {
+            $this->currentFontName = $current;
+        }
+    }
+
+    /**
+     * em_size mode: the line box of $text from the hhea metrics of the current font and
+     * of the fallbacks that claim characters of it - not of the whole chain, which
+     * would give every CJK line the much taller Arabic box. Null when the mode is off
+     * or the primary font file cannot be read.
+     *
+     * @param non-empty-list<\VioFont> $chain
+     */
+    private function boxLineMetrics(array $chain, string $text, float $size): ?TextLineMetrics
+    {
+        if (!$this->fontEmSize) {
+            return null;
+        }
+        $key = $this->currentFontName . '|' . $size . '|' . $this->fontRenderScale . '|' . $text;
+        if (isset($this->lineMetricsCache[$key])) {
+            return $this->lineMetricsCache[$key];
+        }
+        $primary = $this->verticalMetricsOf($this->currentFontName);
+        if ($primary === null) {
+            return null;
+        }
+        $used = [$primary];
+        if (count($chain) > 1) {
+            $claimed = [];
+            foreach (array_unique(mb_str_split($text)) as $ch) {
+                if (!self::textNeedsFallback($ch) || $this->fontCoversChar($chain[0], $ch)) {
+                    continue;
+                }
+                foreach ($this->fallbackFonts[$this->currentFontName] ?? [] as $name) {
+                    $font = $this->resolveFontByName($name, $size);
+                    if ($font !== null && $this->fontCoversChar($font, $ch)) {
+                        $claimed[$name] = true;
+                        break;
+                    }
+                }
+            }
+            foreach (array_keys($claimed) as $name) {
+                $metrics = $this->verticalMetricsOf($name);
+                if ($metrics !== null) {
+                    $used[] = $metrics;
+                }
+            }
+        }
+        $ascent = 0.0;
+        $descent = 0.0;
+        $pitch = 0.0;
+        foreach ($used as $metrics) {
+            $ascent = max($ascent, $metrics->ascent);
+            $descent = max($descent, $metrics->descent);
+            $pitch = max($pitch, $metrics->ascent + $metrics->descent + $metrics->lineGap);
+        }
+        // The atlas is rasterised at the whole-number size, see resolveFontByName().
+        $em = (float) (int) $size;
+        $alignHeight = $this->alignHeight($chain, $text);
+
+        $box = new TextLineMetrics(
+            $size,
+            $ascent * $em,
+            $descent * $em,
+            max($pitch, $ascent + $descent) * $em,
+            $alignHeight * 0.65,
+            $alignHeight,
+        );
+        $this->lineMetricsCache[$key] = $box;
+        if (count($this->lineMetricsCache) > $this->measureCacheCap) {
+            unset($this->lineMetricsCache[array_key_first($this->lineMetricsCache)]);
+        }
+
+        return $box;
+    }
+
+    private function verticalMetricsOf(string $name): ?FontVerticalMetrics
+    {
+        if (!array_key_exists($name, $this->verticalMetrics)) {
+            $this->verticalMetrics[$name] = isset($this->fontPaths[$name]) ? FontVerticalMetrics::fromFile($this->fontPaths[$name]) : null;
+        }
+
+        return $this->verticalMetrics[$name];
     }
 
     /** @var array<string, array<string, bool>> font name -> script value -> covered */
@@ -1521,10 +1674,12 @@ class VioRenderer2D implements Renderer2DInterface, EffectRenderer2DInterface, A
         // From now on the font loads from its normalised copy (its own cache keys,
         // see fontCacheKey(); atlases built from the source file before stay unused).
         $this->emNormalizedFonts[$fallbackFont] = true;
+        $this->lineMetricsCache = [];
     }
 
     public function clearFallbackFonts(?string $baseFont = null): void
     {
+        $this->lineMetricsCache = [];
         if ($baseFont === null) {
             $this->fallbackFonts = [];
             return;

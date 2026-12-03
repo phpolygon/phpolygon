@@ -7,6 +7,7 @@ namespace PHPolygon\UI\Widget;
 use PHPolygon\Rendering\Color;
 use PHPolygon\Rendering\Renderer2DInterface;
 use PHPolygon\Rendering\TextAlign;
+use PHPolygon\Rendering\TextLineMetrics;
 use PHPolygon\UI\UIStyle;
 
 class Label extends Widget
@@ -86,15 +87,16 @@ class Label extends Widget
         if ($this->wrap && ($this->sizing->fillWidth || $this->sizing->width > 0.0)) {
             $w = $this->sizing->fillWidth ? $availableWidth : $this->sizing->width;
             $lineCount = max(1, count(self::wrapLines($this->text, $w - $this->padding->horizontal(), $fs)));
+            $tall = self::tallLine($this->text, $fs, $this->font ?? $style->fontName);
             $this->measuredWidth = $w;
             $this->measuredHeight = $this->sizing->fillHeight ? $availableHeight
-                : $lineCount * $fs * $this->lineHeight + $this->padding->vertical();
+                : $lineCount * $this->lineStep($fs, $tall) + $this->padding->vertical();
 
             return;
         }
 
         $textW = self::textWidth($this->text, $fs);
-        $textH = $fs;
+        $textH = self::tallLine($this->text, $fs, $this->font ?? $style->fontName)->pitch ?? $fs;
 
         $this->measuredWidth = $this->sizing->fillWidth ? $availableWidth
             : ($this->sizing->width > 0 ? $this->sizing->width : $textW + $this->padding->horizontal());
@@ -137,7 +139,9 @@ class Label extends Widget
 
         if ($this->wrap && $this->bounds->width > 0.0) {
             $lines = self::wrapLines($this->text, $this->bounds->width - $this->padding->horizontal(), $fs);
-            $step = $fs * $this->lineHeight;
+            $tall = self::tallLine($this->text, $fs, $this->font ?? $style->fontName, $renderer);
+            $step = $this->lineStep($fs, $tall);
+            $y += $tall?->topOffset() ?? 0.0;
             foreach ($lines as $line) {
                 if ($line !== '') {
                     $renderer->drawText($line, $x, $y, $fs, $color);
@@ -155,6 +159,15 @@ class Label extends Widget
                 'bottom' => [TextAlign::BOTTOM, $this->bounds->y + $this->bounds->height - $this->padding->bottom],
                 default  => [TextAlign::TOP, $y],
             };
+            $tall = self::tallLine($this->text, $fs, $this->font ?? $style->fontName, $renderer);
+            // Only a box with room for the line moves the text into it.
+            if ($tall !== null && $this->bounds->height - $this->padding->vertical() >= $tall->pitch - 0.01) {
+                $ty += match ($this->valign) {
+                    'center' => $tall->middleOffset(),
+                    'bottom' => $tall->bottomOffset(),
+                    default  => $tall->topOffset(),
+                };
+            }
             $renderer->setTextAlign($hAlign | $vAlign);
             $renderer->drawText($this->text, $tx, $ty, $fs, $color);
         }
@@ -162,6 +175,12 @@ class Label extends Widget
         if ($this->font !== null) {
             $renderer->setFont($style->fontName);
         }
+    }
+
+    /** Advance of a wrapped line: {@see $lineHeight}, or the line box of a taller script. */
+    private function lineStep(float $fontSize, ?TextLineMetrics $tall): float
+    {
+        return max($fontSize * $this->lineHeight, $tall->pitch ?? 0.0);
     }
 
     /** Advance of a regular glyph, as a multiple of the font size. */

@@ -93,6 +93,8 @@ final class Callout extends Widget
         $font = $this->font ?? $style->fontName;
         $titleFont = $this->titleFont ?? $style->fontName;
         $lines = array_values($this->lines);
+        $tall = self::tallLine(implode("\n", $lines), $size, $font, $renderer);
+        $advance = max($advance, $tall->pitch ?? 0.0);
 
         $widest = 0.0;
         foreach ($lines as $i => $line) {
@@ -121,7 +123,7 @@ final class Callout extends Widget
             $renderer->drawText(
                 $line,
                 $x,
-                $box->y + $this->paddingY + ($i + 0.5) * $advance,
+                $box->y + $this->paddingY + ($i + 0.5) * $advance + ($tall?->middleOffset() ?? 0.0),
                 $fitted,
                 $i === 0 ? ($this->titleColor ?? $color) : $color,
             );

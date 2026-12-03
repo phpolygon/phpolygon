@@ -417,6 +417,7 @@ class Engine
             $engine->renderer2D = new VioRenderer2D(
                 $engine->window->getContext(),
                 $config->textMeasureCacheCap,
+                $config->fontEmSize,
             );
         } elseif ($engine->input instanceof Input) {
             $engine->window->initialize($engine->input);
@@ -1128,7 +1129,7 @@ class Engine
         if (!$this->headless && $this->useVio && $this->window instanceof VioMainWindow) {
             $vioCtx = $this->window->getContext();
 
-            $vioRenderer = new VioRenderer2D($vioCtx, $this->config->textMeasureCacheCap);
+            $vioRenderer = new VioRenderer2D($vioCtx, $this->config->textMeasureCacheCap, $this->config->fontEmSize);
             $vioRenderer->applyEffectSettings($this->graphics->settings());
             $this->renderer2D = $vioRenderer;
 

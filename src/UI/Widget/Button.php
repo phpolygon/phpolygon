@@ -65,6 +65,11 @@ class Button extends Widget
         // auto-sized buttons with CJK labels too small, and a row of them overlapped.
         $textW = Label::textWidth($this->label, $style->fontSize);
         $textH = $style->fontSize;
+        // A taller script needs its line box; the padding counts towards it.
+        $tall = self::tallLine($this->label, $style->fontSize, $style->fontName);
+        if ($tall !== null) {
+            $textH = max($textH, $tall->pitch - $this->padding->vertical());
+        }
 
         $this->measuredWidth = $this->sizing->fillWidth ? $availableWidth
             : ($this->sizing->width > 0 ? $this->sizing->width : $textW + $this->padding->horizontal());
@@ -187,11 +192,13 @@ class Button extends Widget
             'right' => [TextAlign::RIGHT, $b->x + $b->width - $this->padding->right],
             default => [TextAlign::CENTER, $b->x + $b->width / 2.0],
         };
+        $tall = self::tallLine($this->label, $style->fontSize, $style->fontName, $renderer);
+        $shift = $tall !== null && $b->height >= $tall->pitch - 0.01 ? $tall->middleOffset() : 0.0;
         $renderer->setTextAlign($hAlign | TextAlign::MIDDLE);
         $renderer->drawText(
             $this->label,
             $tx,
-            $b->y + $b->height / 2.0,
+            $b->y + $b->height / 2.0 + $shift,
             $style->fontSize,
             $textColor,
         );
