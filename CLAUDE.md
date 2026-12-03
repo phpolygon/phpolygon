@@ -3857,8 +3857,10 @@ panel with Latin, Arabic, Thai and CJK is byte for byte the frame of v0.134.0, D
   SDF or not: glyphs fill their advances (Inter cap height 72.75 px instead of 60 at size 100). Advances, widths and
   wrapping do not change. `EmNormalizedFont` is not applied (fallback glyphs have the same size in both modes). Fonts
   registered with `preloadFontAsync()` and `warmFonts()` load synchronously: `vio_font_load_async()` takes no options.
-  First use of NotoSansSC at 18 px: 19.8 ms synchronous, off or on (7 runs); `warmFonts` of 4 faces x 6 sizes 255 ms
-  against 1151 ms with the async loader (5 runs).
+- **Warm-up changes.** The synchronous atlas fills on demand, so `warmFonts()` only opens the fonts; a game that warms
+  against hitches draws the text off screen (`warmRender`). NotoSansSC at 18 and 32 px, 5 runs, medians: off
+  `warmFonts` 973 ms, 21942 of 21942 glyphs rasterised, first frame with a CJK paragraph in both sizes 4.4 ms; on
+  `warmFonts` 84 ms, 0 of 31036 rasterised, that first frame 32.5 ms, the second 4.1 ms (off: 2.3 ms).
 - **Box text.** `drawTextBox()` / `measureTextBox()` put the first baseline at `y + ascent` (off: `y + 0.65 size`) and
   step by ascent + descent + line gap (off: `1.2 size`), from the hhea table (`Text\FontVerticalMetrics`) of the current
   font and of the fallbacks that claim characters of the text, one pitch per box. Inter 1.21, CJK 1.45, Thai 1.51,
@@ -3872,6 +3874,9 @@ panel with Latin, Arabic, Thai and CJK is byte for byte the frame of v0.134.0, D
   pitch and move the text into the box, so such widgets grow (a `TextArea` also once such text is typed). `measure()` has
   no renderer: `WidgetTree::performLayout()` provides it, a widget measured by hand keeps the old size.
   `UIContext::disclosure()` and `definitionRow()` reserve the pitch of their text.
+- **Cost** (a panel of 18 widgets with Latin, Arabic, Thai and CJK, D3D12, RTX 2080, medians of 300 frames, 3 runs):
+  `performLayout()` 0.28 ms off, 0.43-0.44 ms on (1.3-1.6 ms without the line box cache in `VioRenderer2D`); tree
+  draw 2.5-3.0 ms off, 2.9-3.2 ms on.
 - **Not covered:** the other single-line widgets (`TextInput`, `Checkbox`, `Toggle`, `Dropdown`, `Slider`, `ProgressBar`,
   `Panel` title, `MenuButton` rows, `TabView`) and `UIContext::label()` / `button()` / `wrapButton()` (pitch
   `UIStyle::$lineHeight`) / `textArea()` (1.35) keep their size-based heights.

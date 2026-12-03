@@ -138,6 +138,16 @@ final class VioRenderer2DEmSizeTest extends TestCase
         self::assertEqualsWithDelta(2 * 211.2, $r->measureTextBox("لغة\nHg", 4000.0, 100.0)->height, 0.2);
     }
 
+    public function testTheLineBoxFollowsTheFallbackChain(): void
+    {
+        $r = $this->renderer($this->emContext(), true);
+        self::assertEqualsWithDelta(211.2, $r->textLineMetrics('لغة', 100.0)?->pitch, 0.1);
+        $r->clearFallbackFonts();
+        self::assertEqualsWithDelta(121.0, $r->textLineMetrics('لغة', 100.0)?->pitch, 0.1, 'no stale box');
+        $r->addFallbackFont('default', 'noto-sans-arabic');
+        self::assertEqualsWithDelta(211.2, $r->textLineMetrics('لغة', 100.0)?->pitch, 0.1);
+    }
+
     public function testWrappedArabicAndThaiLinesDoNotTouch(): void
     {
         $r = $this->renderer($this->emContext(), true);
