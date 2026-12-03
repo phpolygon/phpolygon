@@ -634,8 +634,8 @@ correlation 0.73 -> 0.87; setting 4x 23.0 -> 24.1, 0.83 -> 0.86.
   (OpenGL, Vulkan) units 30 downwards. Of the 12 registers the engine holds 8, so all three fit beside the scene depth and
   no snippet sampler, or beside one snippet sampler without it. A map left out is logged once and not drawn;
   `VioRenderer3D::activeMaterialMaps()` lists what the programs have. A program that fails to compile with maps drops them.
-- **Colour textures are sampled as linear** (`$emissionTexture` and `$albedoTexture` alike, KTX2 sRGB formats included):
-  php-vio has no sRGB texture format yet.
+- **Colour textures are sampled as stored by default** (`$emissionTexture` and `$albedoTexture` alike, KTX2 sRGB formats
+  included); a material opts into sRGB, see the next paragraph.
 - **GPU cost**, measured 2026-12-03, RTX 2080, Vulkan, 1920x1080, 128 full-screen walls drawn back to front (fill-bound
   overdraw), AA / shadows / SSAO off, 1024² textures, detail scale 8, 3 runs of 200 frames, GPU at 1980-1995 MHz, opaque
   ms (median of the runs). These are program configurations, not a price per map: how the driver compiles each program
@@ -644,6 +644,31 @@ correlation 0.73 -> 0.87; setting 4x 23.0 -> 24.1, 0.83 -> 0.86.
   emission 6.20, detail 8.51. The emission texel is sampled before the lighting on purpose: sampled after it, the
   all-maps program cost a material using no map 0.4 ms more than no map at all (8-wall variant of the scene).
   D3D12 cost is not measured (the headless pass without a post chain read back black, so its timings say nothing).
+
+**sRGB textures, opt-in** (`Material::$albedoSrgb`, `$emissionSrgb`, `withSrgbTextures(albedo: true, emission: true)`;
+php-vio >= 2.48 with `VIO_FEATURE_TEXTURE_SRGB`, probed per context by `VioTextureManager::srgbAvailable()`; `SrgbTextureTest`,
+`VioSrgbTextureTest`). Vio mesh programs (and `unlit`) only; no shader text changes, the sampler converts.
+- An opted-in colour map gets a native sRGB upload: the shader reads linear values, filtering and mips are linear, alpha is
+  untouched. `$albedoSrgb` covers `$albedoTexture`, the per-instance `DrawMeshInstanced::$albedoTextures` drawn with the
+  material (bound and bindless) and the skinned cut-out shadow; `$emissionSrgb` covers `$emissionTexture`. Normal, ORM,
+  detail normal, VAT, ocean and snippet textures are data and always read as stored. Default off: the frames are those of
+  before, byte for byte. Without the feature, and in the OpenGL and native Vulkan renderers, the flags change nothing.
+- **An sRGB upload is its own GPU texture**, cached apart from the linear one under the same id, so one file can be a
+  colour map of one material and data of another. It is never registered with the 2D renderer (2D draws stored values into
+  a display-referred target). It is made from the file at the first opted-in draw; `TextureManager::loadSrgb($id, ?$path)`
+  makes it ahead without a linear upload (a `load()` preload would leave an unused linear one beside it). `unload($id)`
+  drops both.
+- **Raw pixels** are not kept after an upload: a plate that materials sample as sRGB comes in through
+  `loadRgbaSrgb($id, $w, $h, $rgba)` (without the feature that is `loadRgba()`). A `loadRgba()` plate or a
+  `registerGpuTexture()` image stays as stored under an opted-in material (plates: one `game.log` warning).
+- **KTX2:** an opted-in upload passes `'srgb' => true`; only an `_SRGB` container (`Ktx2Container::isSrgb()`) is converted,
+  a UNORM one declares linear data and stays so (one `game.log` warning). Pre-bakes that write siblings for sRGB art have to
+  write them as `_SRGB` (`Ktx2Container::bc7(..., vkFormat: Ktx2Container::VK_FORMAT_BC7_SRGB)`; the default is UNORM, and
+  so is `SurfaceTextDirectoryStore`, whose plates are linear): else the PNG is converted in development and its sibling is
+  not in the shipped game.
+- Switching an existing material set over changes its look: sRGB art read as stored renders lifted and washed out, and
+  albedo tints or light levels tuned against that have to be revisited.
+- `vio_texture_load_async` (`'srgb'` since 2.48) is not used by the engine.
 
 **KTX2 files:** a `.ktx2` beside an image path wins (`VioTextureManager::ktx2Sibling()`).
 `PHPolygon\Rendering\Ktx2Container` writes them for pre-bakes (`bc7()`, `build()`, `ddsPayload()`)
@@ -4478,8 +4503,8 @@ per MB); `toMeshData()` 2.9 to 5.3 ms per MB; `fromMeshData()` 13.1 ms for 40,40
 `gpuVertexBytes()` (interleaved position/normal/uv for `vio_mesh`) 14.1 ms for 40,401 vertices (worker side).
 
 **Packed meshes in the registry** (`MeshRegistry::registerPacked($id, PackedMeshData, ?$gpuVertexBytes)`, `packed()`, `unregister()`,
-`removalGeneration()`; `MeshRegistryPackedTest`, `VioRawMeshTest`). With php-vio's raw `vio_mesh` strings (probed once per renderer
-with a one-triangle mesh; older extensions keep the array path) `VioRenderer3D::uploadMesh()` uploads straight from the packed
+`removalGeneration()`; `MeshRegistryPackedTest`, `VioRawMeshTest`). With raw `vio_mesh` strings (php-vio >= 2.48.0; there is no feature
+flag, so each renderer probes once with a one-triangle mesh; older extensions keep the array path) `VioRenderer3D::uploadMesh()` uploads straight from the packed
 strings: no `toMeshData()`, no PHP float arrays, no PHP-side interleave when the worker handed in `gpuVertexBytes()` (dropped after the
 upload). `MeshRegistry::get()` on a packed id still works: it unpacks once, keeps the arrays and forgets the packed form
 (`materialisedCount()` counts it). The per-frame consumers never trigger that: `BatchBounds::meshRadius()`, `MeshBounds::localSphere()`
@@ -4487,10 +4512,20 @@ upload). `MeshRegistry::get()` on a packed id still works: it unpacks once, keep
 box) read the packed form. Only the transparent-pass one-sided test and the meshlet path still call `get()`. php-vio measured the raw
 form (200k triangles, RTX 2080, 2026-11-14, owner machine loaded): `vio_mesh` 2.4-2.8 ms against about 40 ms through arrays, and 189
 bytes of PHP memory per triangle that are not held. **`MeshRegistry::unregister($id)`** drops an id in every form, bumps its version
-and the removal generation; the renderer notices once per `render()` and releases its `VioMesh` (php-vio >= this branch really returns
-the VRAM when the object dies, a frame or two later), the box, the meshlet buffers and the bound caches. The 6,000-triangle slice
+and the removal generation; the renderer notices once per `render()` and releases its `VioMesh` (php-vio >= 2.47.1 returns
+the VRAM when the object dies, a frame or two later; before that Direct3D kept the buffers of a freed mesh), the box, the meshlet buffers and the bound caches. The 6,000-triangle slice
 limit of a streamed cell is the game's baker setting (`StreamConfig::$maxMeshTris`), not an engine constant: raw upload removes the
 reason for it, raise it there.
+
+**Packed upload with php-vio 2.48** (`benchmarks/packed-upload.php <arrays|packed|packed-interleaved> 100 100`, measured
+2026-12-03, PHP 8.5.12 ZTS CLI, RTX 2080, D3D12, 100 static meshes with 1,020,100 vertices / 2,000,000 triangles, 3 runs,
+machine at 50-100 % CPU). PHP heap (identical in all runs), registered -> after the first upload, upload peak above it:
+arrays 251.6 -> 251.7 MB (+4.8); packed on 2.45.2 43.1 -> 251.7 MB (+213.8, all 100 materialised), on 2.48.0 43.1 -> 43.2 MB
+(+2.2, none materialised); packed with `gpuVertexBytes()` 74.3 -> 251.8 MB (+182.5) against 74.3 -> 43.2 MB (+0.1).
+Upload of all 100 (noisy, 3 runs): with `gpuVertexBytes()` 668-2156 ms on 2.45.2, 91-263 ms on 2.48.0; without them the PHP
+interleave stays (703-1789 ms on 2.48.0). Skinned figures gain no held memory (the old path kept nothing already):
+`skinned-figures.php memory packed`, 1.78 M triangles, 2 runs: 58.1 MB held after registration on both, upload peak
++36.9 MB on 2.45.2, +32.1 MB on 2.48.0, +32.0 MB held after the upload on both (not attributed).
 
 ### AsyncJobPool
 
@@ -4739,14 +4774,15 @@ returns data from a `parallel` worker must do the same. Cost, measured in the wo
 `high`, 77 cell packages, 2026-11-14): `own()` median 0.28 ms, worst 6.7 ms, against a bake of 379 ms median (worst 4.75 s); the
 largest packages held 138 boxes, 5,392 terrain triangles, 115 meshes, 101 instance batches.
 
-### Requests for php-vio (both delivered)
+### Requests for php-vio
 
-1. Raw `vio_mesh()` strings (`'vertices'` float32 interleaved, `'indices'` u16/u32, `'index_type'`): delivered, used by
-   `VioRenderer3D::uploadMesh()` for `MeshRegistry::registerPacked()` meshes (see above).
-   Correction (2026-12-03): not in a release. php-vio 2.45.2 and `origin/main` v2.45.4 refuse strings (the code is on the unmerged branch
-   `feat/submit-and-raw-mesh`); there `uploadMesh()` materialises a packed mesh through `MeshRegistry::get()` and the registry keeps the arrays.
-2. A persistent instance buffer with safe range updates (`vio_instance_buffer`, `_update`, `_info`, `vio_draw_instanced_buffer`):
-   delivered, `VioInstanceBufferSink` (see `CellInstanceBuffers`).
+1. Raw `vio_mesh()` strings (`'vertices'` float32 interleaved, `'indices'` u16/u32, `'index_type'`): released with php-vio
+   2.48.0, used by `VioRenderer3D::uploadMesh()` / `uploadSkinMesh()` for packed meshes (see above; measured under
+   "Packed upload with php-vio 2.48"). Older builds refuse strings; there a static packed mesh is materialised through
+   `MeshRegistry::get()` and the registry keeps the arrays.
+2. A persistent instance buffer with safe range updates (`vio_instance_buffer`, `_update`, `_info`, `vio_draw_instanced_buffer`),
+   used by `VioInstanceBufferSink`: **not released** (2.48.0 has none of these functions; the code is on the unmerged php-vio
+   branch `feat/submit-and-raw-mesh`). `createInstanceBufferSink()` is null there and cells stay packed strings.
 
 ## Start language — Steam, then the system
 
@@ -5774,9 +5810,9 @@ Pure PHP, deterministic, no renderer change; works on every backend and needs no
 - **Packed meshes**: `Geometry\PackedSkinnedMeshData(PackedMeshData, jointBytes, weightFloats, jointNames, inverseBind)` (at most 256 joints;
   `fromSkinnedMeshData()`, `toSkinnedMeshData()`, `gpuVertexBytes()` = 64 bytes per vertex), `SkinnedMeshRegistry::registerPacked($id, $packed,
   ?$bounds, ?$gpuVertices)`. `jointNames()`, `inverseBind()`, `skeletonKey()` and the renderer need no arrays; `get()` builds them on demand and
-  keeps them. **Released php-vio takes only arrays in `vio_mesh()`** (2.45.2 answers raw strings with "vio_mesh requires 'vertices' array"; the
-  same check is in `origin/main` v2.45.4; raw strings are on the unmerged php-vio branch `feat/submit-and-raw-mesh`): the renderer then unpacks
-  each mesh into temporary arrays for the upload and keeps none. With a raw-string `vio_mesh` (probed, `rawMeshesSupported()`) the bytes go straight in.
+  keeps them. With raw `vio_mesh` strings (php-vio >= 2.48.0, probed, `rawMeshesSupported()`) the bytes go straight in. Older builds take only
+  arrays (2.45.2 answers raw strings with "vio_mesh requires 'vertices' array"): the renderer then unpacks each mesh into temporary arrays for
+  the upload and keeps none.
 - **Renderer**: `prepareSkinFrame()` uploads an identical palette list once per frame (the parts of one figure group), see the numbers below.
 - **Measured** (2026-12-03, PHP 8.5.12 ZTS CLI without OPcache, php-vio 2.45.2, D3D12; synthetic figure of 100 parts on 33 joints,
   1,500,000 triangles plus LOD levels of 240,000 and 38,400, `benchmarks/skinned-figures.php`):
