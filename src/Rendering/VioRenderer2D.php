@@ -1602,11 +1602,7 @@ class VioRenderer2D implements Renderer2DInterface, EffectRenderer2DInterface, A
         $em = (float) (int) $size;
         $alignHeight = $this->alignHeight($chain, $text);
 
-        if (count($this->lineMetricsCache) >= $this->measureCacheCap) {
-            unset($this->lineMetricsCache[array_key_first($this->lineMetricsCache)]);
-        }
-
-        return $this->lineMetricsCache[$key] = new TextLineMetrics(
+        $box = new TextLineMetrics(
             $size,
             $ascent * $em,
             $descent * $em,
@@ -1614,6 +1610,12 @@ class VioRenderer2D implements Renderer2DInterface, EffectRenderer2DInterface, A
             $alignHeight * 0.65,
             $alignHeight,
         );
+        $this->lineMetricsCache[$key] = $box;
+        if (count($this->lineMetricsCache) > $this->measureCacheCap) {
+            unset($this->lineMetricsCache[array_key_first($this->lineMetricsCache)]);
+        }
+
+        return $box;
     }
 
     private function verticalMetricsOf(string $name): ?FontVerticalMetrics
