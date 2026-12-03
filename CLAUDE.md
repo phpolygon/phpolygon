@@ -636,6 +636,14 @@ correlation 0.73 -> 0.87; setting 4x 23.0 -> 24.1, 0.83 -> 0.86.
   `VioRenderer3D::activeMaterialMaps()` lists what the programs have. A program that fails to compile with maps drops them.
 - **Colour textures are sampled as linear** (`$emissionTexture` and `$albedoTexture` alike, KTX2 sRGB formats included):
   php-vio has no sRGB texture format yet.
+- **GPU cost**, measured 2026-12-03, RTX 2080, Vulkan, 1920x1080, 128 full-screen walls drawn back to front (fill-bound
+  overdraw), AA / shadows / SSAO off, 1024² textures, detail scale 8, 3 runs of 200 frames, GPU at 1980-1995 MHz, opaque
+  ms (median of the runs). These are program configurations, not a price per map: how the driver compiles each program
+  moves the number more than sampling does. No map: 6.89. All three compiled, material using none: 6.66; in that same
+  program using ORM +0.04, emission +0.01, detail +0.55, all three +0.63. A program built with only one map: ORM 7.27,
+  emission 6.20, detail 8.51. The emission texel is sampled before the lighting on purpose: sampled after it, the
+  all-maps program cost a material using no map 0.4 ms more than no map at all (8-wall variant of the scene).
+  D3D12 cost is not measured (the headless pass without a post chain read back black, so its timings say nothing).
 
 **KTX2 files:** a `.ktx2` beside an image path wins (`VioTextureManager::ktx2Sibling()`).
 `PHPolygon\Rendering\Ktx2Container` writes them for pre-bakes (`bc7()`, `build()`, `ddsPayload()`)
