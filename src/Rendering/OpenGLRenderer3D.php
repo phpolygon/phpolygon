@@ -1079,7 +1079,8 @@ class OpenGLRenderer3D implements Renderer3DInterface, AnimationClockInterface
             $this->setUniformVec3('u_albedo', [$material->albedo->r, $material->albedo->g, $material->albedo->b]);
             // This backend samples no albedo texture, so emission behind its
             // alpha (the ink of a text plate) has nothing to glow through.
-            $this->setUniformVec3('u_emission', $material->emissionByTextureAlpha
+            // The same holds for a coloured emission mask (Material::$emissionTexture).
+            $this->setUniformVec3('u_emission', $material->emissionByTextureAlpha || $material->emissionTexture !== null
                 ? [0.0, 0.0, 0.0]
                 : [$material->emission->r, $material->emission->g, $material->emission->b]);
             $this->setUniformFloat('u_roughness', $material->roughness);

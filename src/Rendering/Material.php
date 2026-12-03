@@ -558,7 +558,61 @@ class Material
          * y (particle life) only matter for particle materials, so 2 is the free choice for a pane.
          */
         public readonly int $windowVaryId = -1,
+        /**
+         * Occlusion / roughness / metallic texture (glTF channel layout, stored linearly): R darkens the ambient
+         * terms (see $occlusionStrength), G multiplies $roughness, B multiplies $metallic. The constants stay
+         * factors, so a material that takes both values from the texture sets roughness 1 and metallic 1
+         * (the default metallic is 0). Read through the mesh UV. Null = none.
+         *
+         * The three material maps ($ormTexture, $emissionTexture, $detailNormalTexture) are compiled into the vio
+         * mesh programs only once a registered material names one, each needing a free texture unit
+         * ({@see \PHPolygon\Rendering\ProcModeShaderRegistry::materialMapSlots()}). Where a map is not available
+         * (no unit left, php-vio without 12 sampler registers, the OpenGL and native Vulkan renderers) ORM and
+         * detail normal are ignored.
+         */
+        public readonly ?string $ormTexture = null,
+        /** How much of the ORM texture's R channel applies: 0 = none (a map without baked occlusion), 1 = all of it. */
+        public readonly float $occlusionStrength = 1.0,
+        /**
+         * Coloured emission mask through the mesh UV: its RGB multiplies $emission, which sets colour and strength
+         * of the glow (white times an intensity to show the texture's own colours). Without $emission nothing
+         * glows. Where the map cannot be sampled (not available, texture missing, a shader override such as
+         * `unlit`) the material emits nothing. Combines with $emissionByTextureAlpha (both masks apply).
+         */
+        public readonly ?string $emissionTexture = null,
+        /**
+         * Tiled tangent-space normal map laid over the surface's normal (the base $normalTexture and procedural
+         * normal pattern included, or the plain mesh normal): same format and convention as $normalTexture,
+         * read at mesh UV * $detailNormalScale - so the texture has to repeat, as one loaded from a file or KTX2
+         * does (a TextureManager::loadRgba() plate is clamped). Not drawn by the Lite shader tier.
+         */
+        public readonly ?string $detailNormalTexture = null,
+        /** Repetitions of the detail normal map per UV unit. */
+        public readonly float $detailNormalScale = 8.0,
+        /** Strength of the detail normal map (0 = none, 1 = as authored, up to 4). */
+        public readonly float $detailNormalIntensity = 1.0,
     ) {}
+
+    /** This material with an occlusion / roughness / metallic texture (see {@see $ormTexture}); null removes it. */
+    public function withOrmTexture(?string $textureId, float $occlusionStrength = 1.0): self
+    {
+        return $this->derive(['ormTexture' => $textureId, 'occlusionStrength' => max(0.0, min(1.0, $occlusionStrength))]);
+    }
+
+    /**
+     * This material with a coloured emission mask (see {@see $emissionTexture}); null removes it.
+     * `$emission` replaces the emission factor, null keeps it.
+     */
+    public function withEmissionTexture(?string $textureId, ?Color $emission = null): self
+    {
+        return $this->derive(['emissionTexture' => $textureId, 'emission' => $emission ?? $this->emission]);
+    }
+
+    /** This material with a tiled detail normal map (see {@see $detailNormalTexture}); null removes it. */
+    public function withDetailNormal(?string $textureId, float $scale = 8.0, float $intensity = 1.0): self
+    {
+        return $this->derive(['detailNormalTexture' => $textureId, 'detailNormalScale' => $scale, 'detailNormalIntensity' => max(0.0, $intensity)]);
+    }
 
     /**
      * A soft puff of smoke, steam or dust for billboard particles (see
@@ -980,6 +1034,12 @@ class Material
             glassReflection: $glassReflection ?? $this->glassReflection,
             grime: $grime ?? $this->grime,
             windowVaryId: $windowVaryId ?? $this->windowVaryId,
+            ormTexture: $this->ormTexture,
+            occlusionStrength: $this->occlusionStrength,
+            emissionTexture: $this->emissionTexture,
+            detailNormalTexture: $this->detailNormalTexture,
+            detailNormalScale: $this->detailNormalScale,
+            detailNormalIntensity: $this->detailNormalIntensity,
         );
     }
 
