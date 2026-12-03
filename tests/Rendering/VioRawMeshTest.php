@@ -42,14 +42,15 @@ final class VioRawMeshTest extends TestCase
 
     protected function setUp(): void
     {
-        if (!function_exists('vio_instance_buffer')) {
-            $this->markTestSkipped('php-vio without raw vio_mesh strings');
-        }
         $ctx = VioTestContext::create(self::W, self::H, ['shader_cache' => sys_get_temp_dir() . '/phpolygon-test-shader-cache']);
         if ($ctx === null) {
             $this->markTestSkipped('vio_create(headless) unavailable');
         }
         $this->ctx = $ctx;
+        // The renderer's own probe: there is no feature flag, and the raw strings came without any new function.
+        if (!(new \ReflectionMethod(VioRenderer3D::class, 'rawMeshesSupported'))->invoke(new VioRenderer3D($ctx, self::W, self::H))) {
+            $this->markTestSkipped('php-vio without raw vio_mesh strings');
+        }
         MeshRegistry::clear();
         MaterialRegistry::clear();
         MaterialRegistry::register('m', new Material(albedo: new Color(0.9, 0.4, 0.1), useEnvironmentMap: false));
@@ -100,6 +101,19 @@ final class VioRawMeshTest extends TestCase
         self::assertNotSame(str_repeat("\0", strlen($a)), $a);
         self::assertSame(1, MeshRegistry::packedCount(), 'drawing a packed mesh did not unpack it');
         self::assertSame(1, MeshRegistry::materialisedCount(), 'only the array mesh is held as arrays');
+    }
+
+    public function testAMeshWithMoreThan65536VerticesGoesInWith32BitIndices(): void
+    {
+        $renderer = $this->renderer();
+        $data = SphereMesh::generate(1.0, 260, 260);
+        $packed = PackedMeshData::fromMeshData($data);
+        self::assertTrue($packed->index32);
+        MeshRegistry::register('arrays', $data);
+        MeshRegistry::registerPacked('raw', $packed);
+
+        self::assertSame($this->image($renderer, 'arrays'), $this->image($renderer, 'raw'));
+        self::assertSame(1, MeshRegistry::packedCount());
     }
 
     public function testPreInterleavedBytesAreUsedAndReleased(): void

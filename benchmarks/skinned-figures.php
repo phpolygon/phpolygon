@@ -217,9 +217,14 @@ if ($task === 'memory') {
             }
         }
     }
+    $raw = \Closure::bind(function (): bool {
+        return $this->rawMeshesSupported();
+    }, $renderer, VioRenderer3D::class)();
     printf(
-        "%s: %s | %d triangles (levels %s) | held %.1f MB, peak while registering %.1f MB, register %.0f ms (generation included) | first upload %.0f ms, upload peak +%.1f MB, held after upload %+.1f MB\n",
+        "%s: vio %s raw=%s %s | %d triangles (levels %s) | held %.1f MB, peak while registering %.1f MB, register %.0f ms (generation included) | first upload %.0f ms, upload peak +%.1f MB, held after upload %+.1f MB\n",
         $form,
+        phpversion('vio'),
+        $raw ? 'yes' : 'no',
         adapterName($ctx),
         $total,
         implode('/', $perLevel),
