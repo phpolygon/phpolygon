@@ -928,7 +928,12 @@ class WidgetTree
     public function performLayout(): void
     {
         $style = $this->effectiveStyle();
-        $this->root->measure($this->viewportWidth, $this->viewportHeight, $style);
+        $previous = Widget::useMeasureRenderer($this->renderer);
+        try {
+            $this->root->measure($this->viewportWidth, $this->viewportHeight, $style);
+        } finally {
+            Widget::useMeasureRenderer($previous);
+        }
         $this->root->setBounds(new Rect($this->viewportX, $this->viewportY, $this->viewportWidth, $this->viewportHeight));
         $this->root->layout($style);
     }

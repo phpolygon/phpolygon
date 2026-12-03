@@ -43,7 +43,7 @@ final readonly class DefinitionRowLayout
     /**
      * @param string $baseFont font of the parts that do not name one
      * @param callable(string, string, float): float $textWidth width of (text, font, size)
-     * @param callable(string, float): float $linePitch line distance of (font, size)
+     * @param callable(string, float, string): float $linePitch line distance of (font, size, text)
      */
     public static function compute(DefinitionRow $row, float $width, string $baseFont, callable $textWidth, callable $linePitch): self
     {
@@ -79,25 +79,40 @@ final readonly class DefinitionRowLayout
                 $text,
                 $room,
                 static fn(string $line): float => $textWidth($line, $font, $size),
-                $linePitch($font, $size),
+                $linePitch($font, $size, $text),
             );
             $items[] = ['part' => $part, 'text' => $wrapped->text, 'x' => $x, 'y' => $y, 'width' => $wrapped->width, 'size' => $size, 'font' => $font];
 
             return $wrapped->height;
         };
         // One-line parts of a line of height $h share a centre, so sizes line up.
-        $centred = static fn(float $top, float $h, string $font, float $size): float
-            => $top + ($h - $linePitch($font, $size)) * 0.5;
+        $centred = static fn(float $top, float $h, string $font, float $size, string $text): float
+            => $top + ($h - $linePitch($font, $size, $text)) * 0.5;
         // A line of small parts next to each other, where they are known to fit.
         $line = static function (float $y, float $h, array $parts) use ($place, $centred): void {
             /** @var list<array{string, string, float, float, string, float}> $parts */
             foreach ($parts as [$part, $text, $x, $w, $font, $size]) {
-                $place($part, $text, $x, $centred($y, $h, $font, $size), $w + 1.0, $font, $size);
+                $place($part, $text, $x, $centred($y, $h, $font, $size, $text), $w + 1.0, $font, $size);
             }
         };
 
         $y = 0.0;
         $headLine = round($body * self::HEAD_LINE);
+        // A part in a taller script (a renderer that takes the pitch from its fonts) makes
+        // the head line taller; half a pixel of tolerance for the rounding above.
+        $headParts = [[$row->term, $termFont, $body]];
+        if ($metaInline) {
+            array_push($headParts, [$row->note, $baseFont, $small], [$row->tag, $tagFont, $small]);
+        }
+        if ($valueInline) {
+            array_push($headParts, [$row->valueLabel, $baseFont, $small], [$row->value, $valueFont, $body]);
+        }
+        foreach ($headParts as [$text, $font, $size]) {
+            $pitch = self::pitchOf($text, $font, $size, $linePitch);
+            if ($pitch > $headLine + 0.5) {
+                $headLine = $pitch;
+            }
+        }
         if ($termW > 0.0 || ($metaInline && $metaW > 0.0) || $valueInline) {
             $headH = $headLine;
             if ($termW > $width) {
@@ -161,9 +176,9 @@ final readonly class DefinitionRowLayout
         return $a > 0.0 && $b > 0.0 ? $a + self::GAP + $b : $a + $b;
     }
 
-    /** @param callable(string, float): float $linePitch */
+    /** @param callable(string, float, string): float $linePitch */
     private static function pitchOf(string $text, string $font, float $size, callable $linePitch): float
     {
-        return $text === '' ? 0.0 : $linePitch($font, $size);
+        return $text === '' ? 0.0 : $linePitch($font, $size, $text);
     }
 }

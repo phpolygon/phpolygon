@@ -273,5 +273,13 @@ class EngineConfig
          * has loaded). Needs $firstLaunchCalibration. {@see \PHPolygon\Engine::isCalibrationPending()} tells whether it is due.
          */
         public readonly bool $deferCalibration = false,
+        /**
+         * Rasterise 2D text per em (php-vio vio_font 'em_size', {@see \PHPolygon\Rendering\VioRenderer2D}),
+         * so glyphs fill the advances they are laid out with: without it a font such as Inter is drawn at 83 % of the
+         * size asked for and looks letter-spaced. Widths and wrapping stay; glyphs grow, and wrapped text takes its
+         * first baseline and line pitch from the fonts' metrics. Layouts tuned to the old look have to be checked, so
+         * it is off by default. Needs a php-vio with VIO_HAS_FONT_EM_SIZE; without it nothing changes.
+         */
+        public readonly bool $fontEmSize = false,
     ) {}
 }

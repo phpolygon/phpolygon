@@ -6,6 +6,7 @@ namespace PHPolygon\UI\Widget;
 
 use PHPolygon\Rendering\Renderer2DInterface;
 use PHPolygon\Rendering\TextAlign;
+use PHPolygon\Rendering\TextLineMetrics;
 use PHPolygon\UI\UIStyle;
 
 /**
@@ -60,12 +61,20 @@ class TextArea extends TextInput
     {
         $style = $this->resolveStyle($style);
         $labelH = $this->label !== '' ? $style->fontSize + 4.0 : 0.0;
-        $fieldH = max(1, $this->rows) * $style->fontSize * $this->lineHeight + $this->padding->vertical();
+        $tall = $this->tallText($style);
+        $lineH = max($style->fontSize * $this->lineHeight, $tall->pitch ?? 0.0);
+        $fieldH = max(1, $this->rows) * $lineH + $this->padding->vertical();
 
         $this->measuredWidth = $this->sizing->fillWidth ? $availableWidth
             : ($this->sizing->width > 0 ? $this->sizing->width : 300.0);
         $this->measuredHeight = $this->sizing->fillHeight ? $availableHeight
             : ($this->sizing->height > 0 ? $this->sizing->height : $labelH + $fieldH);
+    }
+
+    /** The line box of the shown text (or placeholder) when a taller script needs more than {@see $lineHeight}. */
+    private function tallText(UIStyle $style, ?Renderer2DInterface $renderer = null): ?TextLineMetrics
+    {
+        return self::tallLine($this->text !== '' ? $this->text : $this->placeholder, $style->fontSize, $style->fontName, $renderer);
     }
 
     /**
@@ -279,7 +288,8 @@ class TextArea extends TextInput
         $style = $this->resolveStyle($style);
         $b = $this->bounds;
         $fontSize = $style->fontSize;
-        $lineH = $fontSize * $this->lineHeight;
+        $tall = $this->tallText($style, $renderer);
+        $lineH = max($fontSize * $this->lineHeight, $tall->pitch ?? 0.0);
         $labelH = $this->label !== '' ? $fontSize + 4.0 : 0.0;
 
         $renderer->setTextAlign(TextAlign::LEFT | TextAlign::TOP);
@@ -308,7 +318,8 @@ class TextArea extends TextInput
         }
         $this->cursorPos = max(0, min($this->cursorPos, mb_strlen($this->text)));
 
-        $this->visibleRows = max(1, (int) floor(($fieldH - $this->padding->vertical()) / $lineH));
+        // The epsilon: a field measured for n rows holds n rows despite rounding.
+        $this->visibleRows = max(1, (int) floor(($fieldH - $this->padding->vertical()) / $lineH + 1e-6));
         $lineCount = count($this->lines);
         $caretLine = self::lineOf($this->lines, $this->cursorPos);
 
@@ -323,7 +334,7 @@ class TextArea extends TextInput
         $this->firstVisibleLine = max(0, min($this->firstVisibleLine, max(0, $lineCount - $this->visibleRows)));
 
         $textX = $b->x + $this->padding->left;
-        $textY = $fieldY + $this->padding->top;
+        $textY = $fieldY + $this->padding->top + ($tall?->topOffset() ?? 0.0);
 
         if ($this->text === '') {
             if ($this->placeholder !== '') {

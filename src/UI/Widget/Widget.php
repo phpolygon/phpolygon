@@ -7,6 +7,8 @@ namespace PHPolygon\UI\Widget;
 use PHPolygon\Math\Rect;
 use PHPolygon\Math\Vec2;
 use PHPolygon\Rendering\Renderer2DInterface;
+use PHPolygon\Rendering\TextLineMetrics;
+use PHPolygon\Rendering\TextLineMetricsRenderer2DInterface;
 use PHPolygon\Runtime\Input;
 use PHPolygon\UI\UIStyle;
 
@@ -134,6 +136,38 @@ abstract class Widget
      * @var list<Rect>
      */
     private static array $clipStack = [];
+
+    /**
+     * The renderer of the tree being measured, for {@see tallLine()}: measure() gets
+     * no renderer. Set by {@see WidgetTree::performLayout()}.
+     */
+    private static ?Renderer2DInterface $measureRenderer = null;
+
+    /** @internal returns the previous one, to restore it */
+    public static function useMeasureRenderer(?Renderer2DInterface $renderer): ?Renderer2DInterface
+    {
+        $previous = self::$measureRenderer;
+        self::$measureRenderer = $renderer;
+
+        return $previous;
+    }
+
+    /**
+     * The line box of $text when its fonts need more room than the widget's size-based
+     * estimate ({@see TextLineMetrics::TALL}). Null otherwise, and always for renderers
+     * that lay text out by size alone, so those layouts stay as they are. Pass the
+     * renderer while drawing; measure() leaves it null.
+     */
+    protected static function tallLine(string $text, float $size, string $font, ?Renderer2DInterface $renderer = null): ?TextLineMetrics
+    {
+        $renderer ??= self::$measureRenderer;
+        if ($text === '' || !$renderer instanceof TextLineMetricsRenderer2DInterface) {
+            return null;
+        }
+        $metrics = $renderer->textLineMetrics($text, $size, $font);
+
+        return $metrics !== null && $metrics->isTall() ? $metrics : null;
+    }
 
     public function __construct()
     {
