@@ -1,5 +1,8 @@
 parameters:
     level: 10
+    # Set by the loaded php-vio build; without this PHPStan takes the value of the one it runs with.
+    dynamicConstantNames:
+        - VIO_HAS_FONT_EM_SIZE
     paths:
         - src
     excludePaths:
