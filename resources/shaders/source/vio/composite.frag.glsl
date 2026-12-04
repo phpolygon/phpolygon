@@ -28,13 +28,11 @@ uniform int   u_ssao_enabled;
 uniform float u_sdf_ao_enabled;    // float: int-in-UBO is unreliable across SPIRV-Cross targets
 uniform int   u_linear_output;
 
-// Screen-space contact shadows (shader plan 3.3): a short march from each pixel
-// toward the sun through the G-buffer depth catches the small occluders the
-// shadow map is too coarse for (a cup on a table, a foot on the floor, the gap
-// under a bench). Only the sun term darkens.
+// Screen-space contact shadows (contact_shadow.frag): r = factor on the sun term,
+// a = linear view depth (0 = no geometry). Only the sun term darkens.
+uniform sampler2D u_contact_map;
+uniform float u_contact_on;
 uniform sampler2D u_gbuffer;       // rg view normal (octahedral), b reflectivity, a linear view depth
-uniform vec4  u_contact;           // xyz: direction to the sun in view space, w: strength (0 = off)
-uniform vec4  u_contact_ray;       // x: ray length in m, y: thickness in m
 uniform float u_proj00;
 uniform float u_proj11;
 uniform float u_uv_flip_y;
@@ -96,37 +94,6 @@ vec2 contactUV(vec3 p) {
     return ndc * 0.5 + 0.5;
 }
 
-float contactShadow(vec2 uv) {
-    if (u_contact.w <= 0.0) {
-        return 1.0;
-    }
-    float depth = textureLod(u_gbuffer, uv, 0.0).a;
-    if (depth <= 0.0 || depth > 60.0) {
-        return 1.0; // sky, or too far for a few centimetres to matter
-    }
-    vec3 L = u_contact.xyz;
-    // Start a little toward the sun so the surface does not shadow itself.
-    vec3 P = contactViewPos(uv, depth) + L * (0.02 + depth * 0.002);
-    float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
-    const int STEPS = 12;
-    float thick = u_contact_ray.y * (1.0 + depth * 0.02);
-    for (int i = 1; i <= STEPS; i++) {
-        float f = (float(i) - jitter) / float(STEPS);
-        vec3 S = P + L * (u_contact_ray.x * f);
-        vec2 suv = contactUV(S);
-        if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0 || S.z >= 0.0) {
-            break;
-        }
-        float sd = textureLod(u_gbuffer, suv, 0.0).a;
-        float delta = -S.z - sd;
-        if (sd > 0.0 && delta > 0.0 && delta < thick) {
-            // Fade with distance along the ray so the contact edge stays soft.
-            return 1.0 - u_contact.w * (1.0 - f * 0.6);
-        }
-    }
-    return 1.0;
-}
-
 // View normal from the G-buffer's octahedral pair (inverse of gbuffer.frag's octEncode).
 vec3 decodeViewNormal(vec2 e) {
     vec3 n = vec3(e, 1.0 - abs(e.x) - abs(e.y));
@@ -134,6 +101,37 @@ vec3 decodeViewNormal(vec2 e) {
     n.x += n.x >= 0.0 ? -t : t;
     n.y += n.y >= 0.0 ? -t : t;
     return normalize(n);
+}
+
+// The contact shadow factor of this pixel: the average over the 3x3 pixels around it
+// that lie in its tangent plane. The march pattern repeats every 3x3 pixels, so on one
+// surface the average holds every offset once; other surfaces keep their own value.
+float contactShadow(vec2 uv) {
+    if (u_contact_on < 0.5) {
+        return 1.0;
+    }
+    ivec2 size = textureSize(u_contact_map, 0);
+    ivec2 pixel = clamp(ivec2(uv * vec2(size)), ivec2(0), size - 1);
+    vec4 centre = texelFetch(u_contact_map, pixel, 0);
+    if (centre.a <= 0.0) {
+        return 1.0; // sky
+    }
+    vec3 P = contactViewPos((vec2(pixel) + 0.5) / vec2(size), centre.a);
+    vec3 N = decodeViewNormal(texelFetch(u_gbuffer, pixel, 0).rg);
+    float reach = 0.01 + centre.a * 0.004;
+    float sum = 0.0;
+    float count = 0.0;
+    for (int y = -1; y <= 1; y++) {
+        for (int x = -1; x <= 1; x++) {
+            ivec2 t = clamp(pixel + ivec2(x, y), ivec2(0), size - 1);
+            vec4 s = texelFetch(u_contact_map, t, 0);
+            if (s.a > 0.0 && abs(dot(contactViewPos((vec2(t) + 0.5) / vec2(size), s.a) - P, N)) <= reach) {
+                sum += s.r;
+                count += 1.0;
+            }
+        }
+    }
+    return count > 0.0 ? sum / count : centre.r;
 }
 
 // One bounce of the direct light between pixels: neighbours within the gather radius
