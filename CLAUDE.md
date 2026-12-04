@@ -321,6 +321,18 @@ The parity test measures centre and size of each effect against D3D12 numbers wr
   most four angles and the residue showed as a dark mottled seam along concave interior corners (D3D12, RTX 2080, Medium).
   Now an aligned 4x4 window holds each rotation once and the noise cancels. `VioSsaoConcaveCornerTest` measures the row-to-row
   standard deviation of the blurred AO along a vertical wall corner (forward/MRT path, measured 2026-11-26: D3D12 RTX 0.0233 -> 0.0000, Vulkan RTX 0.0215 -> 0.0000, D3D12 UHD 630 0.0227 -> 0.0000, Vulkan UHD 630 0.0215 -> 0.0000; the temporal path 0.0077-0.0088 -> 0.0000; the contact shadow stays, corner darkening 0.38-0.40 before, 0.3804 after).
+- **Screen-space contact shadows** (`VioContactShadowPass` trait, `contact_shadow.frag`, MRT frames with SSAO while the sun is up;
+  `VioContactShadowTest`). A 12-step, 0.6 m march toward the sun through the G-buffer writes the sun factor and the view depth into
+  an FP16 target of the G-buffer's size (GPU mark `contact`); the composite averages it over the 3x3 pixels in the receiver's tangent
+  plane. The march start is offset by a 3x3 tile, so every window holds all nine offsets. Three rules, each pinned by the test:
+  read single texels (`texelFetch`): a filtered read at a silhouette invents a depth between two surfaces, or between a surface and
+  the sky's 0, and rays passing behind hit it (dots around thin objects and along the sky line); count a texel only if it lies above
+  the receiver's tangent plane (G-buffer vertex normal): else a flat floor under a low sun shadows itself; and average the result:
+  whether a ray meets a thin occluder depends on where its samples fall. Up to v0.137.0 the march ran inside the composite with
+  filtered reads and per-pixel noise nothing averaged. `PHPOLYGON_CONTACT_SHADOWS=0` turns them off.
+  Cost, `contact` + `composite` GPU marks, RTX 2080, D3D12, floor in nearly every pixel (the march's worst case), median of 5
+  interleaved runs of 600 frames, 2026-12-04, GPU shared with other work (the marks repeated within 1 %, one outlier aside; frame
+  totals did not): 1280x720 off 0.034 ms, v0.137.0 0.124, now 0.189; 1920x1080 off 0.071, v0.137.0 0.291, now 0.420.
 - **Stored depth:** `BackendConventions::forContext()` asks Metal (only Metal: `vio_backend_info()` costs
   ~200 ms on D3D12) for `conventions.clip_z_remap`. Up to php-vio 2.39 the key is missing: Metal stores raw
   ndc z and clips what lies below 0 (`depthStoredRaw()`); from 2.40 it stores (ndc z + 1) / 2 like the others.
@@ -6229,7 +6241,7 @@ family, including the `thread.<name>.<custom>` a subsystem can add itself).
 profiler `VioRenderer3D` also sets `vio_gpu_timestamp` marks at its pass
 boundaries and records `vio_gpu_timings` per frame as `render3d.gpu.<pass>`
 (`frame_start`, `shadow`, `envcube`, `gbuffer`, `ssao`, `sdfao`, `sky`, `opaque`,
-`transparent`, `composite`, `ssr`, `outline`, `taa` | `upscale`, `bloom`, `post`),
+`transparent`, `contact`, `composite`, `ssr`, `outline`, `taa` | `upscale`, `bloom`, `post`),
 also readable through `gpuPassTimesMs()`. A mark ends the section that began at
 the previous one, so a pass only marks when it really ran; `frame_start` holds
 what ran before the first pass (compute dispatches of particle systems). UI and

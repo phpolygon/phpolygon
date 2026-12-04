@@ -65,6 +65,7 @@ use VioTexture;
  */
 class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
 {
+    use VioContactShadowPass;
     use VioSkinnedDraws;
 
     private int $width;
@@ -5148,6 +5149,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             PerfProfiler::begin('render3d.submit.ssao');
             $this->renderAoFromMrt($frameState);
             $this->renderSsgiPass();
+            $this->renderContactShadowPass();
             PerfProfiler::end();
             $this->bindSceneTarget($hdrTarget);
             vio_viewport($this->ctx, 0, 0, $sceneViewportW, $sceneViewportH);
@@ -5402,6 +5404,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             try {
                 $this->compileShaderFromFiles('default_mrt', 'mesh3d.vert.glsl', 'mesh3d.frag.glsl', true);
                 $this->compileShaderFromFiles('composite',   'postprocess.vert.glsl', 'composite.frag.glsl');
+                $this->compileShaderFromFiles('contact_shadow', 'postprocess.vert.glsl', 'contact_shadow.frag.glsl');
                 $this->compileShaderFromFiles('skybox_mrt',  'skybox.vert.glsl', 'skybox.frag.glsl', true);
                 foreach (['sky_gradient', 'sky_sun', 'sky_moon', 'sky_stars', 'sky_clouds', 'sky_haze', 'sky_cloud_cache'] as $sky) {
                     $this->compileShaderFromFiles($sky . '_mrt', 'atmosphere.vert.glsl', $sky . '.frag.glsl', true);
@@ -7420,7 +7423,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             vio_set_uniform($this->ctx, 'u_gi_map', 6);
         }
         vio_set_uniform($this->ctx, 'u_linear_output', $hdr ? 1 : 0);
-        $this->uploadContactShadowUniforms();
+        $this->uploadCompositeScreenSpaceUniforms();
 
         vio_draw($this->ctx, $quad);
     }
@@ -7428,33 +7431,23 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
     /** Scatter width of the screen-space subsurface blur, metres (skin: a few millimetres). */
     public const float SSS_WIDTH = 0.02;
 
-    /** Strength of the screen-space contact shadows on the sun term. */
-    public const float CONTACT_SHADOW_STRENGTH = 0.85;
-
     /** @var list<float> ambient light (colour * intensity * pi) the scene's ambient term was lit with this frame */
     private array $frameAmbientLight = [1.0, 1.0, 1.0];
 
     /** Sun direction of this frame's primary light (toward the light, world space), null without one. */
     private ?Vec3 $frameSunDirection = null;
 
-    /**
-     * Contact shadows run with the G-buffer the MRT frame has anyway, where real
-     * ambient occlusion is on (the same quality decision), while the sun is up.
-     * PHPOLYGON_CONTACT_SHADOWS=0 turns them off.
-     */
-    private function uploadContactShadowUniforms(): void
+    /** The composite's inputs from the G-buffer: contact shadows, screen-space GI and subsurface scattering. */
+    private function uploadCompositeScreenSpaceUniforms(): void
     {
         $gbuffer = $this->mrtGbufferTexture();
-        $view = $this->currentViewMatrix;
         $projection = $this->currentProjectionMatrix;
-        $sun = $this->frameSunDirection;
-        $on = $gbuffer !== null && $view !== null && $projection !== null && $sun !== null && $sun->y > 0.02
-            && $this->ssaoEnabledThisFrame() && getenv('PHPOLYGON_CONTACT_SHADOWS') !== '0';
         $tex = $gbuffer ?? $this->whiteTexture;
         if ($tex !== null) {
             vio_bind_texture($this->ctx, $tex, 5);
             vio_set_uniform($this->ctx, 'u_gbuffer', 5);
         }
+        $this->bindContactShadow();
         // Screen-space radiosity (shader plan 10.2) reads the same G-buffer.
         $gi = $gbuffer !== null && $projection !== null && $this->settings->screenSpaceGi;
         vio_set_uniform($this->ctx, 'u_ssgi', $gi ? [6.0, 3.0, $this->ssgiDenoisedThisFrame ? 1.0 : 0.0, 1.0] : [0.0, 0.0, 0.0, 0.0]);
@@ -7462,23 +7455,12 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         // Screen-space subsurface scattering (shader plan 6.2) as well.
         $sss = $gbuffer !== null && $projection !== null && $this->settings->screenSpaceSss;
         vio_set_uniform($this->ctx, 'u_sss', $sss ? [1.0, self::SSS_WIDTH, 0.0, 0.0] : [0.0, 0.0, 0.0, 0.0]);
-        if (($gi || $sss) && $projection !== null) {
+        if (($gi || $sss || $this->contactShadowThisFrame) && $projection !== null) {
             $p = $projection->toArray();
             vio_set_uniform($this->ctx, 'u_proj00', $p[0]);
             vio_set_uniform($this->ctx, 'u_proj11', $p[5]);
             vio_set_uniform($this->ctx, 'u_uv_flip_y', $this->conventions()->flipRenderTargetClipY() ? -1.0 : 1.0);
         }
-        if (!$on || $projection === null) {
-            vio_set_uniform($this->ctx, 'u_contact', [0.0, 0.0, 0.0, 0.0]);
-            return;
-        }
-        $l = $view->transformDirection($sun)->normalize();
-        $p = $projection->toArray();
-        vio_set_uniform($this->ctx, 'u_contact', [$l->x, $l->y, $l->z, self::CONTACT_SHADOW_STRENGTH]);
-        vio_set_uniform($this->ctx, 'u_contact_ray', [0.6, 0.25, 0.0, 0.0]);
-        vio_set_uniform($this->ctx, 'u_proj00', $p[0]);
-        vio_set_uniform($this->ctx, 'u_proj11', $p[5]);
-        vio_set_uniform($this->ctx, 'u_uv_flip_y', $this->conventions()->flipRenderTargetClipY() ? -1.0 : 1.0);
     }
 
     /** Composite pipeline: fullscreen, depth off, ALPHA blend, LDR or FP16 PSO. */

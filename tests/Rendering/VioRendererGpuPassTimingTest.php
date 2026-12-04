@@ -158,7 +158,8 @@ final class VioRendererGpuPassTimingTest extends TestCase
         $this->frames($renderer, self::scene(sky: false, outline: false));
 
         self::assertTrue($renderer->mrtActive());
-        self::assertSame(['frame_start', 'opaque', 'transparent', 'ssao', 'composite'], array_keys($renderer->gpuPassTimesMs()));
+        // The screen-space contact shadows are a pass of their own while the sun is up.
+        self::assertSame(['frame_start', 'opaque', 'transparent', 'ssao', 'contact', 'composite'], array_keys($renderer->gpuPassTimesMs()));
     }
 
     public function testReflectionsAndTemporalResolveAreMeasured(): void

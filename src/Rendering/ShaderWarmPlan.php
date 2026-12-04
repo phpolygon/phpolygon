@@ -33,7 +33,7 @@ final class ShaderWarmPlan
 
     /** Only on a backend with multiple render targets. */
     private const array MRT = [
-        'default_mrt', 'composite', 'skybox_mrt',
+        'default_mrt', 'composite', 'contact_shadow', 'skybox_mrt',
         'sky_gradient_mrt', 'sky_sun_mrt', 'sky_moon_mrt', 'sky_stars_mrt', 'sky_clouds_mrt', 'sky_haze_mrt', 'sky_cloud_cache_mrt',
         'froxel_apply_mrt',
     ];
