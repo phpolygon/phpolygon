@@ -2823,6 +2823,46 @@ Benefits of this approach over file-based assets:
 - Claude Code can generate and iterate geometry directly
 - `DrawMeshInstanced` makes large worlds cheap to render
 
+### UV unwrap and atlas packing (`Geometry\Atlas\ChartAtlas`, `AtlasPagePacker`)
+
+For baking textures onto procedural meshes that have no UVs. Pure PHP, no GPU, no shared state: runs on
+worker threads (`ChartAtlasThreadTest`).
+
+```php
+$atlas = ChartAtlas::build($positions, $indices, $texelsPerUnit, new ChartAtlasOptions(maxSize: 1024));
+// remap (source vertex per atlas vertex), uvs, indices, axes (0..5 per atlas vertex), faceAxis, faceChart,
+// width, height, density, requestedDensity, chartCount, coverage
+$pages = AtlasPagePacker::pack([$key => [$atlas->width, $atlas->height], ...], 2048);
+// list of ['width', 'height', 'places' => [key => [x, y]]]
+```
+
+- **Charts**: connected triangles facing the same world axis (`joinThreshold` 0.45), projected along it
+  (`ChartAtlas::plane()`: x → (z, y), y → (x, z), z → (x, y)). Connectivity is by shared vertex index: weld first.
+  `density` is texels per unit in the projection plane. Charts are turned, never mirrored (`ChartRotation::Free`;
+  `None` keeps u / v along the projection axes). A chart covering less than `minFill` (0.55) of its rectangle, or
+  larger than the largest page, is cut along its longer edge.
+- **Crumbs** (`crumbSize`, 4 texels): a chart shorter than that both ways joins a neighbouring chart, even facing
+  away from its axis. Noisy iso-surfaces otherwise yield thousands of facets that each pay for their own padding.
+  The host may then overlap itself within those few texels; `0` switches it off.
+- **Packing**: charts are placed by their column outlines over a skyline (`SkylinePacker`), not by their boxes.
+  `padding` (3) is kept around every chart and to the page edge: charts are at least `2 * padding` apart.
+  Texel (x, y) has its centre at uv ((x + 0.5) / width, (y + 0.5) / height); charts may be turned any way, so a
+  normal map baked in texture space needs a tangent frame from the UVs (the engine shaders build it from screen
+  derivatives).
+- **Page shapes** (`AtlasPageShape`): `Aligned` (default, multiples of `alignment` 8) is the fullest;
+  `PowerOfTwo` and `SquarePowerOfTwo` for pipelines that need them. The density is only lowered when the largest
+  page cannot hold the charts, then as little as needed; `density < requestedDensity` tells.
+- `AtlasPagePacker` puts finished textures on shared pages (no turning, no added padding).
+
+Measured 2026-12-04 on 197 baked part meshes of skinned figures (1.19 M triangles, 294-1050 texels per metre,
+parts up to 1024), against a box shelf packer with square power-of-two pages; bytes = two RGBA8 maps at full size,
+one at half edge, times 4/3 for the mip chains: textures per part 272.6 MB (coverage 8.9 %) -> 71.2 MB aligned
+(33.6 %), 103.1 MB power of two, 154.5 MB square power of two; on shared 2048 pages per material 348.0 MB ->
+82.3 MB with aligned parts and `AtlasPagePacker` (240.0 MB with square parts on a power-of-two quadtree).
+No density was lowered by either packer. Time, i9-9900K without JIT on a machine loaded by other processes,
+old and new in turn, medians of 5 rounds: all 197 parts 7.5 s -> 18.8 s aligned (2.5x), 16.8 s square (2.2x);
+one mesh of 104 k / 301 k / 604 k triangles 0.59 / 1.73 / 3.81 s -> 2.30 / 5.41 / 11.75 s (3.9x / 3.1x / 3.1x).
+
 ### Planar mirrors and the hidden body (`PlanarMirrors`, `PlanarMirror`, `MeshRenderer::$hiddenFromMainCamera`)
 
 Opt-in, game-agnostic, vio family only. Without `PlanarMirrors::register()` and without a `SetPlanarMirror` nothing exists (no pass,
