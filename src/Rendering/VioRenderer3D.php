@@ -5404,7 +5404,13 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             try {
                 $this->compileShaderFromFiles('default_mrt', 'mesh3d.vert.glsl', 'mesh3d.frag.glsl', true);
                 $this->compileShaderFromFiles('composite',   'postprocess.vert.glsl', 'composite.frag.glsl');
-                $this->compileShaderFromFiles('contact_shadow', 'postprocess.vert.glsl', 'contact_shadow.frag.glsl');
+                // A march that does not compile costs the contact shadows only, not the MRT path.
+                try {
+                    $this->compileShaderFromFiles('contact_shadow', 'postprocess.vert.glsl', 'contact_shadow.frag.glsl');
+                } catch (\Throwable $e) {
+                    unset($this->shaderCache['contact_shadow']);
+                    fwrite(STDERR, "[VioRenderer3D] screen-space contact shadows unavailable: {$e->getMessage()}\n");
+                }
                 $this->compileShaderFromFiles('skybox_mrt',  'skybox.vert.glsl', 'skybox.frag.glsl', true);
                 foreach (['sky_gradient', 'sky_sun', 'sky_moon', 'sky_stars', 'sky_clouds', 'sky_haze', 'sky_cloud_cache'] as $sky) {
                     $this->compileShaderFromFiles($sky . '_mrt', 'atmosphere.vert.glsl', $sky . '.frag.glsl', true);
