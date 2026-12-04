@@ -333,6 +333,8 @@ The parity test measures centre and size of each effect against D3D12 numbers wr
   Cost, `contact` + `composite` GPU marks, RTX 2080, D3D12, floor in nearly every pixel (the march's worst case), median of 5
   interleaved runs of 600 frames, 2026-12-04, GPU shared with other work (the marks repeated within 1 %, one outlier aside; frame
   totals did not): 1280x720 off 0.034 ms, v0.137.0 0.124, now 0.189; 1920x1080 off 0.071, v0.137.0 0.291, now 0.420.
+  A march that does not compile costs the contact shadows only. `composite.frag` now declares eight ordinary samplers, all D3D12
+  has (t0..t7, see "A program holds few samplers"): another input there needs a slot freed first.
 - **Stored depth:** `BackendConventions::forContext()` asks Metal (only Metal: `vio_backend_info()` costs
   ~200 ms on D3D12) for `conventions.clip_z_remap`. Up to php-vio 2.39 the key is missing: Metal stores raw
   ndc z and clips what lies below 0 (`depthStoredRaw()`); from 2.40 it stores (ndc z + 1) / 2 like the others.
