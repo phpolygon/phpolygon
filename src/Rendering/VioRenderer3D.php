@@ -1814,16 +1814,19 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             // query): drop every program and pipeline and compile anew. The lazily
             // built ones (variants, twins, MRT) follow on first use.
             $this->shaderRebuild = false;
+            // Everything that remembers "this program is built" goes with the programs.
+            $this->dropMeshPrograms();
+            $this->pendingRebuild = null;
             $this->shaderCache = [];
             $this->pipelineCache = [];
             $this->programSources = [];
-            $this->variantUniformsUploaded = [];
-            $this->failedVariants = [];
-            $this->meshletFailed = [];
-            $this->skinningReady = null;
+            $this->fullscreenPassState = [];
+            $this->ssgiShadersReady = null;
             $this->shadersWarmed = false;
             $this->resetDrawStateCache();
             $this->warmShaders();
+            // The post programs come from the constructor, no warm brings them back.
+            $this->compilePostProcessPrograms();
             $this->effectRebuild = false;
         }
         if ($this->effectRebuild) {
@@ -5548,6 +5551,15 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             'layout' => [VIO_FLOAT3, VIO_FLOAT2],
         ]) ?: null;
 
+        $this->compilePostProcessPrograms();
+    }
+
+    /** The post programs; without the targets of initPostProcess() there is nothing to run them on. */
+    private function compilePostProcessPrograms(): void
+    {
+        if ($this->hdrTarget === null) {
+            return;
+        }
         $this->compileShaderFromFiles('bloom_extract',    'postprocess.vert.glsl', 'bloom_extract.frag.glsl');
         $this->compileShaderFromFiles('bloom_blur',       'postprocess.vert.glsl', 'bloom_blur.frag.glsl');
         $this->compileShaderFromFiles('tonemap',          'postprocess.vert.glsl', 'tonemap.frag.glsl');
@@ -5566,7 +5578,6 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
                 fwrite(STDERR, "[VioRenderer3D] {$fsrPass} unavailable: {$e->getMessage()}\n");
             }
         }
-
     }
 
     private function compileShaderFromFiles(string $id, string $vertFile, string $fragFile, bool $mrt = false, bool $motion = false): void
