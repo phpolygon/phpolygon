@@ -58,6 +58,23 @@ parameterize rather than silently leaving it.
 
 ---
 
+## Boundary to php-vio – the engine is the source of truth
+
+All information lives in the engine. At start-up (and later through worker threads, when the PHP
+game logic hands something over) it passes the data to php-vio so C can process it.
+
+- php-vio only processes what the engine hands over: data and generic jobs (draw, compute, encode,
+  text shaping). Copies and derived data in C are fine as long as C is never the source.
+- C invents no data and no rules: no thresholds, rankings, quality tiers or defaults that affect the
+  game and that the engine neither specified nor can query or override. A default is documented and
+  overridable by an option.
+- C never decides WHAT is drawn (visibility, LOD, order). It executes what the engine decides, even
+  when execution runs on the GPU (e.g. GPU culling through compute).
+- New capability: report raw data / capabilities upward first (`vio_gpu_info()`, feature flags);
+  the engine makes the decision.
+- Known deviations (to be removed): backend choice for `auto` with its calibration run
+  (`vio_benchmark_backends`), temperature-to-pressure thresholds in `src/vio_thermal.c`.
+
 ## Architecture decisions (settled — do not revisit without explicit instruction)
 
 ### ECS: Hybrid model
