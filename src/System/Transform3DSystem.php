@@ -380,7 +380,10 @@ class Transform3DSystem extends AbstractSystem
             $id = $this->restingList[$this->restingCursor];
             $this->restingCursor++;
 
-            if (isset($alreadyDirty[$id])) {
+            // A sleeping entity, or one already known to be stale from its
+            // sleep, differs from its snapshot although its change was seen:
+            // not an in-place write.
+            if (isset($alreadyDirty[$id]) || isset($this->staleDormant[$id]) || $world->isDormant($id)) {
                 continue;
             }
             /** @var Transform3D|null $transform */

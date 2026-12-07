@@ -346,6 +346,41 @@ class Transform3DSystemTest extends TestCase
     }
 
     /**
+     * A system moves an entity and another one puts it to sleep before the
+     * transform pass: the assignment was a regular one, so neither the sleep
+     * nor the wake tick may report it as an in-place write.
+     */
+    public function testAMoveFollowedByDormancyIsNotReportedAsAnInPlaceWrite(): void
+    {
+        $world = new World();
+        $system = new Transform3DSystem();
+        $world->addSystem($system);
+
+        $entity = $world->createEntity();
+        $t = new Transform3D(new Vec3(1.0, 0.0, 0.0));
+        $entity->attach($t);
+        $world->update(0.016);
+
+        $log = tempnam(sys_get_temp_dir(), 't3d');
+        $previous = ini_set('error_log', $log);
+        try {
+            $t->position = new Vec3(5.0, 0.0, 0.0);
+            $world->setEntityDormant($entity->id, true);
+            for ($i = 0; $i < 32; $i++) {
+                $world->update(0.016);
+            }
+            $world->setEntityDormant($entity->id, false);
+            $world->update(0.016);
+
+            $this->assertSame('', (string) file_get_contents($log));
+            $this->assertEqualsWithDelta(5.0, $t->getWorldPosition()->x, 1e-5);
+        } finally {
+            ini_set('error_log', (string) $previous);
+            @unlink($log);
+        }
+    }
+
+    /**
      * The safety net samples a bounded slice of the resting set per tick
      * (budget = max(1, ceil(count/32))), not the whole set - the reason
      * resting entities cost (almost) nothing instead of a per-entity compare
