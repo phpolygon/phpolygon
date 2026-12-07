@@ -70,6 +70,18 @@ final class SteamSession
         }
     }
 
+    /**
+     * Does this user own the DLC and is it installed? False without Steam - a
+     * game that must run its add-ons elsewhere decides that itself.
+     */
+    public static function isDlcInstalled(int $appId): bool
+    {
+        return $appId > 0
+            && function_exists('steam_apps_is_dlc_installed')
+            && self::start()
+            && steam_apps_is_dlc_installed($appId) === true;
+    }
+
     /** End the session; a later {@see start()} may begin a new one. */
     public static function shutdown(): void
     {

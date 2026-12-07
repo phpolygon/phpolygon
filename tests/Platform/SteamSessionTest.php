@@ -24,6 +24,12 @@ class SteamSessionTest extends TestCase
         $this->assertFalse(SteamSession::isRunning());
     }
 
+    public function testNoDlcIsInstalledWithoutSteam(): void
+    {
+        $this->assertFalse(SteamSession::isDlcInstalled(480));
+        $this->assertFalse(SteamSession::isDlcInstalled(0));
+    }
+
     public function testPumpAndShutdownAreHarmlessWithoutSteam(): void
     {
         SteamSession::runCallbacks();

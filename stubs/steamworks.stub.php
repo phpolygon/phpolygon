@@ -53,4 +53,6 @@ function steam_run_callbacks(): void {}
 
 function steam_apps_get_language(): string|false {}
 
+function steam_apps_is_dlc_installed(int $dlc_id): bool {}
+
 function steam_utils_get_steam_ui_language(): string|false {}

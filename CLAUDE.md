@@ -4856,6 +4856,17 @@ largest packages held 138 boxes, 5,392 terrain triangles, 115 meshes, 101 instan
    used by `VioInstanceBufferSink`: **not released** (2.48.0 has none of these functions; the code is on the unmerged php-vio
    branch `feat/submit-and-raw-mesh`). `createInstanceBufferSink()` is null there and cells stay packed strings.
 
+## Content packs and DLC ownership
+
+Add-ons ship apart from the game: `Content\ContentPacks::discover($root)` reads every `<root>/<id>/pack.json`
+(`{"id": "<folder name>", "steamAppId": <int, optional>, ...}`) into `ContentPack` objects; a broken pack is reported
+to the callback and left out. `ContentPacks::directory($projectRoot)` is `dlc/` next to the binary in a packaged game
+and under the project root otherwise. `ContentPack::path()` refuses paths that leave the pack. The build never stages
+`dlc/` into the PHAR.
+
+Having a pack on disk is not owning it: `Platform\SteamSession::isDlcInstalled($appId)` answers false without Steam.
+Take the app id from the game's own code, not from the manifest on the player's disk.
+
 ## Start language — Steam, then the system
 
 A game's first start should speak the player's language without asking. The
