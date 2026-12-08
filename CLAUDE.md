@@ -6468,7 +6468,7 @@ single draws about 5 us per draw (about 19 ms; `setUniforms` + `vio_draw`, nothi
   draw; 0.45 ms when the same entities batch): chunks cut the entity work, only batching cuts draws. Tests:
   `tests/System/StaticChunksTest.php` (chunked drawn set against the entity path, rebuild triggers, mover, shadow-only, mirror, LOD).
 - **Fade** (`VioRenderer3D`): `setFadePrepass(true)` draws distance-faded opaque materials (`withFadeDistance` /
-  `withFadeInDistance`, no texture, no cutoff) into the depth prepass with a depth-only fade twin (`#pzf`,
+  `withFadeInDistance` / `withFadeBand`, no texture, no cutoff) into the depth prepass with a depth-only fade twin (`#pzf`,
   `PHPOLYGON_DEPTH_FADE`: the same dither on the same inputs as the shading pass), so base geometry behind the kept pixels is
   rejected by the shading pass's LEQUAL test. Off by default; needs `GraphicsSettings::$depthPrepass`, which a frame with
   proc-mode shader variants (any registered) does not run (`variantsThisFrame`), nor does one with `depthPrepass` left at its
