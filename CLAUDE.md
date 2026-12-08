@@ -6121,6 +6121,43 @@ that is warped per spec and smoothed by subdivision. Tests `CatmullClarkTest`, `
 
 ---
 
+## Humanoid figures — one shared part kit (`PHPolygon\Character`)
+
+Figures are built from shared part meshes `<prefix>_<part>` (default `char_*`), placed as FLAT parts (no skinning, no bone
+hierarchy), so every figure batches into one instanced draw per part and material. The engine holds the body, the rig, the
+motion and a NEUTRAL head; a game passes its look as a spec and ALWAYS its own material ids.
+
+```php
+$spec = new HumanoidSpec(head: new HeadSpec(...), face: new FaceSpec(...));   // BodyDimensions, BodyProfiles, HairSpec, Stance
+$kit = (new HumanoidKit($spec))->withPart('backpack', fn (HumanoidSpec $s) => $mesh);   // extra or replaced parts
+$layout = new HumanoidLayout($kit, $contactShadow);        // optional ground FigurePart (name 'Shadow'), listed first
+$parts = $layout->parts(['chest' => 'a', 'shirt' => 'b', 'skin' => 'c', /* ... */]);     // role => material id; no entry = not worn
+(new FigureStance($layout))->standingTransforms($anchor, $yaw, $soles, $headYaw);       // world poses, footing on uneven ground
+(new FirstPersonBodyBuilder($kit, $materials, height: 1.8, attachments: [...]))->build($builder);
+exit(KitBaker::run($argv, $kit, $assetDir));               // editable <id>.mesh.json (--force, --only=, --list, --out=)
+```
+
+- **Frames:** the kit faces +Z; yaw 0 = facing -Z (`FigureStance::YAW_UNROTATED` = pi). The first-person body faces -Z, so
+  its asymmetric parts carry `restYaw` pi. `_l` / `_r` are the figure's OWN sides: its left is +X, so **side -1 (kit -X, part
+  index `_0`) is the figure's right**. A left mesh is the mirror of the right one.
+- **Socket contract:** limb meshes have the origin at the top joint and hang to -length; masses are centred; head-frame parts
+  share the head's origin. Placement uses `BodyDimensions`, never the mesh. `SocketContract::violations()` checks an authored
+  asset. `HumanoidKit::id()` never overwrites a registered mesh, so assets registered before the build win.
+- **One prefix = one spec.** `MeshRegistry` is global and first registration wins; a second look needs its own prefix.
+- **Walking:** `HumanoidWalker` + `HumanoidWalkSystem` (after NavigationSystem, before Transform3DSystem) with an optional
+  floor sampler; `HumanoidGait::pose()` is the pose alone. `isFrozen()` is the hook for inactive figures.
+- **First person:** `FigureBodyPart` + `FirstPersonBodySystem($driverClass)`; the game's look component implements
+  `BodyDriverInterface`. `showHiddenParts` for views from outside. Its gait is not the walker's gait.
+- **Facing:** `FigureFacing` + `FigureFacingSystem($stance, $activeFigureClosure, $viewerComponentClass)`; hooks
+  `lookRange()`, `onWake()`, `onSleep()`, `onPosed()`. The system queries exactly `FigureFacing` and `FigureBodyPart`
+  (a game's old class name needs a `class_alias`, not a subclass).
+- **Preview:** `Testing\FigurePreview` gives fixed studio views (`shots()`, `eyeShots()`, `declareStudio()`, `aim()`); the
+  caller captures.
+- `PHPolygon\Animation` (`PoseRig`, `PosePlayer`) is the keyframe player for work and idle clips; the gait and first-person
+  kinematics here do not use it.
+
+---
+
 ## Character DNA
 
 Procedural humanoid characters are built from an 18-byte / 72-base / 24-codon
