@@ -146,8 +146,9 @@ final class BackendConventions
      * The engine's GLSL as this backend's compiler takes it. The sources are
      * written with the Vulkan built-in gl_InstanceIndex (storage-buffer instancing,
      * GPU skinning); a raw OpenGL compile only knows gl_InstanceID. The two differ
-     * by the base instance alone, which D3D's SV_InstanceID leaves out as well, so
-     * no engine draw may depend on it. Every other backend gets the source unchanged.
+     * by the base instance alone, so a draw of these programs must keep firstInstance
+     * at 0 (the engine's indirect-argument kernels write 0). Every other backend gets
+     * the source unchanged.
      */
     public function shaderSource(string $source): string
     {

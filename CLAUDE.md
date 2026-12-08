@@ -5797,7 +5797,7 @@ Pure PHP, deterministic, no renderer change; works on every backend and needs no
 - OpenGL compiles the engine's GLSL raw, which does not know the Vulkan built-in `gl_InstanceIndex`:
   `BackendConventions::shaderSource()` writes `gl_InstanceID` there. Until 2026-12-08 skinned draws and storage-buffer instancing
   were silently unavailable on OpenGL ("Failed to compile shader 'default_skin'"). The two built-ins differ by the base instance,
-  so no storage-instance draw may depend on `firstInstance` (D3D leaves it out too).
+  so a storage-instance draw must keep `firstInstance` at 0 (also in `indirectArgs`; the engine's argument kernels write 0).
 - Data path, no texture unit (works on 16-unit backends: D3D11, D3D12 with FXC): ONE vertex storage buffer (binding 0, mat4 units) holds
   the frame's palettes followed by two mat4 records per instance (the model matrix - its unused `w` of columns 0..2 may carry
   `InstanceParams` - and a record whose column 0 `x` is the palette base). D3D11 keeps ONE vertex storage SRV, so palettes and instance
