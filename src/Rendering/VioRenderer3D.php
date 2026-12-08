@@ -12468,6 +12468,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             ],
             'u_material_look'       => [$material->sheen, $material->brushed, $material->glitter],
             'u_fade_range'          => [$material->fadeDistance[0], $material->fadeDistance[1]],
+            'u_fade_far'            => [$material->fadeFarDistance[0], $material->fadeFarDistance[1]],
             'u_figure_look'         => [$material->rimLight, $material->hairShine],
             'u_refract'             => [$material->refraction, $material->frost],
             'u_particle_tint'       => $material->particleTint ? 1.0 : 0.0,

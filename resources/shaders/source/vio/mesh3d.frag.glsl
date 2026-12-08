@@ -273,6 +273,9 @@ uniform float u_window_room;
 uniform vec3 u_material_look;
 // Dithered distance fade (shader plan 6.1): (start, end) metres, end <= 0 = off.
 uniform vec2 u_fade_range;
+// Band fade (Material::withFadeBand): u_fade_range holds the fade-in, this (start, end) the fade-out after it,
+// end <= 0 = no band.
+uniform vec2 u_fade_far;
 // Figure looks (shader plan 6.2): x = rim light, y = hair shine.
 uniform vec2 u_figure_look;
 // Refraction (Material::$refraction, $frost): x = strength, y = frost.
@@ -2322,6 +2325,19 @@ vec3 windowRoom(vec2 f, vec3 vt, vec2 cellM, vec2 cell, float lit, vec3 tone) {
     vec3 night = vec3(0.65, 0.78, 1.0);
     return col * room * (lit > 0.5 ? tone : night);
 }
+// Whether the dithered distance fade keeps this fragment (only asked with u_fade_range.y != 0). A negative
+// range fades IN with the complementary dither. One function for the shading pass and the fade twin of the
+// depth prepass: both have to drop exactly the same pixels.
+bool distanceFadeKeeps() {
+    float dist = length(u_camera_pos - v_worldPos);
+    float dith = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    float fadeT = smoothstep(abs(u_fade_range.x), abs(u_fade_range.y), dist);
+    bool keep = u_fade_range.y > 0.0 ? fadeT <= dith : fadeT > dith;
+    if (u_fade_far.y > 0.0) {
+        keep = keep && smoothstep(u_fade_far.x, u_fade_far.y, dist) <= dith;
+    }
+    return keep;
+}
 void main() {
 #ifdef PHPOLYGON_DEPTH_ONLY
     // Depth prepass twin (shader plan 9.1): colour is masked, only depth counts.
@@ -2331,13 +2347,8 @@ void main() {
     // The fade twin (VioRenderer3D::setFadePrepass): the dithered distance fade of the shading
     // pass, the same test on the same inputs, so only the pixels the shading pass keeps write
     // depth and its LEQUAL test accepts them.
-    if (u_fade_range.y != 0.0) {
-        float fadeT = smoothstep(abs(u_fade_range.x), abs(u_fade_range.y), length(u_camera_pos - v_worldPos));
-        float dith = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
-        bool keep = u_fade_range.y > 0.0 ? fadeT <= dith : fadeT > dith;
-        if (!keep) {
-            discard;
-        }
+    if (u_fade_range.y != 0.0 && !distanceFadeKeeps()) {
+        discard;
     }
 #endif
     return;
@@ -2948,16 +2959,11 @@ void main() {
     // A negative range fades IN with the complementary dither (LOD cross-fade,
     // shader plan 9.1): the outgoing and the incoming level never cover the
     // same pixel, and together they cover all of them.
-    if (u_fade_range.y != 0.0) {
-        float fadeT = smoothstep(abs(u_fade_range.x), abs(u_fade_range.y), length(u_camera_pos - v_worldPos));
-        float dith = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
-        bool keep = u_fade_range.y > 0.0 ? fadeT <= dith : fadeT > dith;
 #ifdef PHPOLYGON_CUTOUT
-        if (!keep) {
-            discard;
-        }
-#endif
+    if (u_fade_range.y != 0.0 && !distanceFadeKeeps()) {
+        discard;
     }
+#endif
     // Season colour map: grass blades and two-sided translucent foliage.
     bool isPlant = u_grass_shade == 1 || (u_two_sided == 1 && u_subsurface_strength > 0.0);
     if (isPlant) {

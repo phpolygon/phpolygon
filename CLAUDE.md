@@ -6478,6 +6478,31 @@ single draws about 5 us per draw (about 19 ms; `setUniforms` + `vio_draw`, nothi
   Not done: a per-draw / per-instance fade value instead of per-material ranges, and the meshlet path for faded batches
   (`meshletEligible()` still refuses `needsCutout()`).
 
+### Distance fades of a material - fade out, fade in, band (`Rendering\Material`)
+
+A screen-space dither over the camera distance of each fragment, in the vio mesh shader (`mesh3d.frag`, `distanceFadeKeeps()`,
+the same function in the shading pass and the `#pzf` twin of the fade prepass).
+
+| Method | Shows | Stored |
+|---|---|---|
+| `withFadeDistance(a, b)` | up to `a`, dissolves towards `b` | `fadeDistance = [a, b]` |
+| `withFadeInDistance(c, d)` | appears over `c..d` | `fadeDistance = [-c, -d]` |
+| `withFadeBand(a, b, c, d)` | appears over `a..b`, dissolves over `c..d` | `fadeDistance = [-a, -b]`, `fadeFarDistance = [c, d]` |
+
+- **Level chains.** Level 1 `withFadeDistance(a, b)`, level 2 `withFadeBand(a, b, c, d)`, level 3 `withFadeInDistance(c, d)` (or
+  the next band, starting with `c, d`). With the SAME numbers each screen pixel of a surface belongs to exactly one level.
+  `withFadeBand()` allows `c < b` (overlapping hand-overs) but throws `InvalidArgumentException` when a range is empty,
+  reversed, or the second one starts or ends before the first - it never moves a bound, which would open holes at a neighbour.
+- The three methods replace each other: a single-range fade drops a band's second range. Every other `with*()` keeps it.
+- **Exactness** holds for surfaces at the same place. Two meshes of different shape reach a pixel at slightly different
+  distances, so inside a hand-over single pixels can be drawn by both levels or by none (the same as for the pair of
+  single-range fades).
+- The game still decides which levels it submits: each level has to be drawn over its whole range, `a..d` for a band.
+- **Not covered**, as for the single-range fades: shadow and G-buffer passes ignore the fade, and the non-vio renderers
+  (OpenGL, standalone Vulkan) have none.
+- Tests: `MaterialFadeBandTest` (data), `VioFadeBandTest` (three levels share out the pixels of a floor: forward, MRT, Lite,
+  instanced, overlapping ranges, fade prepass).
+
 ### Performance contract for pull requests
 
 Every PR that touches a hot-path (`src/Math`, `src/Rendering`,

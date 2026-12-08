@@ -50,8 +50,10 @@ final class ShaderVariantRegistryTest extends TestCase
      * so the program built with one shadowed point light (the default) stays the same.
      * The value below is the program with both sets of changes above (the two lines merged); rain on walls and
      * grime are left out of the Lite program only, the default program keeps them.
+     * Changed for the band fade (Material::withFadeBand): the dithered distance fade moved into
+     * distanceFadeKeeps(), with a second range that is off by default (u_fade_far).
      */
-    private const VIO_FRAG_RELEASE = '71dc2aee4453948c6f5f3927b41143d5452b441a8a9cb817440a45e275f2c108';
+    private const VIO_FRAG_RELEASE = 'd5370b7e0a7aa803e9054309fd3af7ed531f28324b6a9f89ef1b6a56c60cb049';
 
     protected function setUp(): void
     {
