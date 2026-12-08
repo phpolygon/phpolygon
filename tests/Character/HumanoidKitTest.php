@@ -98,6 +98,16 @@ final class HumanoidKitTest extends TestCase
         self::assertEqualsWithDelta(0.16, self::maxY($big), 1e-9);
     }
 
+    /** The default cap lies on the default hair: its top just above it, no tall box over the head. */
+    public function testTheDefaultCapSitsCloseOverTheHair(): void
+    {
+        $kit = new HumanoidKit();
+        $gap = self::maxY($kit->generate('char_cap')) - self::maxY($kit->generate('char_hair'));
+
+        self::assertGreaterThan(0.0, $gap);
+        self::assertLessThan(0.01, $gap);
+    }
+
     private static function maxY(MeshData $mesh): float
     {
         $max = -INF;

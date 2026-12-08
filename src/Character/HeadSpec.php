@@ -24,21 +24,22 @@ final readonly class HeadSpec
         /** How much the jaw narrows below the centre (0 = a plain ellipse). */
         public float $jawSoftening = 0.14,
         /** Head centre above the shoulder joint plane; the chin should dip over the neck top. */
-        public float $centerAboveShoulder = 0.27,
+        public float $centerAboveShoulder = 0.258,
         public int $profileSteps = 14,
         public int $segments = 20,
         public array $capRings = [
-            [0.160, 0.117, 0.112, 0.116, -0.0035],
-            [0.134, 0.122, 0.117, 0.121, -0.0035],
-            [0.090, 0.122, 0.115, 0.120, -0.005],
-            [0.055, 0.117, 0.110, 0.117, -0.007],
+            [0.141, 0.041, 0.038, 0.038, 0.0],
+            [0.128, 0.065, 0.061, 0.061, 0.0],
+            [0.106, 0.089, 0.083, 0.083, 0.0],
+            [0.082, 0.106, 0.099, 0.099, 0.0],
+            [0.056, 0.115, 0.108, 0.108, 0.0],
         ],
         public int $capSegments = 24,
         public float $capTopBulge = 0.006,
-        public array $capVisorRadii = [0.092, 0.009, 0.061],
+        public array $capVisorRadii = [0.078, 0.006, 0.052],
         public float $capVisorTilt = 0.22,
-        public float $capVisorY = 0.060,
-        public float $capVisorZ = 0.110,
+        public float $capVisorY = 0.061,
+        public float $capVisorZ = 0.106,
     ) {}
 
     /** Radius of the (round, pre-squash) head at height $y above its centre. */

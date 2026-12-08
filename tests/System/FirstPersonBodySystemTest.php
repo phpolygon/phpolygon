@@ -106,7 +106,7 @@ final class FirstPersonBodySystemTest extends TestCase
         $system->showHiddenParts = true;
         $system->update($world, 1.0 / 60.0);
         self::assertSame(1.0, $head->scale->x);
-        self::assertEqualsWithDelta(1.63, $head->position->y, 1e-9);
+        self::assertEqualsWithDelta(1.618, $head->position->y, 1e-9);
     }
 
     public function testStandingFeetRestOnTheSolePlaneAndTurnWithTheView(): void

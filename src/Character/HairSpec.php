@@ -12,11 +12,11 @@ final readonly class HairSpec
 {
     public function __construct(
         /** How far the shell stands off the scalp. */
-        public float $thickness = 0.014,
-        public float $hairlineFront = 0.068,
-        public float $hairlineBack = -0.047,
+        public float $thickness = 0.016,
+        public float $hairlineFront = 0.070,
+        public float $hairlineBack = -0.068,
         /** The fringe dips toward +X by this much (a soft side parting). */
-        public float $sideSweep = 0.012,
+        public float $sideSweep = 0.016,
         /** How much of the thickness is gone at the edge (0..1). */
         public float $edgeTaper = 0.55,
         /** How far the lip under the edge tucks into the scalp. */
