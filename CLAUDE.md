@@ -5983,6 +5983,8 @@ to the v0.105.0-kit base on both backends), everything opt-in.
 - **Glow banding (the rings round point lights)**: cause = 8-bit quantisation of the slow halo gradient; the finish pass dithered by only `deband` steps and the games asked for 0.5
   (measured on a bloomed lamp in the dark, 512 px: 67 px bands without dither, 0.5 left runs of 5-7 px, 1.0 left one, 2.0 none). `VioImageChain::debandAmplitude()` now raises any
   `ImageLook::$deband >= 0.05` to at least 1.5 steps (TPDF); below 0.05 the value is kept (0.0001 = chain without dither). With 0.5 the longest run is now 3 px. `VioGlowBandingTest`.
+  The halo needs the FP16 scene target (`VioRenderer3D::hdrSceneActive()`); without it (OpenGL, `hdr` off) the tonemapped lamp stays
+  below the bloom threshold, so the test is skipped there.
   This changes frames only where a game had set a deband between 0.05 and 1.5.
 - **Glass**: `Material::$glassReflection` / `withGlassReflection($amount)`: the environment (sky, horizon, the sky cube) reflected in a pane with `$glass` set, by Fresnel, added at full
   strength (divided by the pane's alpha so the blend does not thin it). Pane region brightness over a dark back wall: 125k -> 306k at a grazing angle. It reflects the sky/environment

@@ -63,6 +63,10 @@ final class VioGlowBandingTest extends TestCase
         try {
             $renderer = new VioRenderer3D($ctx, self::SIZE, self::SIZE);
             $renderer->applySettings(new GraphicsSettings(shadowQuality: ShadowQuality::Off, antiAliasing: AntiAliasing::Fxaa, bloom: true, hdr: true));
+            if (!$renderer->hdrSceneActive()) {
+                // Without it the tonemapped lamp stays below the bloom threshold: there is no halo to band.
+                $this->markTestSkipped('no FP16 scene target on this backend, so no bloomed halo');
+            }
             $longest = function (float $deband) use ($ctx, $renderer): array {
                 for ($i = 0; $i < 4; $i++) {
                     $l = new RenderCommandList();

@@ -1970,14 +1970,22 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
     }
 
     /**
+     * Whether the current settings give this backend an FP16 (linear-HDR) scene target.
+     * False with GraphicsSettings::$hdr off and on OpenGL, where bloom has only the
+     * tonemapped RGBA8 image to read and a bright light grows no wide halo.
+     */
+    public function hdrSceneActive(): bool
+    {
+        return $this->offscreenIsHdr();
+    }
+
+    /**
      * Whether the offscreen scene target should be FP16 (linear-HDR) this frame.
      *
-     * True only on the Direct3D backends, where the php-vio pipeline 'hdr' flag
-     * makes the PSO RTV format FP16 to match the target (see bindPipeline() and
-     * the SSAO G-buffer path). On OpenGL/Vulkan/Metal we keep the legacy RGBA8
-     * offscreen target and inline-tonemapped geometry — flipping those to FP16
-     * would need the same per-pipeline format plumbing and can't be runtime
-     * tested here, so their behaviour stays exactly as before.
+     * True on every backend vio transpiles for (screenSpaceEffectsSupported()), where
+     * the php-vio pipeline 'hdr' flag matches the pipeline's output format to the
+     * target (see bindPipeline()). OpenGL keeps the RGBA8 offscreen target and
+     * inline-tonemapped geometry.
      *
      * Player-controlled: HDR is now an explicit graphics setting
      * ($settings->hdr), no longer derived from bloom. HDR on → FP16 scene +
