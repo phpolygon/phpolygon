@@ -35,4 +35,14 @@ final class BackendConventionsTest extends TestCase
         }
         self::assertTrue(BackendConventions::forBackend('Vulkan')->isVulkan(), 'names are case-insensitive');
     }
+
+    public function testRawOpenGlGetsItsOwnInstanceBuiltin(): void
+    {
+        $source = "model = instanceModels[gl_InstanceIndex];\n";
+
+        self::assertSame("model = instanceModels[gl_InstanceID];\n", BackendConventions::forBackend('opengl')->shaderSource($source));
+        foreach (['d3d11', 'd3d12', 'metal', 'vulkan'] as $name) {
+            self::assertSame($source, BackendConventions::forBackend($name)->shaderSource($source), $name);
+        }
+    }
 }

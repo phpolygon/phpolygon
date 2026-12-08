@@ -6802,7 +6802,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
 
         $compileStart = hrtime(true);
         $config = [
-            'vertex' => $vertSrc,
+            'vertex' => $this->conventions()->shaderSource($vertSrc),
             'fragment' => $fragSrc,
             'format' => $format,
         ];

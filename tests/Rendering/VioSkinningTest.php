@@ -37,7 +37,7 @@ use PHPolygon\Rendering\VioRenderer3D;
  * GPU skinning (DrawSkinnedMesh): a sphere bent by a two-joint rig is drawn posed on the
  * GPU and, as the reference, posed on the CPU (SkinnedMeshData::skin) and drawn as a
  * plain mesh; the images must agree, also in the shadow it casts. Hardware GPU run:
- * PHPOLYGON_TEST_VIO_BACKEND=d3d11|d3d12 PHPOLYGON_TEST_VIO_HARDWARE=1, one window at a time.
+ * PHPOLYGON_TEST_VIO_BACKEND=d3d11|d3d12|vulkan|opengl PHPOLYGON_TEST_VIO_HARDWARE=1, one window at a time.
  */
 #[RequiresPhpExtension('vio')]
 #[Group('native-gpu')]

@@ -141,4 +141,16 @@ final class BackendConventions
     {
         return $this->isOpenGL() ? VIO_SHADER_GLSL_RAW : VIO_SHADER_GLSL;
     }
+
+    /**
+     * The engine's GLSL as this backend's compiler takes it. The sources are
+     * written with the Vulkan built-in gl_InstanceIndex (storage-buffer instancing,
+     * GPU skinning); a raw OpenGL compile only knows gl_InstanceID. The two differ
+     * by the base instance alone, which D3D's SV_InstanceID leaves out as well, so
+     * no engine draw may depend on it. Every other backend gets the source unchanged.
+     */
+    public function shaderSource(string $source): string
+    {
+        return $this->isOpenGL() ? str_replace('gl_InstanceIndex', 'gl_InstanceID', $source) : $source;
+    }
 }
