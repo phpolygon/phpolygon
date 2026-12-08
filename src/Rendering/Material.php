@@ -604,6 +604,14 @@ class Material
          * always sampled as stored.
          */
         public readonly bool $emissionSrgb = false,
+        /**
+         * Second distance range (start, end) of a band fade ({@see withFadeBand()}): the surface
+         * dissolves again over it, with the same dither as $fadeDistance, which then holds the
+         * fade-in. end <= 0 = no second range.
+         *
+         * @var array{0: float, 1: float}
+         */
+        public readonly array $fadeFarDistance = [0.0, 0.0],
     ) {}
 
     /** This material with its colour textures read as sRGB (see {@see $albedoSrgb}, {@see $emissionSrgb}). */
@@ -765,21 +773,54 @@ class Material
 
     /**
      * This material dissolving in a dither between two camera distances (shader
-     * plan 6.1); end <= 0 switches the fade off.
+     * plan 6.1); end <= 0 switches the fade off. Replaces any earlier fade, a
+     * band fade included.
      */
     public function withFadeDistance(float $start, float $end): self
     {
-        return $this->derive(['fadeDistance' => [max(0.0, $start), max(0.0, $end)]]);
+        return $this->derive(['fadeDistance' => [max(0.0, $start), max(0.0, $end)], 'fadeFarDistance' => [0.0, 0.0]]);
     }
 
     /**
      * This material appearing between two camera distances with the dither
      * complementary to withFadeDistance() - the incoming level of a LOD
-     * cross-fade (shader plan 9.1). Stored as a negative range.
+     * cross-fade (shader plan 9.1). Stored as a negative range. Replaces any
+     * earlier fade, a band fade included.
      */
     public function withFadeInDistance(float $start, float $end): self
     {
-        return $this->derive(['fadeDistance' => [-max(0.0, $start), -max(1e-3, $end)]]);
+        return $this->derive(['fadeDistance' => [-max(0.0, $start), -max(1e-3, $end)], 'fadeFarDistance' => [0.0, 0.0]]);
+    }
+
+    /**
+     * This material appearing between $inStart and $inEnd and dissolving again
+     * between $outStart and $outEnd - a middle level of detail, which hands over
+     * on both sides.
+     *
+     * The two halves use the dither of the single-range fades, so with the same
+     * numbers the neighbours fit without a gap or an overlap:
+     * the nearer level takes withFadeDistance($inStart, $inEnd), this one
+     * withFadeBand($inStart, $inEnd, $outStart, $outEnd), the farther one
+     * withFadeInDistance($outStart, $outEnd) (or another band that starts with
+     * those two). The ranges may overlap ($outStart < $inEnd) as long as the
+     * second one neither starts nor ends before the first.
+     *
+     * @throws \InvalidArgumentException for an empty or reversed range: moving a
+     *         bound here would break the fit with the neighbouring level
+     */
+    public function withFadeBand(float $inStart, float $inEnd, float $outStart, float $outEnd): self
+    {
+        if ($inStart < 0.0 || $inEnd <= $inStart || $outEnd <= $outStart || $outStart < $inStart || $outEnd < $inEnd) {
+            throw new \InvalidArgumentException(sprintf(
+                'Fade band needs 0 <= inStart < inEnd, outStart < outEnd, outStart >= inStart and outEnd >= inEnd; got %g, %g, %g, %g.',
+                $inStart,
+                $inEnd,
+                $outStart,
+                $outEnd,
+            ));
+        }
+
+        return $this->derive(['fadeDistance' => [-$inStart, -$inEnd], 'fadeFarDistance' => [$outStart, $outEnd]]);
     }
 
     /** This material with another emission colour (e.g. a glow that fades in at night). */
@@ -1061,6 +1102,7 @@ class Material
             detailNormalIntensity: $this->detailNormalIntensity,
             albedoSrgb: $this->albedoSrgb,
             emissionSrgb: $this->emissionSrgb,
+            fadeFarDistance: $this->fadeFarDistance,
         );
     }
 
