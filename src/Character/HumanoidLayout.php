@@ -1,0 +1,153 @@
+<?php
+
+declare(strict_types=1);
+
+namespace PHPolygon\Character;
+
+use PHPolygon\Math\Quaternion;
+use PHPolygon\Math\Vec3;
+
+/**
+ * The standing part layout of a figure: which kit mesh sits where, under which
+ * name and role. Parts are a flat list (no bone hierarchy), so instanced
+ * collectors can draw them with one level of parenting.
+ *
+ * Part order and names are stable: the optional ground part, Torso, Hip, Neck,
+ * Head, Hair, Eyes, Pupils, Glints, Brows, Nose, Mouth, Cap, then per side i
+ * (0 = at -X, the figure's own right; 1 = at +X) Deltoid_i, Leg_i, Shin_i,
+ * Foot_i, Arm_i, Forearm_i, Hand_i.
+ */
+final class HumanoidLayout
+{
+    /** Parts on the head: they turn with it, also when it leads the body. */
+    public const array HEAD_PARTS = ['Head', 'Hair', 'Eyes', 'Pupils', 'Glints', 'Brows', 'Nose', 'Mouth', 'Cap'];
+
+    /** Face parts lie inside the head's silhouette, their shadow adds nothing. */
+    private const array NO_SHADOW = ['Eyes', 'Pupils', 'Glints', 'Brows', 'Nose', 'Mouth'];
+
+    /** [name, kit part, role] of the parts that share the head frame. */
+    private const array HEAD_FRAME_PARTS = [
+        ['Hair', HumanoidKit::HAIR, FigurePart::HAIR],
+        ['Eyes', HumanoidKit::EYE, FigurePart::EYE_WHITE],
+        ['Pupils', HumanoidKit::PUPIL, FigurePart::PUPIL],
+        ['Glints', HumanoidKit::EYE_GLINT, FigurePart::GLINT],
+        ['Brows', HumanoidKit::BROW, FigurePart::HAIR],
+        ['Nose', HumanoidKit::NOSE, FigurePart::SKIN],
+        ['Mouth', HumanoidKit::MOUTH, FigurePart::MOUTH],
+        ['Cap', HumanoidKit::CAP, FigurePart::HAT],
+    ];
+
+    /**
+     * @param ?FigurePart $groundPart A part listed first, e.g. a contact shadow
+     *        (role {@see FigurePart::GROUND}); its mesh comes from the game.
+     */
+    public function __construct(
+        public readonly HumanoidKit $kit,
+        public readonly ?FigurePart $groundPart = null,
+    ) {}
+
+    public static function castsShadow(string $part): bool
+    {
+        return !in_array($part, self::NO_SHADOW, true);
+    }
+
+    /** Entity name of one part of the figure "$figure". */
+    public static function partName(string $figure, string $part): string
+    {
+        return "{$figure}_{$part}";
+    }
+
+    /** The arm's abduction for one side (-1 / +1 = sign of X): the hand swings away from the hip. */
+    public function armBase(int $side): Quaternion
+    {
+        return Quaternion::fromAxisAngle(new Vec3(0.0, 0.0, 1.0), $side * $this->kit->spec->stance->armAbduction);
+    }
+
+    /**
+     * An arm pose for one side: the rest abduction, the upper arm swung forward
+     * (+Z) by $pitch and the elbow bent forward by $elbowBend (default: rest).
+     *
+     * @return array{0: Quaternion, 1: Quaternion} upper arm, forearm
+     */
+    public function armPose(int $side, float $pitch = 0.0, ?float $elbowBend = null): array
+    {
+        $elbowBend ??= $this->kit->spec->stance->elbowRest;
+        $xAxis = new Vec3(1.0, 0.0, 0.0);
+        $upper = $this->armBase($side)->multiply(Quaternion::fromAxisAngle($xAxis, -$pitch));
+
+        return [$upper, $upper->multiply(Quaternion::fromAxisAngle($xAxis, -$elbowBend))];
+    }
+
+    /**
+     * Every part without materials (registers missing kit meshes). $armPitch and
+     * $elbowBend pose both arms ({@see armPose()}).
+     *
+     * @return list<FigurePart>
+     */
+    public function geometry(float $armPitch = 0.0, ?float $elbowBend = null): array
+    {
+        $kit = $this->kit;
+        $d = $kit->spec->body;
+        $one = new Vec3(1.0, 1.0, 1.0);
+        $identity = Quaternion::identity();
+        $hipJointY = $d->hipHeight();
+        $shoulderY = $d->shoulderY;
+        $arm = $kit->id(HumanoidKit::UPPER_ARM);
+        $fore = $kit->id(HumanoidKit::FOREARM);
+        $headPos = new Vec3(0.0, $shoulderY + $kit->spec->head->centerAboveShoulder, 0.0);
+
+        $part = static fn (string $name, Vec3 $pos, string $mesh, string $role, ?Quaternion $rot = null): FigurePart
+            => new FigurePart($name, $pos, $rot ?? $identity, $one, $mesh, $role, self::castsShadow($name));
+
+        $parts = $this->groundPart !== null ? [$this->groundPart] : [];
+        $parts[] = $part('Torso', new Vec3(0.0, $d->torsoY, 0.0), $kit->id(HumanoidKit::TORSO), FigurePart::CHEST);
+        $parts[] = $part('Hip', new Vec3(0.0, $d->pelvisY, 0.0), $kit->id(HumanoidKit::PELVIS), FigurePart::PANTS);
+        $parts[] = $part('Neck', new Vec3(0.0, $d->neckY, 0.0), $kit->id(HumanoidKit::NECK), FigurePart::SKIN);
+        $parts[] = $part('Head', $headPos, $kit->id(HumanoidKit::HEAD), FigurePart::SKIN);
+        foreach (self::HEAD_FRAME_PARTS as [$name, $kitPart, $role]) {
+            $parts[] = $part($name, $headPos, $kit->id($kitPart), $role);
+        }
+
+        // Mirrored limbs, each side with its own sided mesh.
+        foreach ([-1, 1] as $i => $side) {
+            $lx = $side * $d->legSpacing;
+            $ax = $side * $d->armSpacing;
+            $thigh = $kit->sided(HumanoidKit::THIGH, $side);
+            $calf = $kit->sided(HumanoidKit::CALF, $side);
+            $foot = $kit->sided(HumanoidKit::FOOT, $side);
+            $hand = $kit->sided(HumanoidKit::HAND, $side);
+            $parts[] = $part("Deltoid_{$i}", new Vec3($ax, $shoulderY, 0.0), $kit->sided(HumanoidKit::DELTOID, $side), FigurePart::SHIRT);
+            $parts[] = $part("Leg_{$i}", new Vec3($lx, $hipJointY, 0.0), $thigh, FigurePart::PANTS);
+            $parts[] = $part("Shin_{$i}", new Vec3($lx, $hipJointY - $d->thighLength, 0.0), $calf, FigurePart::PANTS);
+            $parts[] = $part("Foot_{$i}", new Vec3($lx, $hipJointY - $d->thighLength - $d->calfLength - $d->footDrop(), $d->footForward), $foot, FigurePart::SHOE);
+            [$upperQ, $lowerQ] = $this->armPose($side, $armPitch, $elbowBend);
+            $shoulder = new Vec3($ax, $shoulderY, 0.0);
+            $elbow = $shoulder->add($upperQ->rotateVec3(new Vec3(0.0, -$d->upperArmLength, 0.0)));
+            $handPos = $elbow->add($lowerQ->rotateVec3(new Vec3(0.0, -$d->forearmLength - $d->handDrop(), 0.0)));
+            $parts[] = $part("Arm_{$i}", $shoulder, $arm, FigurePart::SHIRT, $upperQ);
+            $parts[] = $part("Forearm_{$i}", $elbow, $fore, FigurePart::SKIN, $lowerQ);
+            $parts[] = $part("Hand_{$i}", $handPos, $hand, FigurePart::SKIN, $lowerQ);
+        }
+
+        return $parts;
+    }
+
+    /**
+     * The parts a figure wears, with materials. A part whose role has no entry is
+     * left out (no cap, no ground part).
+     *
+     * @param array<string, string> $materials role => material id
+     * @return list<FigurePart>
+     */
+    public function parts(array $materials, float $armPitch = 0.0, ?float $elbowBend = null): array
+    {
+        $parts = [];
+        foreach ($this->geometry($armPitch, $elbowBend) as $part) {
+            if (isset($materials[$part->role])) {
+                $parts[] = $part->withMaterial($materials[$part->role]);
+            }
+        }
+
+        return $parts;
+    }
+}
