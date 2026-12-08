@@ -326,7 +326,9 @@ class Material
          * Camera distance (start, end) over which the surface dissolves in a
          * screen-space dither (shader plan 6.1) - plants, props and decoration
          * fade out instead of popping where the game stops drawing them.
-         * end <= 0 = never.
+         * end <= 0 = never. A negative range fades in instead
+         * ({@see withFadeInDistance()}); {@see withFadeBand()} adds a fade-out
+         * after it ($fadeFarDistance).
          *
          * @var array{0: float, 1: float}
          */
