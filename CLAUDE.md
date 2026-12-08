@@ -2485,6 +2485,27 @@ bulge), shoes, bottles, handles; turn it with a transform to loft along X/Z.
 `MeshData::mirrored(axis)` reflects a mesh and reverses the winding — a left part from
 a right one without the mesh turning inside out.
 
+**Bent and fused organic shapes (`TubeLoftMesh`, `Implicit\*`, `MeshDecimator`, `Hand\HandMesh`).**
+- `TubeLoftMesh::generate(list<TubeStation>, Vec3 $up, segments, capStart, capEnd, capSteps)`:
+  the bent counterpart of `EllipseLoftMesh`. Every `TubeStation(center, sidePos, sideNeg, up,
+  down, boxiness)` has its own centre and radii; `$up` fixes the roll and must never run along
+  the path; `boxiness` > 0 squares the section (soles, nails). Same winding as `LatheMesh`.
+- Where several masses must be ONE skin (a hand, a branching joint) merged tubes leave jagged
+  intersection lines. Sample them instead: `Implicit\DistanceGrid(origin, max, cell)` +
+  `addTube()`, `smoothUnion(other, radius)` / `union(other)` over `blank()` copies of the same
+  lattice, then `Implicit\SurfaceNets::generate($grid)` (closed, lathe winding) and
+  `MeshDecimator::decimate($mesh, $triangles)` (quadric-error edge collapses that keep the
+  topology; `MeshSimplifier::cluster()` stays the coarse distance proxy).
+- `Hand\HandMesh::generate(HandShape $shape, int $triangles = 2600)`: palm with thenar and
+  hypothenar pads, jointed fingers and thumb as one skin, nails as geometry on top (the
+  budget is the skin's). `HandShape::relaxed($length, $girth, $curl)` is the adult preset.
+  `withCuff($stations, $up)` grows a wrist stub into the skin: give it the forearm mesh's cross-sections
+  and let it cross that surface at a shallow angle, so the joint shows no step.
+  Frame: wrist at the origin, fingers -Y, palm +X, thumb +Z (a right hand; `mirrored()` =
+  left). **Costs several seconds of CPU**: bake it into a mesh asset or cache it, never build
+  it per frame or per figure.
+- `MeshData::withSmoothNormals()` recomputes area-weighted normals (drops tangents).
+
 **Procedural geometry kit (pure, thread-safe, no static state, no GPU).** For hard-surface
 prefabs (facades, balustrades, ribs, trims); all return `MeshData` with tangents, all UVs
 are world metres. Run them inside a worker freely (they skip `PerfProfiler::section`,

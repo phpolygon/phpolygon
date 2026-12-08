@@ -109,6 +109,47 @@ readonly class MeshData
     }
 
     /**
+     * This mesh with its normals recomputed from the triangles: area-weighted
+     * per vertex, for the winding of {@see LatheMesh} (outside = the side the
+     * generators' normals point to). For surfaces that were reshaped, extracted
+     * or reduced. Vertices that share a position but not an index stay creased.
+     * Tangents are dropped.
+     */
+    public function withSmoothNormals(): self
+    {
+        $v = $this->vertices;
+        $sum = array_fill(0, count($v), 0.0);
+        for ($t = 0, $n = count($this->indices); $t + 2 < $n; $t += 3) {
+            $a = $this->indices[$t] * 3;
+            $b = $this->indices[$t + 1] * 3;
+            $c = $this->indices[$t + 2] * 3;
+            $ux = $v[$b] - $v[$a];
+            $uy = $v[$b + 1] - $v[$a + 1];
+            $uz = $v[$b + 2] - $v[$a + 2];
+            $wx = $v[$c] - $v[$a];
+            $wy = $v[$c + 1] - $v[$a + 1];
+            $wz = $v[$c + 2] - $v[$a + 2];
+            $f = [-($uy * $wz - $uz * $wy), -($uz * $wx - $ux * $wz), -($ux * $wy - $uy * $wx)];
+            foreach ([$a, $b, $c] as $o) {
+                $sum[$o] += $f[0];
+                $sum[$o + 1] += $f[1];
+                $sum[$o + 2] += $f[2];
+            }
+        }
+        $normals = [];
+        for ($o = 0, $n = count($sum); $o < $n; $o += 3) {
+            $len = sqrt($sum[$o] ** 2 + $sum[$o + 1] ** 2 + $sum[$o + 2] ** 2);
+            if ($len > 1e-14) {
+                array_push($normals, $sum[$o] / $len, $sum[$o + 1] / $len, $sum[$o + 2] / $len);
+            } else {
+                array_push($normals, 0.0, 1.0, 0.0);
+            }
+        }
+
+        return new self($v, $normals, $this->uvs, $this->indices);
+    }
+
+    /**
      * The mesh reflected across the axis-aligned plane through the origin
      * (`$axis` 0 = X, 1 = Y, 2 = Z): positions and normals flip on that axis and
      * every triangle's winding is reversed, so the copy still faces outward. A
