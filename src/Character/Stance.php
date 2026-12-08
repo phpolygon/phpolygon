@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace PHPolygon\Character;
 
+use PHPolygon\Math\Quaternion;
+use PHPolygon\Math\Vec3;
+
 /** How a figure stands at rest. */
 final readonly class Stance
 {
@@ -17,4 +20,10 @@ final readonly class Stance
         /** Facing steps of the sole table kept for re-posing on uneven ground. */
         public int $soleTableSteps = 24,
     ) {}
+
+    /** The arm's abduction for one side (-1 / +1 = sign of X): the hand swings away from the hip. */
+    public function armBase(int $side): Quaternion
+    {
+        return Quaternion::fromAxisAngle(new Vec3(0.0, 0.0, 1.0), $side * $this->armAbduction);
+    }
 }

@@ -1,0 +1,300 @@
+<?php
+
+declare(strict_types=1);
+
+namespace PHPolygon\System;
+
+use PHPolygon\Character\FigureFooting;
+use PHPolygon\Character\HumanoidGait;
+use PHPolygon\Character\HumanoidSpec;
+use PHPolygon\Component\HumanoidWalker;
+use PHPolygon\Component\NameTag;
+use PHPolygon\Component\NavMeshAgent;
+use PHPolygon\Component\Transform3D;
+use PHPolygon\ECS\AbstractSystem;
+use PHPolygon\ECS\Entity;
+use PHPolygon\ECS\World;
+use PHPolygon\Math\Quaternion;
+use PHPolygon\Math\Vec3;
+
+/**
+ * Walk animation, facing and footing for humanoid figures ({@see HumanoidWalker}).
+ *
+ * Turns the root to its agent's velocity and writes each limb part's root-local
+ * pose ({@see HumanoidGait}). The amplitude scales with speed.
+ *
+ * With a ground sampler the root is also put on the floor every frame (the height
+ * a path leaves on it is not the floor): root Y = max over the sole corners of
+ * both feet of (floor under the corner - corner height in the pose). The lowest
+ * sole touches, none goes through; the ground part (contact shadow) is moved
+ * against the resulting bob. Floor samples are cached per foot.
+ *
+ * Run it after NavigationSystem and before Transform3DSystem.
+ */
+class HumanoidWalkSystem extends AbstractSystem
+{
+    /** How far above the root the floor may lie and still count (a kerb up, not a roof). */
+    private const float STEP_UP = 0.6;
+
+    /** A foot's floor sample is reused until the foot moved this far. */
+    private const float FOOT_RESAMPLE = 0.15;
+
+    /** The floor gradient is reused until the root moved this far. */
+    private const float GRADIENT_RESAMPLE = 1.0;
+
+    /** Half span of the gradient probe, and the steepest gradient believed. */
+    private const float PROBE = 0.3;
+    private const float MAX_GRADIENT = 0.3;
+
+    private const array LIMB_PARTS = [
+        'Leg_0', 'Leg_1', 'Shin_0', 'Shin_1', 'Foot_0', 'Foot_1',
+        'Arm_0', 'Arm_1', 'Forearm_0', 'Forearm_1', 'Hand_0', 'Hand_1',
+    ];
+
+    private readonly HumanoidGait $gait;
+
+    /** @var (\Closure(float, float, float): ?float)|null */
+    private ?\Closure $ground;
+
+    /**
+     * Keyed by the root's Transform3D so entries die with the figure.
+     *
+     * @var \WeakMap<Transform3D, FigureFooting>
+     */
+    private \WeakMap $state;
+
+    /**
+     * @param (\Closure(float, float, float): ?float)|null $ground world-space floor height
+     *        under (x, z) no higher than maxY, null where there is none. Without it the root
+     *        height is left alone.
+     * @param string $groundPart name of the figure's ground part
+     * @param float $groundPartLift its height above the floor
+     */
+    public function __construct(
+        private readonly HumanoidSpec $spec = new HumanoidSpec(),
+        ?\Closure $ground = null,
+        private readonly float $groundPartLift = 0.0,
+        private readonly string $groundPart = 'Shadow',
+    ) {
+        $this->gait = new HumanoidGait($spec);
+        $this->ground = $ground;
+        $this->state = new \WeakMap();
+    }
+
+    /** @param (\Closure(float, float, float): ?float)|null $ground see {@see __construct} */
+    public function setGround(?\Closure $ground): void
+    {
+        $this->ground = $ground;
+        $this->state = new \WeakMap();
+    }
+
+    /** Override to freeze a figure in its current pose (e.g. an inactive area). */
+    protected function isFrozen(World $world, Entity $entity): bool
+    {
+        return false;
+    }
+
+    public function update(World $world, float $dt): void
+    {
+        foreach ($world->query(HumanoidWalker::class, NavMeshAgent::class, Transform3D::class) as $entity) {
+            $walker = $entity->get(HumanoidWalker::class);
+            $agent = $entity->get(NavMeshAgent::class);
+            $root = $entity->get(Transform3D::class);
+
+            if ($this->isFrozen($world, $entity)) {
+                continue;
+            }
+
+            $vx = $agent->currentVelocity->x;
+            $vz = $agent->currentVelocity->z;
+            $speed = sqrt($vx * $vx + $vz * $vz);
+
+            $moving = $speed > 0.05;
+            if (!$moving && $this->ground === null) {
+                continue; // leave the parts as they are
+            }
+
+            $state = $this->state[$root] ??= new FigureFooting();
+            $poses = [];
+            if ($moving) {
+                $root->rotation = Quaternion::fromEuler(0.0, atan2($vx, $vz), 0.0);
+                $walker->phase += $speed * $dt * $walker->strideRate;
+                $poses = $this->gait->pose($walker->phase, min($speed / $walker->walkSpeed, 1.0));
+                $state->pose = $poses;
+            }
+
+            if ($this->ground !== null) {
+                // A standing figure keeps the pose it stopped in.
+                $state->pose ??= $this->gait->pose(0.0, 0.0);
+                $bob = $this->stand($state, $root, $state->pose);
+                if ($bob !== null) {
+                    $poses[$this->groundPart] = [new Vec3(0.0, $this->groundPartLift - $bob, 0.0), Quaternion::identity()];
+                }
+            }
+
+            $this->apply($world, $state, $root, $poses);
+        }
+    }
+
+    /**
+     * Put the root on the floor for the pose. Returns the bob (root height above
+     * the floor under the root), or null when there is no floor here.
+     *
+     * @param array<string, array{0: Vec3, 1: Quaternion}> $poses
+     */
+    private function stand(FigureFooting $state, Transform3D $root, array $poses): ?float
+    {
+        $p = $root->position;
+        $maxY = $p->y + self::STEP_UP;
+
+        [$gx, $gz] = $this->gradientAt($state, $p, $maxY);
+
+        $d = $this->spec->body;
+        $hw = $d->footWidth / 2.0;
+        $hh = $d->footHeight / 2.0;
+        $hd = $d->footDepth / 2.0;
+        // Plain rotation matrices instead of a Vec3 per corner: this runs for
+        // every figure every frame.
+        $r = self::basis($root->rotation);
+        $rootY = null;
+        $underRoot = [];
+        foreach ([0, 1] as $i) {
+            if (!isset($poses["Foot_{$i}"])) {
+                continue;
+            }
+            [$footPos, $footRot] = $poses["Foot_{$i}"];
+            $floor = $this->footFloor(
+                $state,
+                $i,
+                $p->x + $r[0] * $footPos->x + $r[1] * $footPos->y + $r[2] * $footPos->z,
+                $p->z + $r[6] * $footPos->x + $r[7] * $footPos->y + $r[8] * $footPos->z,
+                $maxY,
+            );
+            if ($floor === null) {
+                continue;
+            }
+            [$sx, $sz, $sy] = $floor;
+            $underRoot[] = $sy + $gx * ($p->x - $sx) + $gz * ($p->z - $sz);
+            $f = self::basis($footRot);
+            foreach ([[-$hw, -$hd], [$hw, -$hd], [-$hw, $hd], [$hw, $hd]] as [$cx, $cz]) {
+                $lx = $footPos->x + $f[0] * $cx - $f[1] * $hh + $f[2] * $cz;
+                $ly = $footPos->y + $f[3] * $cx - $f[4] * $hh + $f[5] * $cz;
+                $lz = $footPos->z + $f[6] * $cx - $f[7] * $hh + $f[8] * $cz;
+                $x = $p->x + $r[0] * $lx + $r[1] * $ly + $r[2] * $lz;
+                $z = $p->z + $r[6] * $lx + $r[7] * $ly + $r[8] * $lz;
+                $need = $sy + $gx * ($x - $sx) + $gz * ($z - $sz) - $ly;
+                if ($rootY === null || $need > $rootY) {
+                    $rootY = $need;
+                }
+            }
+        }
+        if ($rootY === null || $underRoot === [] || !is_finite($rootY)) {
+            return null;
+        }
+
+        $root->position = new Vec3($p->x, $rootY, $p->z);
+
+        return $rootY - array_sum($underRoot) / count($underRoot);
+    }
+
+    /**
+     * Row-major 3x3 rotation matrix of a unit quaternion.
+     *
+     * @return array{0: float, 1: float, 2: float, 3: float, 4: float, 5: float, 6: float, 7: float, 8: float}
+     */
+    private static function basis(Quaternion $q): array
+    {
+        $x = $q->x;
+        $y = $q->y;
+        $z = $q->z;
+        $w = $q->w;
+
+        return [
+            1.0 - 2.0 * ($y * $y + $z * $z), 2.0 * ($x * $y - $w * $z), 2.0 * ($x * $z + $w * $y),
+            2.0 * ($x * $y + $w * $z), 1.0 - 2.0 * ($x * $x + $z * $z), 2.0 * ($y * $z - $w * $x),
+            2.0 * ($x * $z - $w * $y), 2.0 * ($y * $z + $w * $x), 1.0 - 2.0 * ($x * $x + $y * $y),
+        ];
+    }
+
+    /**
+     * Floor under a foot, re-sampled only when the foot moved.
+     *
+     * @return array{0: float, 1: float, 2: float}|null sample x, z, floor y
+     */
+    private function footFloor(FigureFooting $state, int $foot, float $x, float $z, float $maxY): ?array
+    {
+        $cached = $state->feet[$foot] ?? null;
+        if ($cached !== null && ($x - $cached[0]) ** 2 + ($z - $cached[1]) ** 2 < self::FOOT_RESAMPLE ** 2) {
+            return $cached;
+        }
+        $y = $this->ground === null ? null : ($this->ground)($x, $z, $maxY);
+        if ($y === null || !is_finite($y)) {
+            return $cached;
+        }
+
+        return $state->feet[$foot] = [$x, $z, $y];
+    }
+
+    /**
+     * Floor gradient around the figure, clamped: a probe straddling a kerb must
+     * not read as a cliff.
+     *
+     * @return array{0: float, 1: float}
+     */
+    private function gradientAt(FigureFooting $state, Vec3 $p, float $maxY): array
+    {
+        $cached = $state->gradient;
+        if ($cached !== null && ($p->x - $cached[0]) ** 2 + ($p->z - $cached[1]) ** 2 < self::GRADIENT_RESAMPLE ** 2) {
+            return [$cached[2], $cached[3]];
+        }
+        $ground = $this->ground;
+        if ($ground === null) {
+            return [0.0, 0.0];
+        }
+        $slope = static function (?float $a, ?float $b): float {
+            if ($a === null || $b === null || !is_finite($a) || !is_finite($b)) {
+                return 0.0;
+            }
+
+            return max(-self::MAX_GRADIENT, min(self::MAX_GRADIENT, ($b - $a) / (2.0 * self::PROBE)));
+        };
+        $gx = $slope($ground($p->x - self::PROBE, $p->z, $maxY), $ground($p->x + self::PROBE, $p->z, $maxY));
+        $gz = $slope($ground($p->x, $p->z - self::PROBE, $maxY), $ground($p->x, $p->z + self::PROBE, $maxY));
+        $state->gradient = [$p->x, $p->z, $gx, $gz];
+
+        return [$gx, $gz];
+    }
+
+    /** @param array<string, array{0: Vec3, 1: Quaternion}> $poses */
+    private function apply(World $world, FigureFooting $state, Transform3D $root, array $poses): void
+    {
+        if ($poses === []) {
+            return;
+        }
+        if ($state->children === null) {
+            $state->children = [];
+            $names = [...self::LIMB_PARTS, $this->groundPart];
+            foreach ($root->childEntityIds as $childId) {
+                $tag = $world->tryGetComponent($childId, NameTag::class);
+                $transform = $world->tryGetComponent($childId, Transform3D::class);
+                if (!$tag instanceof NameTag || !$transform instanceof Transform3D) {
+                    continue;
+                }
+                foreach ($names as $name) {
+                    if (str_ends_with($tag->name, "_{$name}")) {
+                        $state->children[$name] = $transform;
+                        break;
+                    }
+                }
+            }
+        }
+
+        foreach ($poses as $name => [$pos, $rot]) {
+            $part = $state->children[$name] ?? null;
+            if ($part !== null) {
+                $part->position = $pos;
+                $part->rotation = $rot;
+            }
+        }
+    }
+}

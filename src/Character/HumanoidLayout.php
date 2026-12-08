@@ -60,7 +60,7 @@ final class HumanoidLayout
     /** The arm's abduction for one side (-1 / +1 = sign of X): the hand swings away from the hip. */
     public function armBase(int $side): Quaternion
     {
-        return Quaternion::fromAxisAngle(new Vec3(0.0, 0.0, 1.0), $side * $this->kit->spec->stance->armAbduction);
+        return $this->kit->spec->stance->armBase($side);
     }
 
     /**
