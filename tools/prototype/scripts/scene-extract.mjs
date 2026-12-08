@@ -347,7 +347,7 @@ function runHeadless(src, file) {
     }
     const vertexCount = posAttr.count
     if (vertexCount > RAW_VERTEX_LIMIT) {
-      warnings.push(`mesh "${name || '?'}" is custom ${geometry.type} with ${vertexCount} vertices (> ${RAW_VERTEX_LIMIT}) - too large to bake as code; rebuild it as a procedural generator or via the DNA system`)
+      warnings.push(`mesh "${name || '?'}" is custom ${geometry.type} with ${vertexCount} vertices (> ${RAW_VERTEX_LIMIT}) - too large to bake as code; rebuild it as a procedural generator`)
       return null
     }
     if (!geometry.attributes.normal) geometry.computeVertexNormals()

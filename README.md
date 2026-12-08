@@ -102,7 +102,7 @@ PHPolygon\
 ├── Geometry\         BoxMesh, SphereMesh, CylinderMesh, MeshRegistry, MeshData, ...
 ├── Vegetation\       Plant generator (trees, palms, bushes, hedges)
 ├── Terrain\          Heightmaps, terrain chunks, scatter
-├── Character\        Character DNA, CharacterMeshBuilder
+├── Character\        Humanoid figures: shared part kit, layout, gait, first-person body
 ├── Animation\        Pose clips for part-built figures
 ├── Physics\          Collision2D/3D, Raycaster3D, RaycastHit2D/3D
 ├── Navigation\       NavMesh, NavMeshGenerator, AStarPathfinder
@@ -227,13 +227,12 @@ Composer. The `examples/` directory of this repository holds runnable demos
 | `vio_3d_shapes.php`, `vio_3d_scene.php` | Built-in geometry generators; skybox, shadows, instancing and point lights |
 | `vio_prefab_cars.php`, `svg_cars.php` | Prefab modifier API; meshes converted from SVG with `bin/svg2mesh` |
 | `quality_showcase.php` | The visual-quality features with live toggles |
-| `dna_basics.php`, `dna_genetics.php`, `dna_characters.php` | Character DNA: decode, crossover and mutation, figures built from a strand |
 | `fieldtracing_bake.php`, `fieldtracing_sdf.php`, `fieldtracing_volume.php` | SDF authoring and baking on the CPU, sphere-traced on the GPU |
 | `vegetation_catalog.php`, `grass_catalog.php`, `conforming_surfaces.php` | Headless catalogues rendered to PNG: plants, grass, paths and plazas on terrain |
 | `opengl_*.php`, `vulkan_*.php` | Shapes, materials, lighting, instancing and a spinning box for the legacy renderers |
 
-The DNA basics/genetics and `fieldtracing_bake.php` examples print to the
-console and need no GPU. The catalogues and `--screenshot=out.png` on the
+The `fieldtracing_bake.php` example prints to the
+console and needs no GPU. The catalogues and `--screenshot=out.png` on the
 fieldtracing demos render without showing a window. The `opengl_*` and
 `vulkan_*` examples select `renderBackend3D`; with php-vio loaded the engine
 still renders through `VioRenderer3D` unless `useNative3D: true` is set.
@@ -330,7 +329,6 @@ the GPU-backed image tests.
   settings, calibration, upscalers, visual-quality features
 - [docs/testing.md](docs/testing.md) — unit, headless and visual regression tests
 - [docs/profiling.md](docs/profiling.md) — profilers, benchmarks, baselines
-- [docs/dna-system.md](docs/dna-system.md) — character DNA
 - [docs/docker-build.md](docs/docker-build.md), [docs/ios-build.md](docs/ios-build.md),
   [docs/build-native-upscalers.md](docs/build-native-upscalers.md) — builds
 - [docs/gameplay-architecture.md](docs/gameplay-architecture.md) — combat core
