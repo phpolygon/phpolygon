@@ -67,6 +67,31 @@ final class KitBakerTest extends TestCase
         self::assertSame(1, KitBaker::run(['x', '--only=char_wing'], $kit, $this->dir, $quiet));
     }
 
+    public function testCheckReportsMissingAndChangedAssets(): void
+    {
+        $kit = new HumanoidKit();
+        $baker = new KitBaker($kit, $this->dir);
+        $quiet = static function (string $text): void {};
+        self::assertSame(0, KitBaker::run(['x'], $kit, $this->dir, $quiet));
+        self::assertSame([], $baker->differing());
+        self::assertSame(0, KitBaker::run(['x', '--check'], $kit, $this->dir, $quiet));
+
+        // Line endings are not a difference.
+        $torso = $baker->path('char_torso');
+        file_put_contents($torso, str_replace("\n", "\r\n", (string) file_get_contents($torso)));
+        self::assertSame([], $baker->differing());
+
+        $data = json_decode((string) file_get_contents($baker->path('char_nose')), true);
+        self::assertIsArray($data);
+        $data['raw']['vertices'][0] += 1e-9;
+        file_put_contents($baker->path('char_nose'), json_encode($data));
+        unlink($baker->path('char_mouth'));
+
+        self::assertSame(['char_nose', 'char_mouth'], $baker->differing());
+        self::assertSame(1, KitBaker::run(['x', '--check'], $kit, $this->dir, $quiet));
+        self::assertFileDoesNotExist($baker->path('char_mouth'));
+    }
+
     public function testSocketContractAcceptsDefaultsAndCatchesAShortenedLimb(): void
     {
         $kit = new HumanoidKit();

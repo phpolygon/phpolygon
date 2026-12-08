@@ -6134,7 +6134,7 @@ $layout = new HumanoidLayout($kit, $contactShadow);        // optional ground Fi
 $parts = $layout->parts(['chest' => 'a', 'shirt' => 'b', 'skin' => 'c', /* ... */]);     // role => material id; no entry = not worn
 (new FigureStance($layout))->standingTransforms($anchor, $yaw, $soles, $headYaw);       // world poses, footing on uneven ground
 (new FirstPersonBodyBuilder($kit, $materials, height: 1.8, attachments: [...]))->build($builder);
-exit(KitBaker::run($argv, $kit, $assetDir));               // editable <id>.mesh.json (--force, --only=, --list, --out=)
+exit(KitBaker::run($argv, $kit, $assetDir));               // editable <id>.mesh.json (--force, --only=, --list, --check, --out=)
 ```
 
 - **Frames:** the kit faces +Z; yaw 0 = facing -Z (`FigureStance::YAW_UNROTATED` = pi). The first-person body faces -Z, so

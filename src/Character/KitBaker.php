@@ -59,12 +59,59 @@ final class KitBaker
     }
 
     /**
+     * The parts whose asset is missing or does not hold exactly the geometry the
+     * kit generates. Empty = the kit reproduces the baked assets. Compares the
+     * values of the JSON source (not its bytes, so line endings do not matter, and
+     * never a compiled .mesh.bin, which is single precision).
+     *
+     * @return list<string> mesh ids
+     */
+    public function differing(): array
+    {
+        $differing = [];
+        foreach ($this->kit->ids() as $id) {
+            if (!self::holds($this->path($id), $this->kit->generate($id))) {
+                $differing[] = $id;
+            }
+        }
+
+        return $differing;
+    }
+
+    private static function holds(string $path, MeshData $mesh): bool
+    {
+        $json = is_file($path) ? file_get_contents($path) : false;
+        $data = $json === false ? null : json_decode($json, true);
+        $raw = is_array($data) ? ($data['raw'] ?? null) : null;
+        if (!is_array($raw)) {
+            return false;
+        }
+        $arrays = ['vertices' => $mesh->vertices, 'normals' => $mesh->normals, 'uvs' => $mesh->uvs, 'indices' => $mesh->indices];
+        foreach ($arrays as $key => $expected) {
+            $actual = $raw[$key] ?? null;
+            if (!is_array($actual) || count($actual) !== count($expected)) {
+                return false;
+            }
+            foreach ($expected as $i => $value) {
+                $stored = $actual[$i] ?? null;
+                // JSON writes a whole float as an integer: compare as numbers.
+                if ((!is_int($stored) && !is_float($stored)) || (float) $stored !== (float) $value) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    /**
      * Command-line front end.
      *
      *   (no option)            write only the missing parts
      *   --force                re-bake everything, DISCARDING edits
      *   --only=<id>,<id>       re-bake just these parts
      *   --list                 show the status, write nothing
+     *   --check                compare the assets with the kit, write nothing; exit 1 on a difference
      *   --out=<dir>            write to another directory
      *
      * @param array<array-key, mixed> $argv
@@ -78,6 +125,7 @@ final class KitBaker
         };
         $force = false;
         $list = false;
+        $check = false;
         $only = null;
         $directory = $defaultDirectory;
         foreach ($argv as $arg) {
@@ -86,6 +134,8 @@ final class KitBaker
                 $force = true;
             } elseif ($arg === '--list') {
                 $list = true;
+            } elseif ($arg === '--check') {
+                $check = true;
             } elseif (str_starts_with($arg, '--out=')) {
                 $directory = substr($arg, 6);
             } elseif (str_starts_with($arg, '--only=')) {
@@ -100,6 +150,16 @@ final class KitBaker
         }
 
         $baker = new self($kit, $directory);
+        if ($check) {
+            $differing = $baker->differing();
+            foreach ($differing as $id) {
+                $print(sprintf("%-16s %s\n", $id, is_file($baker->path($id)) ? 'differs from the kit' : 'missing'));
+            }
+            $print(sprintf("%d of %d parts match -> %s\n", count($kit->ids()) - count($differing), count($kit->ids()), $directory));
+
+            return $differing === [] ? 0 : 1;
+        }
+
         $written = 0;
         $skipped = 0;
         foreach ($kit->ids() as $id) {
