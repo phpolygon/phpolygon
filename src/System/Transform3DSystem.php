@@ -55,6 +55,12 @@ use PHPolygon\ECS\World;
  * $permanentlyActive is expected to stay tiny - it only grows from code
  * that bypasses Transform3D::touch() after an in-place write.
  *
+ * The safety net does not sample sleepers: a dormant id it meets moves from
+ * the resting set to a parked set, and after a wake-up
+ * ({@see World::dormancyVersion()}) it rejoins and is compared at once. The
+ * parked set is scanned at most every {@see PARKED_RESCAN_TICKS} ticks.
+ * PHPOLYGON_PERF_DORMANT_SAMPLING=0 keeps sleepers in the sampled set.
+ *
  * Dormant entities ({@see World::setEntityDormant()}) are not updated: a
  * dormant root is skipped at the top of update(), a dormant child is
  * skipped together with its subtree by updateHierarchy()'s recursion. A
@@ -69,6 +75,9 @@ class Transform3DSystem extends AbstractSystem
 {
     /** Width of the safety-net sample: 1/N of the resting set is re-verified every tick. */
     private const SAFETY_NET_SAMPLE_DIVISOR = 32;
+
+    /** Fewest ticks between two scans of the parked set for woken entities (a design value). */
+    private const PARKED_RESCAN_TICKS = 8;
 
     /**
      * Snapshot of the last-known transform values per entity id. Used by
@@ -126,6 +135,21 @@ class Transform3DSystem extends AbstractSystem
     private array $permanentlyActive = [];
 
     /**
+     * Dormant entities taken out of the resting set until they wake.
+     *
+     * @var array<int, true>
+     */
+    private array $parked = [];
+
+    private readonly bool $parkDormant;
+
+    /** World::dormancyVersion() the parked set was last scanned at. */
+    private int $scannedDormancyVersion = -1;
+
+    /** Ticks left before the parked set may be scanned again. */
+    private int $rescanCooldown = 0;
+
+    /**
      * Entity ids whose world matrix was reassigned during the CURRENT/last
      * update() call. Rebuilt from scratch every tick.
      *
@@ -149,6 +173,7 @@ class Transform3DSystem extends AbstractSystem
     public function __construct()
     {
         $this->dirtyQueue = new TransformDirtyQueue();
+        $this->parkDormant = getenv('PHPOLYGON_PERF_DORMANT_SAMPLING') !== '0';
     }
 
     public function register(World $world): void
@@ -168,6 +193,11 @@ class Transform3DSystem extends AbstractSystem
         // Caught before: always re-verified, isDirty() inside updateHierarchy()
         // still decides whether a rebuild actually happens.
         foreach ($this->permanentlyActive as $id => $_) {
+            $dirty[$id] = true;
+        }
+
+        // Woken sleepers rejoin the resting set, checked right away.
+        foreach ($this->rejoinWoken($world, $dirty) as $id) {
             $dirty[$id] = true;
         }
 
@@ -241,6 +271,17 @@ class Transform3DSystem extends AbstractSystem
     }
 
     /**
+     * Size of the set the safety net samples, and of the sleepers kept out of
+     * it. For tests and diagnostics.
+     *
+     * @return array{resting: int, parked: int}
+     */
+    public function safetyNetStats(): array
+    {
+        return ['resting' => count($this->restingList), 'parked' => count($this->parked)];
+    }
+
+    /**
      * Drop the per-entity snapshot and every bookkeeping set when
      * World::clear() runs. After clear() the id counter restarts from 0, so
      * the next createEntity() hands out the same ids; without resetting
@@ -260,6 +301,9 @@ class Transform3DSystem extends AbstractSystem
         $this->restingPos = [];
         $this->restingCursor = 0;
         $this->permanentlyActive = [];
+        $this->parked = [];
+        $this->scannedDormancyVersion = -1;
+        $this->rescanCooldown = 0;
         $this->movedThisTick = [];
         $this->movedSinceDrain = [];
         $this->dirtyQueue->clear();
@@ -284,6 +328,7 @@ class Transform3DSystem extends AbstractSystem
             return;
         }
         $this->boundWorld = $world;
+        $this->scannedDormancyVersion = -1;
 
         $queue = $this->dirtyQueue;
         $world->observe(
@@ -315,6 +360,7 @@ class Transform3DSystem extends AbstractSystem
         $this->removeResting($id);
         unset(
             $this->permanentlyActive[$id],
+            $this->parked[$id],
             $this->staleDormant[$id],
             $this->cache[$id],
             $this->movedSinceDrain[$id],
@@ -323,6 +369,7 @@ class Transform3DSystem extends AbstractSystem
 
     private function makeResting(int $id): void
     {
+        unset($this->parked[$id]);
         if (isset($this->permanentlyActive[$id]) || isset($this->restingPos[$id])) {
             return;
         }
@@ -377,27 +424,83 @@ class Transform3DSystem extends AbstractSystem
             if ($this->restingCursor >= $size) {
                 $this->restingCursor = 0;
             }
-            $id = $this->restingList[$this->restingCursor];
+            $slot = $this->restingCursor;
+            $id = $this->restingList[$slot];
             $this->restingCursor++;
 
-            // A sleeping entity, or one already known to be stale from its
-            // sleep, differs from its snapshot although its change was seen:
-            // not an in-place write.
-            if (isset($alreadyDirty[$id]) || isset($this->staleDormant[$id]) || $world->isDormant($id)) {
+            if ($this->parkDormant && $world->isDormant($id)) {
+                $this->removeResting($id);
+                $this->parked[$id] = true;
+                // The last id was swapped into this slot: look at it next.
+                $this->restingCursor = $slot;
                 continue;
             }
-            /** @var Transform3D|null $transform */
-            $transform = $world->tryGetComponent($id, Transform3D::class);
-            if (!$transform instanceof Transform3D || !$this->isDirty($id, $transform)) {
-                continue;
+            if ($this->catchInPlaceWrite($world, $id, $alreadyDirty)) {
+                $caught[] = $id;
             }
-
-            $this->removeResting($id);
-            $this->permanentlyActive[$id] = true;
-            $this->logSafetyNetCatch($world, $id);
-            $caught[] = $id;
         }
         return $caught;
+    }
+
+    /**
+     * Moves the parked entities that are awake again back into the resting set
+     * and compares each at once. Returns the ids found changed.
+     *
+     * @param array<int, true> $alreadyDirty
+     * @return list<int>
+     */
+    private function rejoinWoken(World $world, array $alreadyDirty): array
+    {
+        if ($this->rescanCooldown > 0) {
+            $this->rescanCooldown--;
+            return [];
+        }
+        $version = $world->dormancyVersion();
+        if ($version === $this->scannedDormancyVersion || $this->parked === []) {
+            return [];
+        }
+        $this->scannedDormancyVersion = $version;
+        $this->rescanCooldown = self::PARKED_RESCAN_TICKS - 1;
+
+        $caught = [];
+        // The pool holds awake entities only; the intersection runs in C.
+        foreach (array_intersect_key($this->parked, $world->componentPool(Transform3D::class)) as $id => $_) {
+            if ($world->isDormant($id)) {
+                continue;
+            }
+            $this->makeResting($id);
+            if ($this->catchInPlaceWrite($world, $id, $alreadyDirty)) {
+                $caught[] = $id;
+            }
+        }
+        return $caught;
+    }
+
+    /**
+     * Whether a resting entity differs from its snapshot although no hook saw
+     * it; if so it becomes permanently active.
+     *
+     * @param array<int, true> $alreadyDirty
+     */
+    private function catchInPlaceWrite(World $world, int $id, array $alreadyDirty): bool
+    {
+        // A sleeping entity, or one already known to be stale from its
+        // sleep, differs from its snapshot although its change was seen:
+        // not an in-place write.
+        if (isset($alreadyDirty[$id]) || isset($this->staleDormant[$id]) || $world->isDormant($id)) {
+            return false;
+        }
+        /** @var Transform3D|null $transform */
+        $transform = $world->tryGetComponent($id, Transform3D::class);
+        if (!$transform instanceof Transform3D || !$this->isDirty($id, $transform)) {
+            return false;
+        }
+
+        $this->removeResting($id);
+        $this->permanentlyActive[$id] = true;
+        $this->logSafetyNetCatch($world, $id);
+
+        return true;
     }
 
     /**

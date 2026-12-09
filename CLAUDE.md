@@ -1199,6 +1199,10 @@ tick from then on; one dev-log line per entity, `PHPOLYGON_DEV_WARNINGS=0` silen
 entity's `worldMatrix` instance never changes - the identity trick other code relies on (see
 `Renderer3DSystem`'s `$entityBinMatrix`/`prevModelMatrix` above) still holds.
 
+Dormant entities are not sampled (`Transform3DSystemDormantSamplingTest`): a sleeper the safety net meets is
+parked; after `World::dormancyVersion()` changes it rejoins and is compared at once. The parked set is scanned
+at most every 8 ticks. `PHPOLYGON_PERF_DORMANT_SAMPLING=0` keeps sleepers in the sampled set.
+
 New API: `World::observe(class, onAttach, onDetach)` for incremental per-component-class indexes
 (fires from `attachComponent()`/`detachComponent()` AND from `destroyEntity()`'s/`clear()`'s own
 teardown, so an observer never misses a component leaving); `Transform3DSystem::movedThisTick():
