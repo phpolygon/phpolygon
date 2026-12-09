@@ -572,7 +572,7 @@ trait VioSkinnedDraws
             if (!$this->bindPipeline($pass, cull: $faceCull, skinned: true)) {
                 continue;
             }
-            $this->uploadFrameUniforms($frameState);
+            $this->uploadFrameUniforms($frameState, $this->perfProgramCache);
             $this->uploadShadowUniforms($hasShadowMap, $dirLights);
             $this->uploadSsaoUniforms();
             $this->uploadSdfAoUniforms();
@@ -595,7 +595,11 @@ trait VioSkinnedDraws
                 if ($this->skinRebindPerDraw()) {
                     $this->bindSkinBuffer();
                 }
+                $t = $this->profiling ? hrtime(true) : 0;
                 vio_draw_instanced_from_buffer($this->ctx, $mesh, $d['viewCount']);
+                if ($this->profiling) {
+                    $this->nativeNs += hrtime(true) - $t;
+                }
             }
             vio_set_uniform($this->ctx, 'u_use_instancing', 0);
             }
@@ -608,11 +612,18 @@ trait VioSkinnedDraws
     /** Whether any instance of the command can touch the sphere (a point light's reach). */
     private function skinCommandReachesSphere(DrawSkinnedMesh $cmd, Vec3 $centre, float $radius): bool
     {
+        return $this->skinInstancesReaching($cmd, $centre, $radius) !== [];
+    }
+
+    /** @return list<int> indices into the command's models whose sphere can touch the sphere; all without a sphere */
+    private function skinInstancesReaching(DrawSkinnedMesh $cmd, Vec3 $centre, float $radius): array
+    {
         $sphere = $cmd->sphere ?? SkinnedMeshRegistry::sphere($cmd->meshId);
         if ($sphere === null) {
-            return true;
+            return array_keys($cmd->models);
         }
-        foreach ($cmd->models as $model) {
+        $reaching = [];
+        foreach ($cmd->models as $i => $model) {
             $m = $model->toArray();
             $dx = $m[0] * $sphere[0] + $m[4] * $sphere[1] + $m[8] * $sphere[2] + $m[12] - $centre->x;
             $dy = $m[1] * $sphere[0] + $m[5] * $sphere[1] + $m[9] * $sphere[2] + $m[13] - $centre->y;
@@ -620,11 +631,11 @@ trait VioSkinnedDraws
             $scale = sqrt(max($m[0] * $m[0] + $m[1] * $m[1] + $m[2] * $m[2], $m[4] * $m[4] + $m[5] * $m[5] + $m[6] * $m[6], $m[8] * $m[8] + $m[9] * $m[9] + $m[10] * $m[10]));
             $reach = $radius + $sphere[3] * $scale * 1.02;
             if ($dx * $dx + $dy * $dy + $dz * $dz <= $reach * $reach) {
-                return true;
+                $reaching[] = $i;
             }
         }
 
-        return false;
+        return $reaching;
     }
 
     /**

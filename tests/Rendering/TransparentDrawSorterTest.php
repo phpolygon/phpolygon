@@ -262,6 +262,55 @@ final class TransparentDrawSorterTest extends TestCase
         self::assertSame($overlayFar, $list->getCommands()[3]);
     }
 
+    /** @return iterable<string, array{0: string}> */
+    public static function storageModes(): iterable
+    {
+        yield 'matrices' => ['matrices'];
+        yield 'flat' => ['flat'];
+        yield 'packed' => ['packed'];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('storageModes')]
+    public function testResortedBatchKeepsItsDrawFlagsAndItsTexturesFollowTheInstances(string $mode): void
+    {
+        // Near pane first: the batch has to be turned round.
+        $matrices = [Mat4::translation(0.0, 0.0, -2.0), Mat4::translation(0.0, 0.0, -9.0)];
+        $flat = array_merge($matrices[0]->toArray(), $matrices[1]->toArray());
+        $bounds = BatchBounds::unbounded();
+        $batch = new DrawMeshInstanced(
+            meshId: 'box',
+            materialId: 'glass',
+            matrices: $mode === 'matrices' ? $matrices : [],
+            instanceCount: 2,
+            flatMatrices: $mode === 'flat' ? $flat : [],
+            packedMatrices: $mode === 'packed' ? pack('f*', ...$flat) : '',
+            castShadows: false,
+            albedoTextures: ['near', 'far'],
+            bounds: $bounds,
+            shadowOnly: true,
+            shadowMaxDistance: 25.0,
+            shadowClass: 3,
+        );
+        $list = new RenderCommandList();
+        $list->add(self::camera());
+        $list->add($batch);
+
+        TransparentDrawSorter::sortList($list);
+
+        $sorted = $list->getCommands()[1];
+        self::assertInstanceOf(DrawMeshInstanced::class, $sorted);
+        self::assertNotSame($batch, $sorted);
+        self::assertSame(['far', 'near'], $sorted->albedoTextures);
+        self::assertFalse($sorted->castShadows);
+        self::assertTrue($sorted->shadowOnly);
+        self::assertSame(25.0, $sorted->shadowMaxDistance);
+        self::assertSame(3, $sorted->shadowClass);
+        self::assertSame($bounds, $sorted->bounds);
+        self::assertSame(2, $sorted->effectiveInstanceCount());
+        $z = $mode === 'matrices' ? $sorted->matrices[0]->getTranslation()->z : $sorted->flatMatricesResolved()[14];
+        self::assertEqualsWithDelta(-9.0, $z, 1e-6, 'far instance first');
+    }
+
     public function testStorageBufferBatchHasNoPositionAndIsDrawnLast(): void
     {
         $list = new RenderCommandList();

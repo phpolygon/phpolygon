@@ -3241,6 +3241,8 @@ light only. A light the budget leaves out is lit without a shadow.
   redraws only the cubes whose sphere contains it. The matrices of individual casters are compared by
   object identity first (the same `Mat4` objects as last frame keep the grid), instanced batches by the
   CRC of their packed matrices. `VioRenderer3D::pointShadowStats()` = lights / cubes drawn / cubes kept.
+  With `PHPOLYGON_PERF_POINT_REACH` (default, see "CPU submit of the 3D renderer") a batch is signed by its
+  instances in reach, not whole, and the single-cube path is reused by the same rule.
 - **Relative cost** (internal measurement 2026-11-25: synthetic row of 8 rooms with 40 casters each, one
   RTX 2080, D3D12 and Vulkan, three runs per backend, median frame including readback, unshadowed frame =
   100 %; the scene is small, so a fixed per-frame cost dominates and these are not scene-independent):
@@ -6502,6 +6504,29 @@ the same function in the shading pass and the `#pzf` twin of the fade prepass).
   (OpenGL, standalone Vulkan) have none.
 - Tests: `MaterialFadeBandTest` (data), `VioFadeBandTest` (three levels share out the pixels of a floor: forward, MRT, Lite,
   instanced, overlapping ranges, fade prepass).
+
+### CPU submit of the 3D renderer - kill switches and sections (`VioRenderer3D`, branch `perf/renderer-submit`)
+
+Each is on unless the variable is `0` (read once per frame); `0` restores the earlier behaviour. Pixel output is
+meant to be identical either way - an A/B capture is the check.
+
+| Variable | On (default) |
+|---|---|
+| `PHPOLYGON_PERF_UNIFORM_CACHE` | The point-light sort, the light-grid list and its key once per frame and view; a program that holds this view's frame uniforms only gets its texture / buffer binds and the per-draw defaults back. |
+| `PHPOLYGON_PERF_PROGRAM_CACHE` | The same for storage-buffer and skinned draws and for the shadow, SSAO, SDF-AO, snippet and motion blocks of a variant switch (the scene depth / colour inputs are always handed over); a transparent draw's variant switch binds its cull mode right away. |
+| `PHPOLYGON_PERF_TEXTURE_SKIP` | Single meshes keep the textures bound by the first draw of a run of one material (the instanced path always did). |
+| `PHPOLYGON_PERF_POINT_REACH` | A point-shadow cube is signed by the batch instances and skinned instances in reach (`Shadow\PointShadowReach`, mesh radius and sway included; draw lists stay whole); the single cube is reused while its signature holds and nothing in reach moves on its own (sway, dapple, instance motion). |
+
+- Rule behind the caches: php-vio keeps uniforms (sampler units too) per shader object and texture / storage binds
+  per context. Cached are uniform writes only, per program and "epoch" (new frame, entering and leaving a mirror
+  pass). A new uniform that changes within a view must be written outside the cached blocks.
+- `writesMotionVectors(): bool` says whether the frame being built needs the previous model matrices (TAA or a
+  temporal upscaler the backend can run).
+- Profiler sections (only with the profiler on; no clock is read per draw otherwise): `render3d.submit.`
+  `opaque_sort`, `frame_uniforms`, `light_prep`, `variant_switch`, `scene_copy`, `storage_draw`,
+  `opaque.native_draw`, `transparent.native_draw`. Counts sit in the same table: `render3d.count.bind.<pass>`,
+  `render3d.count.transparent_draw.<kind>` and `render3d.count.frame_uniforms_reused` are call counts;
+  `render3d.count.point_lights` / `point_cubes_drawn` / `point_cubes_reused` record 1 ms per item.
 
 ### Performance contract for pull requests
 

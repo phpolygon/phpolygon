@@ -46,6 +46,7 @@ use PHPolygon\Rendering\Quality\ShadowCascades;
 use PHPolygon\Rendering\Quality\ShaderQuality;
 use PHPolygon\Rendering\Quality\UpscalerDispatch;
 use PHPolygon\Rendering\Shadow\PointShadowPlanner;
+use PHPolygon\Rendering\Shadow\PointShadowReach;
 use PHPolygon\Rendering\Shadow\PointShadowSlot;
 use PHPolygon\Rendering\Shadow\ShadowCasterGrid;
 use VioContext;
@@ -573,14 +574,18 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
     private bool $pointShadowArrayDirty = false;
     /** @var list<PointShadowSlot> The lights holding a cube this frame (array mode). */
     private array $pointShadowSlots = [];
-    /** Cubes rendered / reused in the last frame (array mode), for tests and the profiler. */
+    /** Cubes rendered / reused in the last frame, for tests and the profiler. */
     private int $pointShadowRendered = 0;
     private int $pointShadowReused = 0;
+    /** What the single cube shows (PHPOLYGON_PERF_POINT_REACH); null = redraw. */
+    private ?string $pointShadowSignature = null;
+    /** Per-instance reach of the batch casters (PHPOLYGON_PERF_POINT_REACH). */
+    private ?PointShadowReach $pointShadowReach = null;
     /**
      * The frame's individual local-light casters, kept while the same matrices come again:
-     * [mesh id, matrix, sway, dapple, token] per caster and the grid over their spheres.
+     * [mesh id, matrix, sway, dapple, token, material id] per caster and the grid over their spheres.
      *
-     * @var list<array{0: string, 1: Mat4, 2: bool, 3: float, 4: string}>
+     * @var list<array{0: string, 1: Mat4, 2: bool, 3: float, 4: string, 5: string}>
      */
     private array $pointCasterRecords = [];
     private ?ShadowCasterGrid $pointCasterGrid = null;
@@ -1058,6 +1063,19 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
      * view-projection, whether the history is valid); null when no temporal
      * technique ran this frame. Test / diagnostic hook.
      */
+    /**
+     * Whether the frame about to be built needs the previous model matrices: TAA or a
+     * temporal upscaler is selected and this backend can run it (runtime state, so a
+     * tier the machine cannot run answers false). May answer true for a frame that ends
+     * up without the temporal path (an override shader, a failed compile); never false
+     * for one that has it. Cheap and without side effects on the frame: callable while
+     * the command list is built.
+     */
+    public function writesMotionVectors(): bool
+    {
+        return $this->temporalRequested() && $this->temporalSupported();
+    }
+
     public function temporalFrame(): ?Quality\TemporalFrame
     {
         return $this->temporalFrame;
@@ -1321,6 +1339,13 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         if (!$this->motionThisFrame || $frame === null) {
             return;
         }
+        if ($this->perfProgramCache && $this->programHolds('motion')) {
+            // Only the flag a moved draw raised is put back.
+            vio_set_uniform($this->ctx, 'u_has_prev', 0);
+            $this->lastHasPrev = 0;
+            return;
+        }
+        $this->markProgram('motion');
         $renderW = max(1, $this->mrtWidth);
         $displayW = max(1, $this->backbufferWidth);
         $this->setUniforms([
@@ -1782,11 +1807,17 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             $this->ensureWhiteTexture();
             $tex = $this->whiteTexture;
         }
+        $uniforms = !($this->perfProgramCache && $this->programHolds('sdfao'));
+        $this->markProgram('sdfao');
         if ($tex !== null) {
             vio_bind_texture($this->ctx, $tex, self::SDF_AO_SAMPLER_SLOT);
-            vio_set_uniform($this->ctx, 'u_sdf_ao_map', self::SDF_AO_SAMPLER_SLOT);
+            if ($uniforms) {
+                vio_set_uniform($this->ctx, 'u_sdf_ao_map', self::SDF_AO_SAMPLER_SLOT);
+            }
         }
-        vio_set_uniform($this->ctx, 'u_sdf_ao_enabled', $enabled ? 1.0 : 0.0);
+        if ($uniforms) {
+            vio_set_uniform($this->ctx, 'u_sdf_ao_enabled', $enabled ? 1.0 : 0.0);
+        }
     }
 
     /**
@@ -4595,6 +4626,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         $this->warmShaders();
         $this->frameInstanceData = new \WeakMap();
         $this->sweepUnregisteredMeshes();
+        $this->beginSubmitFrame();
 
         // Instanced shadow proxies (DrawMeshInstanced::$shadowOnly) exist for the
         // shadow passes alone: collectShadowDraws() reads $commandList itself, every
@@ -4775,6 +4807,10 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         $this->sceneColorCopied = false;
         $this->instanceParamsThisFrame = ProcModeShaderRegistry::instanceParamsEnabled();
         $this->variantUniformsUploaded = [];
+        if ($this->profiling) {
+            // A count, not a time: one point light shows as 1 ms in the section totals.
+            PerfProfiler::record('render3d.count.point_lights', count($pointLights) * 1_000_000);
+        }
         // New materials may need a left-out path: rebuild before anything is drawn.
         $this->refreshAutoOmissions(true);
         // A changed point light budget changes which way the mesh programs are built.
@@ -4970,6 +5006,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
 
         // --- Pass 2: Opaque geometry ---
         PerfProfiler::begin('render3d.submit.opaque');
+        $this->nativeNs = 0;
         // Collect opaque-eligible draws (resolving each material ONCE) and sort by
         // (materialId, meshId) so identical draws cluster — that makes the per-draw
         // material-uniform / mesh-AABB dedup in drawMeshCommand effective (a sorted
@@ -4977,7 +5014,9 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         // draw). Opaque is depth-buffer order-independent (VIO_BLEND_NONE) up to
         // equal depth, see OpaqueDrawOrder. Sorted before the first pipeline bind:
         // a reactive opaque material opens the reactive attachment for the pass.
+        PerfProfiler::begin('render3d.submit.opaque_sort');
         $opaque = OpaqueDrawOrder::sort($viewCommands, $this->motionThisFrame, $this->reactiveOpaqueThisFrame);
+        PerfProfiler::end();
         $this->prepassThisFrame = $this->settings->depthPrepass && !$this->variantsThisFrame;
         $this->collectRayTracedScene($commands);
         $this->bindPipeline('opaque');
@@ -5058,6 +5097,9 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         }
         $this->drawMeshletRun($meshletDraws, 'opaque');
         $this->drawSkinnedOpaque();
+        if ($this->profiling) {
+            PerfProfiler::record('render3d.submit.opaque.native_draw', $this->nativeNs);
+        }
         PerfProfiler::end();
         $this->gpuMark('opaque');
         if ($this->froxelThisFrame) {
@@ -5066,7 +5108,9 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
 
         // --- Pass 3: Transparent geometry ---
         PerfProfiler::begin('render3d.submit.transparent');
+        $this->nativeNs = 0;
         $this->sceneVariant = ProcModeShaderRegistry::BASE_VARIANT;
+        PerfProfiler::begin('render3d.submit.scene_copy');
         if (ProcModeShaderRegistry::sceneDepthRequired()) {
             $this->captureSceneDepth($hdrTarget, $sceneViewportW, $sceneViewportH);
             $this->variantUniformsUploaded = [];
@@ -5075,6 +5119,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             $this->captureSceneColor($hdrTarget, $sceneViewportW, $sceneViewportH);
             $this->variantUniformsUploaded = [];
         }
+        PerfProfiler::end();
         // Visible spot-light beams: additive, over the opaque scene, under the glass.
         $this->renderLightCones($lightCones, $hdrTarget, $sceneViewportW, $sceneViewportH);
         $this->bindPipeline('transparent');
@@ -5113,13 +5158,19 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             if ($material === null || $material->alpha >= 1.0) {
                 continue;
             }
+            // The cull of this draw's first pipeline, known before a variant switch so the
+            // switch can bind it right away (PHPOLYGON_PERF_PROGRAM_CACHE).
+            $oneSided = $this->isOneSidedFlat($cmd->meshId);
+            $firstCull = $oneSided ? VIO_CULL_NONE : VIO_CULL_FRONT;
+            $boundFirstCull = false;
             if ($this->wantsVariantSwitch($material)) {
-                $this->selectVariant($material, $cmd->materialId);
+                $boundFirstCull = $this->selectVariant($material, $cmd->materialId, $this->perfProgramCache ? $firstCull : null);
             }
             if ($waterToGbuffer) {
                 $pass = $this->isReflectiveTransparent($cmd->materialId) ? 'transparent_water' : 'transparent';
                 if ($pass !== $transparentPass) {
-                    $this->bindPipeline($pass);
+                    $bound = $this->bindPipeline($pass, cull: $this->perfProgramCache ? $firstCull : VIO_CULL_NONE);
+                    $boundFirstCull = $this->perfProgramCache && $bound;
                     $transparentPass = $pass;
                 }
             }
@@ -5132,13 +5183,15 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             // every closed mesh the back-to-front order the sorter gives whole
             // draws. A flat one-sided mesh (pane, quad, particle) has nothing
             // to order and keeps one unculled draw.
-            if ($this->isOneSidedFlat($cmd->meshId)) {
+            if ($oneSided) {
                 if ($this->currentSceneCull !== VIO_CULL_NONE) {
                     $this->bindPipeline($transparentPass, cull: VIO_CULL_NONE, keepDrawState: true);
                 }
                 $this->drawTransparentCommand($cmd, $material);
             } else {
-                $this->bindPipeline($transparentPass, cull: VIO_CULL_FRONT, keepDrawState: true);
+                if (!$boundFirstCull) {
+                    $this->bindPipeline($transparentPass, cull: VIO_CULL_FRONT, keepDrawState: true);
+                }
                 $this->drawTransparentCommand($cmd, $material);
                 $this->bindPipeline($transparentPass, cull: VIO_CULL_BACK, keepDrawState: true);
                 $this->drawTransparentCommand($cmd, $material);
@@ -5148,6 +5201,9 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             $this->bindPipeline($transparentPass);
         }
         $this->drawSkinnedTransparent();
+        if ($this->profiling) {
+            PerfProfiler::record('render3d.submit.transparent.native_draw', $this->nativeNs);
+        }
         PerfProfiler::end();
         $this->gpuMark('transparent');
 
@@ -6703,7 +6759,13 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         return $this->variantsThisFrame || $this->profilesThisFrame || $this->sceneVariant !== $this->frameBaseVariant || self::needsCutout($material);
     }
 
-    private function selectVariant(Material $material, string $materialId): void
+    /**
+     * Bind the program $material draws with, if it is not the bound one, and give it the
+     * frame's inputs. $cull is the cull mode the caller draws with next (null: the bound one).
+     *
+     * @return bool true when a pipeline with that cull mode was bound here
+     */
+    private function selectVariant(Material $material, string $materialId, ?int $cull = null): bool
     {
         $variant = $material->grass
             ? ProcModeShaderRegistry::BASE_VARIANT
@@ -6729,7 +6791,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             $variant .= self::CUTOUT_SUFFIX;
         }
         if ($variant === $this->sceneVariant) {
-            return;
+            return false;
         }
         if (!$this->ensureVariantCompiled($variant)) {
             // A grid-less twin that does not compile falls back to the program with the grid
@@ -6740,13 +6802,15 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             }
             $variant = $withGrid !== $variant && $this->ensureVariantCompiled($withGrid) ? $withGrid : ProcModeShaderRegistry::BASE_VARIANT;
             if ($variant === $this->sceneVariant) {
-                return;
+                return false;
             }
         }
+        PerfProfiler::begin('render3d.submit.variant_switch');
         $this->sceneVariant = $variant;
-        $this->bindPipeline($this->currentScenePass, cull: $this->currentSceneCull);
+        $bound = $this->bindPipeline($this->currentScenePass, cull: $cull ?? $this->currentSceneCull);
         if ($this->sceneUniformInputs === null) {
-            return;
+            PerfProfiler::end();
+            return $bound;
         }
         [$frameState, $hasShadowMap, $dirLights] = $this->sceneUniformInputs;
         if (!isset($this->variantUniformsUploaded[$variant])) {
@@ -6758,6 +6822,9 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         $this->uploadSdfAoUniforms();
         $this->uploadSnippetInputs();
         $this->uploadMotionUniforms();
+        PerfProfiler::end();
+
+        return $bound;
     }
 
     /** The program of $variant with the light grid: a `+nogrid` suffix dropped, a base twin turned back into the base program. */
@@ -6969,6 +7036,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         }
 
         if (!isset($this->pipelineCache[$key])) {
+            $shader = null;
             if ($mrt) {
                 // mrtEnabledThisFrame() guarantees the 'default' shader is active
                 // and its MRT twin compiled. Attachments 0-2 are colour (alpha
@@ -7016,6 +7084,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
                     $cfg['topology'] = VIO_PATCHES;
                     $cfg['patch_vertices'] = 3;
                 }
+                $shader = $cfg['shader'];
                 $pipeline = $this->createPipeline($cfg);
             } else {
                 $programId = isset($this->shaderCache[$shaderId . $variantSuffix]) ? $shaderId . $variantSuffix : 'default';
@@ -7041,9 +7110,17 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             }
 
             $this->pipelineCache[$key] = $pipeline;
+            if ($shader !== null) {
+                $this->pipelineShaders ??= new \WeakMap();
+                $this->pipelineShaders[$pipeline] = $shader;
+            }
         }
 
         vio_bind_pipeline($this->ctx, $this->pipelineCache[$key]);
+        $this->boundSceneShader = $this->pipelineShaders[$this->pipelineCache[$key]] ?? null;
+        if ($this->profiling) {
+            PerfProfiler::record('render3d.count.bind.' . $pass, 0);
+        }
         if (!$storageInstances) {
             $this->currentScenePass = $pass;
             $this->currentSceneCull = $cull;
@@ -7093,6 +7170,82 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         $this->lastGbufferWrite = null;
         $this->lastHasPrev = null;
         $this->lastDrawParams = null;
+        $this->boundTexturesFor = null;
+    }
+
+    // ----------------------------------------------------------------
+    // CPU submit: kill switches, profiling and what each program already holds
+    // ----------------------------------------------------------------
+
+    /*
+     * php-vio keeps uniforms (sampler units included) per shader object, and texture /
+     * storage-buffer binds per context. So a program that got a frame's values for a view
+     * keeps them across program switches, while the binds are issued again every time.
+     * Each of the switches below is on unless its variable is 0.
+     */
+
+    /** PHPOLYGON_PERF_UNIFORM_CACHE: light preparation once per view, frame uniforms once per program and view. */
+    private bool $perfUniformCache = true;
+    /** PHPOLYGON_PERF_PROGRAM_CACHE: the same for storage / skinned draws and the shadow, AO, snippet and motion blocks. */
+    private bool $perfProgramCache = true;
+    /** PHPOLYGON_PERF_TEXTURE_SKIP: single meshes keep the textures of a run of one material, like instanced ones. */
+    private bool $perfTextureSkip = true;
+    /** PHPOLYGON_PERF_POINT_REACH: point shadow cubes are signed per instance in reach, the single cube is reused too. */
+    private bool $perfPointReach = true;
+    /** PerfProfiler::isActive(), read once per frame: no clock is read per draw while off. */
+    private bool $profiling = false;
+    /** Time inside the native draw calls of the running scene pass (profiling only). */
+    private int $nativeNs = 0;
+    /** Bumped at every frame start and whenever the view of the scene passes changes (mirrors). */
+    private int $uniformEpoch = 0;
+    private ?\VioShader $boundSceneShader = null;
+    /** @var \WeakMap<\VioPipeline, \VioShader>|null */
+    private ?\WeakMap $pipelineShaders = null;
+    /** @var \WeakMap<\VioShader, array<string, string>>|null program => block => stamp it was uploaded with */
+    private ?\WeakMap $programUploads = null;
+    /** @var array{0: int, 1: list<AddPointLight>}|null epoch, point lights nearest first */
+    private ?array $sortedPointLights = null;
+    /** The epoch whose lights the light grid buffers were last built or confirmed for. */
+    private int $lightGridEpoch = -1;
+
+    private function beginSubmitFrame(): void
+    {
+        $this->profiling = PerfProfiler::isActive();
+        $this->perfUniformCache = getenv('PHPOLYGON_PERF_UNIFORM_CACHE') !== '0';
+        $this->perfProgramCache = getenv('PHPOLYGON_PERF_PROGRAM_CACHE') !== '0';
+        $this->perfTextureSkip = getenv('PHPOLYGON_PERF_TEXTURE_SKIP') !== '0';
+        $this->perfPointReach = getenv('PHPOLYGON_PERF_POINT_REACH') !== '0';
+        $this->pointShadowReach?->beginFrame();
+        $this->uniformEpoch++;
+    }
+
+    /** What an upload to the bound program depends on: the view of this frame and the variant's clock. */
+    private function uniformStamp(): string
+    {
+        return $this->uniformEpoch . ':' . $this->sceneVariant;
+    }
+
+    private function programHolds(string $block): bool
+    {
+        $shader = $this->boundSceneShader;
+
+        return $shader !== null && ($this->programUploads[$shader][$block] ?? null) === $this->uniformStamp();
+    }
+
+    private function markProgram(string $block): void
+    {
+        $shader = $this->boundSceneShader;
+        if ($shader === null) {
+            return;
+        }
+        $this->programUploads ??= new \WeakMap();
+        $blocks = $this->programUploads[$shader] ?? [];
+        $blocks[$block] = $this->uniformStamp();
+        // The snippet parameters go on top of the frame uniforms: rewritten after those.
+        if ($block === 'frame') {
+            unset($blocks['snippet']);
+        }
+        $this->programUploads[$shader] = $blocks;
     }
 
     // ----------------------------------------------------------------
@@ -9211,6 +9364,8 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
      */
     private function uploadSsaoUniforms(): void
     {
+        $uniforms = !($this->perfProgramCache && $this->programHolds('ssao'));
+        $this->markProgram('ssao');
         // MRT path: the AO map does not exist yet (SSAO runs after the geometry
         // and compositeMrt() applies it). u_ssao_enabled then means "real SSAO
         // will be applied" so mesh3d.frag skips its curvature-AO fallback; the
@@ -9219,10 +9374,14 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             $this->ensureWhiteTexture();
             if ($this->whiteTexture !== null) {
                 vio_bind_texture($this->ctx, $this->whiteTexture, self::SSAO_SAMPLER_SLOT);
-                vio_set_uniform($this->ctx, 'u_ssao_map', self::SSAO_SAMPLER_SLOT);
+                if ($uniforms) {
+                    vio_set_uniform($this->ctx, 'u_ssao_map', self::SSAO_SAMPLER_SLOT);
+                }
             }
-            vio_set_uniform($this->ctx, 'u_ssao_enabled', $this->ssaoEnabledThisFrame() ? 1 : 0);
-            vio_set_uniform($this->ctx, 'u_ssao_uv_flip_y', 1.0);
+            if ($uniforms) {
+                vio_set_uniform($this->ctx, 'u_ssao_enabled', $this->ssaoEnabledThisFrame() ? 1 : 0);
+                vio_set_uniform($this->ctx, 'u_ssao_uv_flip_y', 1.0);
+            }
             return;
         }
 
@@ -9237,7 +9396,12 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
 
         if ($aoTex !== null) {
             vio_bind_texture($this->ctx, $aoTex, self::SSAO_SAMPLER_SLOT);
-            vio_set_uniform($this->ctx, 'u_ssao_map', self::SSAO_SAMPLER_SLOT);
+            if ($uniforms) {
+                vio_set_uniform($this->ctx, 'u_ssao_map', self::SSAO_SAMPLER_SLOT);
+            }
+        }
+        if (!$uniforms) {
+            return;
         }
         vio_set_uniform($this->ctx, 'u_ssao_enabled', $enabled ? 1 : 0);
         // u_ssao_uv_flip_y is no longer read by mesh3d.frag — the AO map is now
@@ -9499,10 +9663,15 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
      */
     private function uploadShadowUniforms(bool $hasShadowMap, array $dirLights): void
     {
-        vio_set_uniform($this->ctx, 'u_has_shadow_map', $hasShadowMap ? 1 : 0);
-        vio_set_uniform($this->ctx, 'u_csm_count', count($this->cascadeSizes));
-        $this->uploadSpotShadowUniforms();
-        $this->uploadPointShadowUniforms();
+        // The maps are bound on every call; the values only for a program that lacks them.
+        $uniforms = !($this->perfProgramCache && $this->programHolds('shadow'));
+        $this->markProgram('shadow');
+        if ($uniforms) {
+            vio_set_uniform($this->ctx, 'u_has_shadow_map', $hasShadowMap ? 1 : 0);
+            vio_set_uniform($this->ctx, 'u_csm_count', count($this->cascadeSizes));
+        }
+        $this->uploadSpotShadowUniforms($uniforms);
+        $this->uploadPointShadowUniforms($uniforms);
 
         if (!$hasShadowMap || empty($this->cascadeShadowTargets)) {
             // No real shadow map this frame, but mesh3d.frag.glsl still
@@ -9519,10 +9688,12 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
                 foreach ([6, 8, 9] as $unit) {
                     vio_bind_texture($this->ctx, $dummyTex, $unit);
                 }
-                vio_set_uniform($this->ctx, 'u_csm_map_0',  6);
-                vio_set_uniform($this->ctx, 'u_csm_map_1',  8);
-                vio_set_uniform($this->ctx, 'u_csm_map_2',  9);
-                vio_set_uniform($this->ctx, 'u_shadow_map', 6);
+                if ($uniforms) {
+                    vio_set_uniform($this->ctx, 'u_csm_map_0',  6);
+                    vio_set_uniform($this->ctx, 'u_csm_map_1',  8);
+                    vio_set_uniform($this->ctx, 'u_csm_map_2',  9);
+                    vio_set_uniform($this->ctx, 'u_shadow_map', 6);
+                }
             }
             return;
         }
@@ -9550,13 +9721,18 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
                 $this->ensureDummyShadowTarget();
                 if ($this->dummyShadowTarget !== null) {
                     vio_bind_texture($this->ctx, vio_render_target_texture($this->dummyShadowTarget), $unusedUnit);
-                    vio_set_uniform($this->ctx, "u_csm_map_{$cIdx}", $unusedUnit);
+                    if ($uniforms) {
+                        vio_set_uniform($this->ctx, "u_csm_map_{$cIdx}", $unusedUnit);
+                    }
                 }
                 continue;
             }
             $tex = vio_render_target_texture($target);
             $unit = $cascadeUnits[$cIdx];
             vio_bind_texture($this->ctx, $tex, $unit);
+            if (!$uniforms) {
+                continue;
+            }
 
             $lsm = $matrix->toArray();
             if ($flipY) {
@@ -9673,6 +9849,8 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
 
             return;
         }
+        $this->pointShadowRendered = 0;
+        $this->pointShadowReused = 0;
         if ($this->settings->pointShadowLights < 1) {
             return;
         }
@@ -9705,8 +9883,31 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             $this->pointShadowTarget = $rt;
             $this->pointShadowCube = $cube;
             $this->pointShadowRes = $res;
+            $this->pointShadowSignature = null;
         }
         $pointTarget = $this->pointShadowTarget;
+        // Kept while the light and what is in its reach stay the same; never with
+        // something in reach whose shadow moves on its own (sway, dapple, instance motion).
+        $signature = null;
+        if ($this->perfPointReach) {
+            $batches = $this->collectPointCasters($commandList);
+            $batchMemo = [];
+            $skinMemo = [];
+            $casters = $this->pointShadowCasters($batches, $light->position, $light->radius, $batchMemo, $skinMemo, (string) hrtime(true));
+            if (!$casters['animated']) {
+                $signature = md5(sprintf('%.4F,%.4F,%.4F|%.4F|%d|', $light->position->x, $light->position->y, $light->position->z, $light->radius, $res) . $casters['tokens']);
+                if ($signature === $this->pointShadowSignature) {
+                    $this->pointShadowReused = 1;
+                    $this->countPointShadows();
+                    $this->pointShadowPos = $light->position;
+                    $this->pointShadowFar = $light->radius;
+                    return;
+                }
+            }
+        }
+        $this->pointShadowSignature = $signature;
+        $this->pointShadowRendered = 1;
+        $this->countPointShadows();
         $draws = $this->frameLocalShadowDraws ??= $this->collectShadowDraws($commandList, true);
 
         $proj = Mat4::perspective(M_PI / 2.0, 1.0, self::POINT_SHADOW_NEAR, $light->radius);
@@ -9845,40 +10046,15 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         $this->pointShadowSlots = $slots;
 
         $batches = $this->collectPointCasters($commandList);
-        $grid = $this->pointCasterGrid;
-        $batchTokens = [];
-        $skinTokens = [];
+        $batchMemo = [];
+        $skinMemo = [];
         $frameToken = (string) hrtime(true);
         PerfProfiler::begin('render3d.shadow.point');
         foreach ($slots as $slot) {
             $pos = $slot->light->position;
             $radius = $slot->light->radius;
-            $indices = $grid?->query($pos->x, $pos->y, $pos->z, $radius) ?? [];
-            $tokens = '';
-            foreach ($indices as $i) {
-                $tokens .= $this->pointCasterRecords[$i][4] . ';';
-            }
-            $sphere = [[$pos->x, $pos->y, $pos->z, $radius]];
-            $inSphere = [];
-            foreach ($batches as $bi => [$cmd, $mat]) {
-                if (!$this->batchCuller->reachesSpheres($cmd, $sphere)) {
-                    continue;
-                }
-                [$data, $count, $first] = $this->resolveInstanceData($cmd->meshId, $mat, $cmd);
-                $batchTokens[$bi] ??= self::pointShadowBatchToken($cmd, $data, $count, $frameToken);
-                $tokens .= $batchTokens[$bi];
-                $inSphere[] = [$cmd, $mat, $data, $count, $first];
-            }
-            // Skinned casters: their pose is part of what the cube shows.
-            $skinned = [];
-            foreach ($this->skinDraws as $si => $skin) {
-                if (!$skin['cmd']->castShadows || !$this->skinCommandReachesSphere($skin['cmd'], $pos, $radius)) {
-                    continue;
-                }
-                $skinTokens[$si] ??= self::pointShadowSkinToken($skin['cmd'], $skin['material']);
-                $tokens .= $skinTokens[$si];
-                $skinned[] = $si;
-            }
+            ['tokens' => $tokens, 'indices' => $indices, 'batches' => $inSphere, 'skinned' => $skinned]
+                = $this->pointShadowCasters($batches, $pos, $radius, $batchMemo, $skinMemo, $frameToken);
             $signature = md5(sprintf('%s|%.3f|%d|%d|', $slot->key, $radius, $slot->size, $face) . $tokens);
             if ($planner->isCurrent($slot->slot, $signature)) {
                 $this->pointShadowReused++;
@@ -9910,6 +10086,118 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         }
         vio_unbind_render_target($this->ctx);
         PerfProfiler::end();
+        $this->countPointShadows();
+    }
+
+    private function countPointShadows(): void
+    {
+        if ($this->profiling) {
+            // Counts, not times: one cube shows as 1 ms in the section totals.
+            PerfProfiler::record('render3d.count.point_cubes_drawn', $this->pointShadowRendered * 1_000_000);
+            PerfProfiler::record('render3d.count.point_cubes_reused', $this->pointShadowReused * 1_000_000);
+        }
+    }
+
+    /**
+     * What one shadowed point light has in reach and the signature of it. With
+     * PHPOLYGON_PERF_POINT_REACH a batch and a skinned command are signed by their
+     * instances in reach only (the draw lists stay whole), and every caster by its
+     * mesh version; 'animated' then says whether a shadow in reach moves although
+     * the signature does not change.
+     *
+     * @param list<array{0: DrawMeshInstanced, 1: Material}> $batches from collectPointCasters()
+     * @param array<int, array{data: string|\VioInstanceBuffer, count: int, first: int, reach: ?string, token: ?string}> $batchMemo per frame, filled here
+     * @param array<int, string> $skinMemo per frame, filled here
+     * @return array{tokens: string, indices: list<int>, batches: list<array{0: DrawMeshInstanced, 1: Material, 2: string|\VioInstanceBuffer, 3: int, 4: int}>, skinned: list<int>, animated: bool}
+     */
+    private function pointShadowCasters(array $batches, Vec3 $pos, float $radius, array &$batchMemo, array &$skinMemo, string $frameToken): array
+    {
+        $byInstance = $this->perfPointReach && getenv('PHPOLYGON_NO_CULL') !== '1';
+        $wind = $this->windIntensity * $this->foliageMotion;
+        $motion = $this->instanceMotionSeconds > 0.0 && ProcModeShaderRegistry::instanceParamsEnabled();
+        $reach = $this->pointShadowReach ??= new PointShadowReach();
+        $animated = false;
+        $indices = $this->pointCasterGrid?->query($pos->x, $pos->y, $pos->z, $radius) ?? [];
+        $tokens = '';
+        foreach ($indices as $i) {
+            $tokens .= $this->pointCasterRecords[$i][4]
+                . ($this->perfPointReach ? '#' . MeshRegistry::version($this->pointCasterRecords[$i][0]) : '') . ';';
+        }
+        if ($this->perfPointReach) {
+            // Sway and dapple move a shadow on their own; a swaying caster may also lean into reach.
+            foreach ($this->pointCasterRecords as [$meshId, $matrix, $sway, $dapple]) {
+                $sways = $sway && $wind != 0.0;
+                if (!$sways && $dapple <= 0.0) {
+                    continue;
+                }
+                $meshRadius = BatchBounds::meshRadius($meshId);
+                $m = $matrix->toArray();
+                $r = ($meshRadius ?? INF) * MeshBounds::maxAxisScale($matrix);
+                if (PointShadowReach::reaches($m[12], $m[13], $m[14], $r, $pos->x, $pos->y, $pos->z, $radius, $sways ? $wind : 0.0)) {
+                    $animated = true;
+                    break;
+                }
+            }
+        }
+
+        $sphere = [[$pos->x, $pos->y, $pos->z, $radius]];
+        $inSphere = [];
+        foreach ($batches as $bi => [$cmd, $mat]) {
+            if (!$this->batchCuller->reachesSpheres($cmd, $sphere)) {
+                continue;
+            }
+            if (!isset($batchMemo[$bi])) {
+                [$data, $count, $first] = $this->resolveInstanceData($cmd->meshId, $mat, $cmd);
+                $key = null;
+                if ($byInstance) {
+                    $bytes = is_string($data) ? $data : $cmd->packedMatrices;
+                    $key = $reach->batch($bytes, $count, BatchBounds::meshRadius($cmd->meshId));
+                    if ($key !== null && $motion && $reach->movesBetweenTicks($key)) {
+                        $key = null;
+                    }
+                }
+                $batchMemo[$bi] = ['data' => $data, 'count' => $count, 'first' => $first, 'reach' => $key, 'token' => null];
+            }
+            ['data' => $data, 'count' => $count, 'first' => $first, 'reach' => $key] = $batchMemo[$bi];
+            $inSphere[] = [$cmd, $mat, $data, $count, $first];
+            $dapple = max(0.0, min(1.0, $mat->shadowDapple));
+            $look = $this->perfPointReach
+                ? '#' . MeshRegistry::version($cmd->meshId) . ($mat->foliageWind ? '|s' : '') . '|' . $dapple . ';'
+                : '';
+            if ($key !== null) {
+                $part = $reach->token($key, $pos->x, $pos->y, $pos->z, $radius, $mat->foliageWind ? $wind : 0.0);
+                if ($part === '') {
+                    continue;
+                }
+                $tokens .= $cmd->meshId . ':' . $part . $look;
+            } else {
+                $batchMemo[$bi]['token'] ??= self::pointShadowBatchToken($cmd, $data, $count, $frameToken);
+                $tokens .= $batchMemo[$bi]['token'] . $look;
+                $animated = $animated || $motion;
+            }
+            $animated = $animated || ($mat->foliageWind && $wind != 0.0) || $dapple > 0.0;
+        }
+
+        // Skinned casters: their pose is part of what the cube shows.
+        $skinned = [];
+        foreach ($this->skinDraws as $si => $skin) {
+            if (!$skin['cmd']->castShadows) {
+                continue;
+            }
+            $instances = $this->skinInstancesReaching($skin['cmd'], $pos, $radius);
+            if ($instances === []) {
+                continue;
+            }
+            if ($byInstance) {
+                $tokens .= self::pointShadowSkinToken($skin['cmd'], $skin['material'], $instances);
+            } else {
+                $skinMemo[$si] ??= self::pointShadowSkinToken($skin['cmd'], $skin['material']);
+                $tokens .= $skinMemo[$si];
+            }
+            $skinned[] = $si;
+        }
+
+        return ['tokens' => $tokens, 'indices' => $indices, 'batches' => $inSphere, 'skinned' => $skinned, 'animated' => $animated];
     }
 
     /**
@@ -9938,7 +10226,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
                 }
                 if ($same) {
                     $old = $this->pointCasterRecords[$n] ?? null;
-                    if ($old === null || $old[1] !== $cmd->modelMatrix || $old[0] !== $cmd->meshId) {
+                    if ($old === null || $old[1] !== $cmd->modelMatrix || $old[0] !== $cmd->meshId || $old[5] !== $cmd->materialId) {
                         $same = false;
                     }
                 }
@@ -9965,7 +10253,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
                 $sway = $this->swaysInShadow($cmd->materialId);
                 $dapple = $this->shadowDappleOf($cmd->materialId);
                 $token = $this->matrixTokens[$cmd->modelMatrix] ??= dechex(crc32(pack('f*', ...$cmd->modelMatrix->toArray())));
-                $built[] = [$cmd->meshId, $cmd->modelMatrix, $sway, $dapple, $cmd->meshId . ($sway ? '|s' : '') . ($dapple > 0.0 ? '|d' . $dapple : '') . '@' . $token];
+                $built[] = [$cmd->meshId, $cmd->modelMatrix, $sway, $dapple, $cmd->meshId . ($sway ? '|s' : '') . ($dapple > 0.0 ? '|d' . $dapple : '') . '@' . $token, $cmd->materialId];
                 $sphere = MeshBounds::worldSphere($cmd->meshId, $cmd->modelMatrix);
                 if ($sphere === null) {
                     $grid->add($i, INF, 0.0, 0.0, INF);
@@ -10001,15 +10289,27 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         return $cmd->meshId . ':' . $count . ':' . $content . ';';
     }
 
-    /** What a skinned caster contributes to a cube's signature: mesh, cut-out look, instances and poses. */
-    private static function pointShadowSkinToken(DrawSkinnedMesh $cmd, Material $material): string
+    /**
+     * What a skinned caster contributes to a cube's signature: mesh, cut-out look, instances and poses.
+     *
+     * @param list<int>|null $instances only these instances and their poses; null = the whole command
+     */
+    private static function pointShadowSkinToken(DrawSkinnedMesh $cmd, Material $material, ?array $instances = null): string
     {
         $bytes = '';
-        foreach ($cmd->palettes as $palette) {
-            $bytes .= is_string($palette) ? $palette : SkinnedMeshData::packPalette($palette);
-        }
-        foreach ($cmd->models as $i => $model) {
-            $bytes .= pack('g16', ...$model->toArray()) . pack('V', $cmd->paletteOf($i));
+        if ($instances === null) {
+            foreach ($cmd->palettes as $palette) {
+                $bytes .= is_string($palette) ? $palette : SkinnedMeshData::packPalette($palette);
+            }
+            foreach ($cmd->models as $i => $model) {
+                $bytes .= pack('g16', ...$model->toArray()) . pack('V', $cmd->paletteOf($i));
+            }
+        } else {
+            foreach ($instances as $i) {
+                $palette = $cmd->palettes[$cmd->paletteOf($i)] ?? [];
+                $bytes .= pack('g16', ...$cmd->models[$i]->toArray())
+                    . (is_string($palette) ? $palette : SkinnedMeshData::packPalette($palette));
+            }
         }
 
         return $cmd->meshId . '#' . SkinnedMeshRegistry::version($cmd->meshId) . ':' . $material->alphaCutoff . ':' . $material->albedoTexture
@@ -10053,8 +10353,9 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
     }
 
     /**
-     * What the point shadow pass did in the last frame in array mode: lights holding a
-     * cube, cubes drawn, cubes kept from earlier frames. For tests and diagnostics.
+     * What the point shadow pass did in the last frame: lights holding a cube (array mode;
+     * 0 with the single cube), cubes drawn, cubes kept from earlier frames. For tests and
+     * diagnostics.
      *
      * @return array{lights: int, rendered: int, reused: int}
      */
@@ -10064,11 +10365,14 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
     }
 
     /** The shadowed point lights' cubes on their unit and the slot data (count 0 = none this frame). */
-    private function uploadPointShadowArrayUniforms(): void
+    private function uploadPointShadowArrayUniforms(bool $uniforms = true): void
     {
         $slots = $this->pointShadowArray !== null ? $this->pointShadowSlots : [];
         if ($this->pointShadowArray !== null) {
             vio_bind_texture($this->ctx, vio_render_target_texture($this->pointShadowArray), self::POINT_SHADOW_UNIT);
+        }
+        if (!$uniforms) {
+            return;
         }
         vio_set_uniform($this->ctx, 'u_point_shadow_array', self::POINT_SHADOW_UNIT);
         vio_set_uniform($this->ctx, 'u_point_shadow_count', count($slots));
@@ -10085,13 +10389,13 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
     }
 
     /** The point shadow cube on its unit (u_point_shadow_on 0 with a 1x1 white cube otherwise). */
-    private function uploadPointShadowUniforms(): void
+    private function uploadPointShadowUniforms(bool $uniforms = true): void
     {
         if (!ProcModeShaderRegistry::pointShadowAvailable()) {
             return;
         }
         if ($this->pointShadowArrayMode()) {
-            $this->uploadPointShadowArrayUniforms();
+            $this->uploadPointShadowArrayUniforms($uniforms);
 
             return;
         }
@@ -10103,6 +10407,9 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         ]) ?: null);
         if ($cube !== null) {
             vio_bind_cubemap($this->ctx, $cube, self::POINT_SHADOW_UNIT);
+        }
+        if (!$uniforms) {
+            return;
         }
         vio_set_uniform($this->ctx, 'u_point_shadow_map', self::POINT_SHADOW_UNIT);
         vio_set_uniform($this->ctx, 'u_point_shadow_on', $on ? 1.0 : 0.0);
@@ -10126,16 +10433,21 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
     }
 
     /** The spot shadow map on its unit, or the 1x1 dummy depth target with index -1. */
-    private function uploadSpotShadowUniforms(): void
+    private function uploadSpotShadowUniforms(bool $uniforms = true): void
     {
         if ($this->spotShadowIndex >= 0 && $this->spotShadowTarget !== null) {
             vio_bind_texture($this->ctx, vio_render_target_texture($this->spotShadowTarget), self::SPOT_SHADOW_UNIT);
-            vio_set_uniform($this->ctx, 'u_spot_shadow_matrix', $this->spotShadowMatrix);
+            if ($uniforms) {
+                vio_set_uniform($this->ctx, 'u_spot_shadow_matrix', $this->spotShadowMatrix);
+            }
         } else {
             $this->ensureDummyShadowTarget();
             if ($this->dummyShadowTarget !== null) {
                 vio_bind_texture($this->ctx, vio_render_target_texture($this->dummyShadowTarget), self::SPOT_SHADOW_UNIT);
             }
+        }
+        if (!$uniforms) {
+            return;
         }
         vio_set_uniform($this->ctx, 'u_spot_shadow_map', self::SPOT_SHADOW_UNIT);
         vio_set_uniform($this->ctx, 'u_spot_shadow_index', $this->spotShadowIndex);
@@ -10319,10 +10631,14 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
      */
     private function drawInstanced(\VioMesh $mesh, string|\VioInstanceBuffer $data, int $count, int $first = 0): void
     {
+        $t = $this->profiling ? hrtime(true) : 0;
         if (is_string($data)) {
             vio_draw_instanced($this->ctx, $mesh, $data, $count);
         } else {
             vio_draw_instanced_buffer($this->ctx, $mesh, $data, $count, $first);
+        }
+        if ($this->profiling) {
+            $this->nativeNs += hrtime(true) - $t;
         }
     }
 
@@ -11093,6 +11409,10 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
 
     private function drawTransparentCommand(DrawMesh|DrawMeshInstanced $cmd, Material $material): void
     {
+        if ($this->profiling) {
+            PerfProfiler::record('render3d.count.transparent_draw.' . ($cmd instanceof DrawMesh ? 'mesh'
+                : ($cmd->storageBuffer !== null ? 'storage' : 'instanced')), 0);
+        }
         if ($cmd instanceof DrawMesh) {
             $this->drawMeshCommand($cmd->meshId, $material, $cmd->modelMatrix, $cmd->materialId, $cmd->excludeFromGbuffer, $cmd->prevModelMatrix, $cmd->params);
         } else {
@@ -11180,21 +11500,32 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
 
         // Sticky-uniform dedup: skip the ~28 material uniforms / mesh AABB when
         // unchanged from the previous draw (the opaque pass sorts by material+mesh
-        // so identical draws cluster). Texture binding is always issued.
-        if ($materialId !== $this->lastMaterialId) {
+        // so identical draws cluster). The textures too, as in the instanced path:
+        // the slots still hold what the run's first draw bound.
+        $continuesRun = $materialId === $this->lastMaterialId;
+        if (!$continuesRun) {
             $this->applyMaterialUniforms($material, $materialId);
             $this->lastMaterialId = $materialId;
         }
-        $this->bindMaterialTextures($material);
+        if (!$this->perfTextureSkip || !$continuesRun || $this->boundTexturesFor !== $material) {
+            $this->bindMaterialTextures($material);
+        }
         if (($material->cloth || $material->foliageWind) && $meshId !== $this->lastMeshId) {
             $this->bindMeshAabb($meshId);
             $this->lastMeshId = $meshId;
         }
 
-        vio_draw($this->ctx, $mesh);
+        $this->profiling ? $this->drawTimed($mesh) : vio_draw($this->ctx, $mesh);
         if ($material->furLength > 0.0) {
-            $this->drawFurShells($material, fn () => vio_draw($this->ctx, $mesh));
+            $this->drawFurShells($material, fn () => $this->profiling ? $this->drawTimed($mesh) : vio_draw($this->ctx, $mesh));
         }
+    }
+
+    private function drawTimed(VioMesh $mesh): void
+    {
+        $t = hrtime(true);
+        vio_draw($this->ctx, $mesh);
+        $this->nativeNs += hrtime(true) - $t;
     }
 
     /**
@@ -11356,6 +11687,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         $this->ssaoActiveThisFrame = false;
         $this->sdfAoActiveThisFrame = false;
         $this->sceneVariant = $this->frameBaseVariant;
+        $this->uniformEpoch++;
 
         vio_bind_render_target($this->ctx, $this->planarTarget);
         vio_clear($this->ctx, 0.0, 0.0, 0.0, 0.0);
@@ -11390,6 +11722,8 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         $this->variantUniformsUploaded = $this->frameBaseVariant !== ProcModeShaderRegistry::BASE_VARIANT
             ? [$this->frameBaseVariant => true] : [];
         $this->planarDrawn = true;
+        // The programs hold the mirrored view now.
+        $this->uniformEpoch++;
     }
 
     /** The mirror command of this frame (null = none), set by the command scan of render(). */
@@ -11515,6 +11849,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         $this->sdfAoActiveThisFrame = false;
         $this->sceneVariant = $this->frameBaseVariant;
         $this->forceLinearTarget = true;
+        $this->uniformEpoch++;
 
         vio_bind_render_target($this->ctx, $this->mirrorTarget);
         vio_clear($this->ctx, 0.0, 0.0, 0.0, 0.0);
@@ -11556,10 +11891,12 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         $this->mirrorDraws++;
         $this->mirrorLastDrawCount = $count;
         $this->mirrorBound = true;
+        // The programs hold the mirrored view now.
+        $this->uniformEpoch++;
     }
 
     /** The mirror sampler: this frame's image, or white with info.x = 0. */
-    private function bindPlanarMirror(int $slot): void
+    private function bindPlanarMirror(int $slot, bool $uniforms = true): void
     {
         $texture = $this->mirrorBound && $this->mirrorTarget !== null ? vio_render_target_texture($this->mirrorTarget) : null;
         if ($texture === null) {
@@ -11567,8 +11904,13 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             $texture = $this->whiteTexture;
         }
         if ($texture !== null) {
-            vio_set_uniform($this->ctx, Reflection\PlanarMirrors::SAMPLER, $slot);
+            if ($uniforms) {
+                vio_set_uniform($this->ctx, Reflection\PlanarMirrors::SAMPLER, $slot);
+            }
             vio_bind_texture($this->ctx, $texture, $slot);
+        }
+        if (!$uniforms) {
+            return;
         }
         $ready = $texture !== null && $this->mirrorBound && $this->mirrorViewProjection !== null && $this->pendingMirror !== null;
         $pending = $this->pendingMirror;
@@ -11583,7 +11925,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
     }
 
     /** The planar sampler: this frame's reflection, or white with info.y = 0. */
-    private function bindPlanarReflection(int $slot): void
+    private function bindPlanarReflection(int $slot, bool $uniforms = true): void
     {
         $texture = $this->planarDrawn && $this->planarTarget !== null ? vio_render_target_texture($this->planarTarget) : null;
         if ($texture === null) {
@@ -11591,10 +11933,14 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             $texture = $this->whiteTexture;
         }
         if ($texture !== null) {
-            vio_set_uniform($this->ctx, PlanarReflection::SAMPLER, $slot);
+            if ($uniforms) {
+                vio_set_uniform($this->ctx, PlanarReflection::SAMPLER, $slot);
+            }
             vio_bind_texture($this->ctx, $texture, $slot);
         }
-        vio_set_uniform($this->ctx, PlanarReflection::INFO, [PlanarReflection::plane() ?? 0.0, $texture !== null && $this->planarDrawn ? 1.0 : 0.0, 0.0, 0.0]);
+        if ($uniforms) {
+            vio_set_uniform($this->ctx, PlanarReflection::INFO, [PlanarReflection::plane() ?? 0.0, $texture !== null && $this->planarDrawn ? 1.0 : 0.0, 0.0, 0.0]);
+        }
     }
 
     private const int CLOUD_MAP_SIZE = 256;
@@ -11654,7 +12000,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
     }
 
     /** The cloud map on the mesh program: this frame's, or white with info.w = 0. */
-    private function bindCloudShadowMap(): void
+    private function bindCloudShadowMap(bool $uniforms = true): void
     {
         if (!ProcModeShaderRegistry::cloudShadowMapAvailable()) {
             return;
@@ -11666,11 +12012,15 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             $texture = $this->whiteTexture;
         }
         if ($texture !== null) {
-            vio_set_uniform($this->ctx, 'u_cloud_shadow_map', self::CLOUD_MAP_UNIT);
+            if ($uniforms) {
+                vio_set_uniform($this->ctx, 'u_cloud_shadow_map', self::CLOUD_MAP_UNIT);
+            }
             vio_bind_texture($this->ctx, $texture, self::CLOUD_MAP_UNIT);
         }
-        vio_set_uniform($this->ctx, 'u_cloud_shadow_info', $centre !== null
-            ? [$centre[0], $centre[1], self::CLOUD_MAP_HALF, 1.0] : [0.0, 0.0, 1.0, 0.0]);
+        if ($uniforms) {
+            vio_set_uniform($this->ctx, 'u_cloud_shadow_info', $centre !== null
+                ? [$centre[0], $centre[1], self::CLOUD_MAP_HALF, 1.0] : [0.0, 0.0, 1.0, 0.0]);
+        }
     }
 
     private ?bool $lightGridSupported = null;
@@ -11743,34 +12093,57 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             vio_set_uniform($this->ctx, 'u_light_grid_dims', [1.0, 1.0, 0.0, 0.0]);
             return;
         }
-        $lights = [];
-        foreach ($pointLights as $pl) {
-            $k = $pl->intensity * $piScale;
-            $lights[] = [$pl->position->x, $pl->position->y, $pl->position->z, max($pl->radius, 0.001),
-                $pl->color->r * $k, $pl->color->g * $k, $pl->color->b * $k];
-        }
-        $key = md5(serialize($lights));
-        if ($key !== $this->lightGridKey || $this->lightGridBuffers === null) {
-            $grid = new Lighting\LightGrid($lights);
-            $this->lightGrid = $grid;
-            $this->lightGridKey = $key;
-            // The GPU may still read the previous buffers for frames in flight: keep the
-            // last sets alive instead of letting PHP free them now (device hung otherwise).
-            if ($this->lightGridBuffers !== null) {
-                $this->lightGridRetired[] = $this->lightGridBuffers;
-                if (count($this->lightGridRetired) > 3) {
-                    array_shift($this->lightGridRetired);
-                }
+        // The light list and its key once per view: another program of the same view
+        // binds the grid that is already there.
+        if (!$this->perfUniformCache || $this->lightGridEpoch !== $this->uniformEpoch || $this->lightGridBuffers === null) {
+            $lights = [];
+            foreach ($pointLights as $pl) {
+                $k = $pl->intensity * $piScale;
+                $lights[] = [$pl->position->x, $pl->position->y, $pl->position->z, max($pl->radius, 0.001),
+                    $pl->color->r * $k, $pl->color->g * $k, $pl->color->b * $k];
             }
-            $this->lightGridBuffers = [
-                vio_storage_buffer($this->ctx, ['data' => $grid->lightBytes()]),
-                vio_storage_buffer($this->ctx, ['data' => $grid->cellBytes()]),
-                vio_storage_buffer($this->ctx, ['data' => $grid->indexBytes()]),
-            ];
+            $key = md5(serialize($lights));
+            if ($key !== $this->lightGridKey || $this->lightGridBuffers === null) {
+                $grid = new Lighting\LightGrid($lights);
+                $this->lightGrid = $grid;
+                $this->lightGridKey = $key;
+                // The GPU may still read the previous buffers for frames in flight: keep the
+                // last sets alive instead of letting PHP free them now (device hung otherwise).
+                if ($this->lightGridBuffers !== null) {
+                    $this->lightGridRetired[] = $this->lightGridBuffers;
+                    if (count($this->lightGridRetired) > 3) {
+                        array_shift($this->lightGridRetired);
+                    }
+                }
+                $this->lightGridBuffers = [
+                    vio_storage_buffer($this->ctx, ['data' => $grid->lightBytes()]),
+                    vio_storage_buffer($this->ctx, ['data' => $grid->cellBytes()]),
+                    vio_storage_buffer($this->ctx, ['data' => $grid->indexBytes()]),
+                ];
+            }
+            $this->lightGridEpoch = $this->uniformEpoch;
         }
         $this->bindLightGridBuffers($this->lightGridBuffers);
         vio_set_uniform($this->ctx, 'u_light_grid', $this->lightGrid?->gridUniform() ?? [0.0, 0.0, 1.0, 0.0]);
         vio_set_uniform($this->ctx, 'u_light_grid_dims', $this->lightGrid?->dimsUniform() ?? [1.0, 1.0, 0.0, 0.0]);
+    }
+
+    /** The binds {@see uploadLightGrid()} made for this view, without its uniforms. */
+    private function rebindLightGrid(int $lightCount): void
+    {
+        if ($this->temporalFrame !== null && $this->fragmentStorageSharesTargets()) {
+            if ($this->lightGridBound) {
+                for ($binding = 1; $binding <= 3; $binding++) {
+                    vio_bind_fragment_storage_buffer($this->ctx, null, $binding);
+                }
+                $this->lightGridBound = false;
+            }
+            return;
+        }
+        $buffers = $lightCount <= 8 ? $this->lightGridEmpty : $this->lightGridBuffers;
+        if ($buffers !== null) {
+            $this->bindLightGridBuffers($buffers);
+        }
     }
 
     /** Fragment storage buffers sit in the output-merger slots behind the render targets (D3D11). */
@@ -11806,7 +12179,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
      * A snippet samplerCube: the CubemapRegistry entry its SetShaderTexture names, else
      * the sky environment (baked reflection_probe or the GPU sky cube), else white.
      */
-    private function bindSnippetCubemap(string $name, int $slot, ?string $cubemapId): void
+    private function bindSnippetCubemap(string $name, int $slot, ?string $cubemapId, bool $uniforms = true): void
     {
         $cube = $cubemapId !== null ? $this->loadCubemap($cubemapId) : null;
         $cube ??= $this->loadCubemap(self::ENV_CUBEMAP_ID) ?? $this->envCubemap?->cubemap();
@@ -11819,7 +12192,9 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             $cube = $this->whiteCubemap;
         }
         if ($cube !== null) {
-            vio_set_uniform($this->ctx, $name, $slot);
+            if ($uniforms) {
+                vio_set_uniform($this->ctx, $name, $slot);
+            }
             vio_bind_cubemap($this->ctx, $cube, $slot);
         }
     }
@@ -12769,9 +13144,10 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             return;
         }
         $cull = $this->currentSceneCull;
+        PerfProfiler::begin('render3d.submit.storage_draw');
         $this->bindPipeline($pass, storageInstances: true, cull: $cull);
         [$frameState, $hasShadowMap, $dirLights] = $inputs;
-        $this->uploadFrameUniforms($frameState);
+        $this->uploadFrameUniforms($frameState, $this->perfProgramCache);
         $this->uploadShadowUniforms($hasShadowMap, $dirLights);
         $this->uploadSsaoUniforms();
         $this->uploadSdfAoUniforms();
@@ -12785,6 +13161,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
 
         vio_bind_storage_buffer($this->ctx, $storage, 0, VIO_COMPUTE_READ);
         $args = $cmd->indirectArgs;
+        $t = $this->profiling ? hrtime(true) : 0;
         if ($args instanceof \VioBuffer && $this->indirectDrawAvailable()) {
             // GPU-driven count: the compute pass that filled the buffer also
             // wrote the draw arguments, so nothing is read back.
@@ -12792,11 +13169,15 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         } else {
             vio_draw_instanced_from_buffer($this->ctx, $mesh, $instanceCount);
         }
+        if ($this->profiling) {
+            $this->nativeNs += hrtime(true) - $t;
+        }
         vio_set_uniform($this->ctx, 'u_use_instancing', 0);
 
         // Back to the pass's regular program. Its cbuffer still holds the frame
         // uniforms; bindPipeline() resets the per-draw material / mesh dedup.
         $this->bindPipeline($pass, cull: $cull);
+        PerfProfiler::end();
     }
 
     // ----------------------------------------------------------------
@@ -13161,9 +13542,11 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
     {
         if ($this->bindlessBuilt) {
             $this->bindAlbedoSlot($material, true);
-            vio_draw_instanced($this->ctx, $mesh, $this->withInstanceSlots($packed, $count, $cmd->albedoTextures, $material->albedoSrgb), $count);
+            $this->drawInstanced($mesh, $this->withInstanceSlots($packed, $count, $cmd->albedoTextures, $material->albedoSrgb), $count);
             return;
         }
+        // The albedo unit ends up with the last group's texture, not the material's.
+        $this->boundTexturesFor = null;
         $groups = [];
         for ($i = 0; $i < $count; $i++) {
             $id = $cmd->albedoTextures[$i] ?? null;
@@ -13180,7 +13563,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
                 $this->setUniforms(['u_has_albedo_texture' => $has, 'u_albedo_texture' => 0]);
                 $this->lastHasAlbedoTexture = $has;
             }
-            vio_draw_instanced($this->ctx, $mesh, implode('', $records), count($records));
+            $this->drawInstanced($mesh, implode('', $records), count($records));
         }
     }
     // ----------------------------------------------------------------
@@ -13436,7 +13819,11 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         $perDispatch = max(1, min(65535, intdiv(4194304, max(1, $chunks))));
         for ($base = 0; $base < $count; $base += $perDispatch) {
             vio_set_uniform($this->ctx, 'u_ms_params', [(float) $mesh['count'], (float) $base, (float) $count, $margin]);
+            $t = $this->profiling ? hrtime(true) : 0;
             vio_draw_mesh_tasks($this->ctx, $chunks, min($perDispatch, $count - $base), 1);
+            if ($this->profiling) {
+                $this->nativeNs += hrtime(true) - $t;
+            }
         }
         $this->meshletDrawCount++;
     }
@@ -13682,7 +14069,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
     /**
      * @param array{ambientColor: Color, ambientIntensity: float, dirLights: list<SetDirectionalLight>, pointLights: list<AddPointLight>, spotLights: list<AddSpotLight>, rectLights: list<AddRectLight>, fogColor: Color, fogNear: float, fogFar: float, waveEnabled: bool, waveAmplitude: float, waveFrequency: float, wavePhase: float, ftMode: \PHPolygon\Rendering\Quality\FieldtracingMode, ftIntensity: float, ftAoRadius: float} $state
      */
-    private function uploadFrameUniforms(array $state): void
+    private function uploadFrameUniforms(array $state, bool $mayReuse = true): void
     {
         if ($this->currentViewMatrix === null || $this->currentProjectionMatrix === null) {
             if ($this->flashDbgEnabled()) {
@@ -13690,6 +14077,14 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             }
             return;
         }
+        if ($mayReuse && $this->perfUniformCache && $this->programHolds('frame')) {
+            $this->rebindFrameResources($state);
+            if ($this->profiling) {
+                PerfProfiler::record('render3d.count.frame_uniforms_reused', 0);
+            }
+            return;
+        }
+        PerfProfiler::begin('render3d.submit.frame_uniforms');
         vio_set_uniform($this->ctx, 'u_view', $this->currentViewMatrix->toArray());
         vio_set_uniform($this->ctx, 'u_projection', $this->currentProjectionMatrix->toArray());
         vio_set_uniform($this->ctx, 'u_light_falloff', $this->physicalLightFalloff ? 1.0 : 0.0);
@@ -13803,21 +14198,12 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         // NEAREST to the camera so close lights — e.g. the plane the player is
         // riding during the intro — always win instead of being dropped by
         // command order.
-        $pointLights = $state['pointLights'];
-        if (count($pointLights) > 8) {
-            $cam = $this->currentViewMatrix->inverse()->getTranslation();
-            $cx = $cam->x;
-            $cy = $cam->y;
-            $cz = $cam->z;
-            usort($pointLights, static function (AddPointLight $a, AddPointLight $b) use ($cx, $cy, $cz): int {
-                $da = ($a->position->x - $cx) ** 2 + ($a->position->y - $cy) ** 2 + ($a->position->z - $cz) ** 2;
-                $db = ($b->position->x - $cx) ** 2 + ($b->position->y - $cy) ** 2 + ($b->position->z - $cz) ** 2;
-                return $da <=> $db;
-            });
-        }
+        PerfProfiler::begin('render3d.submit.light_prep');
+        $pointLights = $this->nearestPointLights($state['pointLights']);
         if ($this->lightGridSupported()) {
             $this->uploadLightGrid($pointLights, $piScale);
         }
+        PerfProfiler::end();
         $ptCount = min(count($pointLights), 8);
         vio_set_uniform($this->ctx, 'u_point_light_count', $ptCount);
         // The same lamps for the halos the sky pass draws (next frame's sky).
@@ -13988,6 +14374,72 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         $this->uploadGrassFrameUniforms();
         vio_set_uniform($this->ctx, 'u_mesh_local_aabb_min', [0.0, 0.0, 0.0]);
         vio_set_uniform($this->ctx, 'u_mesh_local_aabb_max', [0.0, 0.0, 0.0]);
+        $this->markProgram('frame');
+        PerfProfiler::end();
+    }
+
+    /**
+     * The rest of {@see uploadFrameUniforms()} for a program that already holds this
+     * view's values: the context's texture and buffer binds, and the few uniforms a draw
+     * overwrites (their defaults come back, as after a full upload).
+     *
+     * @param array{ambientColor: Color, ambientIntensity: float, dirLights: list<SetDirectionalLight>, pointLights: list<AddPointLight>, spotLights: list<AddSpotLight>, rectLights: list<AddRectLight>, fogColor: Color, fogNear: float, fogFar: float, waveEnabled: bool, waveAmplitude: float, waveFrequency: float, wavePhase: float, ftMode: \PHPolygon\Rendering\Quality\FieldtracingMode, ftIntensity: float, ftAoRadius: float} $state
+     */
+    private function rebindFrameResources(array $state): void
+    {
+        $defaults = [
+            'u_vertex_anim' => 0,
+            'u_cloth' => 0,
+            'u_mesh_local_aabb_min' => [0.0, 0.0, 0.0],
+            'u_mesh_local_aabb_max' => [0.0, 0.0, 0.0],
+        ];
+        if ($this->mrtThisFrame) {
+            $defaults['u_gbuffer_write'] = 1;
+            $this->lastGbufferWrite = 1;
+        }
+        $this->setUniforms($defaults);
+
+        if ($this->lightGridSupported()) {
+            $this->rebindLightGrid(count($state['pointLights']));
+        }
+        if ($state['ftMode'] !== Quality\FieldtracingMode::Off
+            && $this->probeTex !== null && $this->probeOrigin !== null && $this->probeSize !== null) {
+            vio_bind_texture($this->ctx, $this->probeTex, self::PROBE_SLOT);
+        }
+        $envCube = $this->loadCubemap(self::ENV_CUBEMAP_ID) ?? $this->envCubemap?->cubemap();
+        if ($envCube !== null) {
+            vio_bind_cubemap($this->ctx, $envCube, self::ENV_CUBEMAP_SLOT);
+        }
+        $this->bindCloudShadowMap(false);
+    }
+
+    /**
+     * The point lights in the order the shader's eight uniform slots take them: nearest to
+     * the camera first (the command order when they all fit). Sorted once per view.
+     *
+     * @param list<AddPointLight> $pointLights
+     * @return list<AddPointLight>
+     */
+    private function nearestPointLights(array $pointLights): array
+    {
+        if (count($pointLights) <= 8 || $this->currentViewMatrix === null) {
+            return $pointLights;
+        }
+        if ($this->perfUniformCache && $this->sortedPointLights !== null && $this->sortedPointLights[0] === $this->uniformEpoch) {
+            return $this->sortedPointLights[1];
+        }
+        $cam = $this->currentViewMatrix->inverse()->getTranslation();
+        $cx = $cam->x;
+        $cy = $cam->y;
+        $cz = $cam->z;
+        usort($pointLights, static function (AddPointLight $a, AddPointLight $b) use ($cx, $cy, $cz): int {
+            $da = ($a->position->x - $cx) ** 2 + ($a->position->y - $cy) ** 2 + ($a->position->z - $cz) ** 2;
+            $db = ($b->position->x - $cx) ** 2 + ($b->position->y - $cy) ** 2 + ($b->position->z - $cz) ** 2;
+            return $da <=> $db;
+        });
+        $this->sortedPointLights = [$this->uniformEpoch, $pointLights];
+
+        return $pointLights;
     }
 
     /** Frame-global grass state (SetGrass): distance bands and benders. */
@@ -13997,27 +14449,29 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
      */
     private function uploadSnippetInputs(): void
     {
+        // The scene copies change during the frame: always handed over.
         if (ProcModeShaderRegistry::sceneDepthRequired()) {
             $this->uploadSceneDepthInputs();
         }
         if (self::sceneColorAvailable()) {
             $this->uploadSceneColorInputs();
         }
-        if ($this->snippetParameters !== []) {
+        $uniforms = !($this->perfProgramCache && $this->programHolds('snippet'));
+        if ($uniforms && $this->snippetParameters !== []) {
             $this->setUniforms($this->snippetParameters);
         }
         foreach (ProcModeShaderRegistry::samplers() as $name => $slot) {
             $id = $this->snippetTextures[$name] ?? null;
             if ($name === PlanarReflection::SAMPLER) {
-                $this->bindPlanarReflection($slot);
+                $this->bindPlanarReflection($slot, $uniforms);
                 continue;
             }
             if ($name === Reflection\PlanarMirrors::SAMPLER) {
-                $this->bindPlanarMirror($slot);
+                $this->bindPlanarMirror($slot, $uniforms);
                 continue;
             }
             if (ProcModeShaderRegistry::isCubeSampler($name)) {
-                $this->bindSnippetCubemap($name, $slot, $id);
+                $this->bindSnippetCubemap($name, $slot, $id, $uniforms);
                 continue;
             }
             $texture = $id !== null ? $this->resolveTexture($id) : null;
@@ -14028,10 +14482,13 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             // Name first: php-vio resolves the slot through the bound program's
             // sampler map, which knows a unit once the uniform was set.
             if ($texture !== null) {
-                vio_set_uniform($this->ctx, $name, $slot);
+                if ($uniforms) {
+                    vio_set_uniform($this->ctx, $name, $slot);
+                }
                 vio_bind_texture($this->ctx, $texture, $slot);
             }
         }
+        $this->markProgram('snippet');
     }
 
     /**
