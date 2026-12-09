@@ -1135,9 +1135,19 @@ cascade.
 
 `MeshRenderer::$batchable` merges, after culling, what is left of one mesh + material + shadow flag
 into one `DrawMeshInstanced` (`Renderer3DSystemBatchingTest`); a batch of one stays a `DrawMesh`. For
-repeating static meshes: an entity that moved keeps its own draw (its motion vector), transparent
+repeating meshes: transparent
 materials stay single (sorting; merging their runs after the sort is `Renderer3DSystem::$batchTransparentRuns`),
 and so does `excludeFromGbuffer`.
+
+**Movers** (`Renderer3DSystemMoverBatchingTest`): an entity that moved keeps its own draw (its motion vector),
+unless the renderer answers `writesMotionVectors()` with false. Then the movers of one mesh + material + shadow
+flag share an instanced draw of their own, apart from the resting one. They stay single without that method,
+while any `rayTraced*` setting is on (the ray-traced scene collects single draws, not these batches), and with a
+displacing or dappled material. The auto-batches carry a measured sphere (`BatchBounds`) so lamps and cascades
+can skip them; they are unbounded for an unknown mesh, a displacing material
+(`BatchBounds::materialDisplacesVertices()`), a shader override, and with `ShadowCascades::$minCasterTexels`
+set (a bounded batch would be sieved by size, single draws are not). The settings reach the system through
+`applyGraphicsSettings()`. `PHPOLYGON_PERF_MOVER_BATCH=0`: movers single, auto-batches unbounded.
 
 Instanced batches are culled automatically, not only per-entity: `InstancedBatchCuller` (owned by
 `VioRenderer3D`) derives a world-space bounding sphere for every batch whose matrices live on the CPU
@@ -1147,8 +1157,7 @@ and drops a batch whose sphere lies fully outside the camera frustum before `res
 any buffer upload or pipeline/state binding runs for it. Nobody has to pass a bound: a caller only
 does so for a storage-buffer/indirect batch (its matrices never reach PHP, so without one it is never
 culled), for a cheaper bound it already knows, or `BatchBounds::unbounded()` to pin a batch that must
-never drop (`Renderer3DSystem`'s per-entity-culled auto-batches use this - every instance already
-passed the frustum test that built them). Static batches (`$isStatic`/`$staticKey`) cache their
+never drop. Static batches (`$isStatic`/`$staticKey`) cache their
 derived sphere alongside the cached instance buffer - one test per frame once it exists, re-derived
 only when the batch's fingerprint changes. Non-static batches are derived per frame up to
 `InstancedBatchCuller::DYNAMIC_DERIVE_MAX` instances; larger ones without an explicit bound are never
@@ -1198,6 +1207,10 @@ never run a hook (`$t->position->x = …` - call `Transform3D::touch()` right af
 tick from then on; one dev-log line per entity, `PHPOLYGON_DEV_WARNINGS=0` silences it). A resting
 entity's `worldMatrix` instance never changes - the identity trick other code relies on (see
 `Renderer3DSystem`'s `$entityBinMatrix`/`prevModelMatrix` above) still holds.
+
+Dormant entities are not sampled (`Transform3DSystemDormantSamplingTest`): a sleeper the safety net meets is
+parked; after `World::dormancyVersion()` changes it rejoins and is compared at once. The parked set is scanned
+at most every 8 ticks. `PHPOLYGON_PERF_DORMANT_SAMPLING=0` keeps sleepers in the sampled set.
 
 New API: `World::observe(class, onAttach, onDetach)` for incremental per-component-class indexes
 (fires from `attachComponent()`/`detachComponent()` AND from `destroyEntity()`'s/`clear()`'s own

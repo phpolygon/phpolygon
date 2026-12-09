@@ -126,6 +126,33 @@ final class BatchBounds
         return $radius;
     }
 
+    /**
+     * True when the material's vertex stage can move a vertex out of the sphere
+     * `instance origin, mesh radius * scale`, so a bound measured from matrices
+     * and mesh would not hold: an explicit bound must not be given from them.
+     * The same rule {@see InstancedBatchCuller} applies before it derives one.
+     */
+    public static function materialDisplacesVertices(string $materialId): bool
+    {
+        $m = MaterialRegistry::get($materialId);
+        if ($m === null) {
+            return true;
+        }
+
+        return $m->shader !== 'default'
+            || $m->cloth
+            || $m->foliageWind
+            || $m->grass
+            || $m->bodyWave !== null
+            || $m->breathing[0] > 0.0
+            || $m->furLength > 0.0
+            || $m->tessellation > 0.0
+            || $m->vatTexture !== null
+            || $m->oceanTexture !== null
+            // Water: the built-in wave animation lifts the surface.
+            || ProcModeRegistry::resolve($materialId) === 2;
+    }
+
     /** Forget the cached mesh radii (they hold the measured meshes alive). */
     public static function clearCache(): void
     {
