@@ -5008,6 +5008,12 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         // --- Pass 2: Opaque geometry ---
         PerfProfiler::begin('render3d.submit.opaque');
         $this->nativeNs = 0;
+        // Parts of the pass, timed with the profiler on so that what the named sections miss shows as `unaccounted`.
+        $tPass = $this->profiling ? (int) hrtime(true) : 0;
+        $this->opaquePartNs = array_fill_keys(array_keys($this->opaquePartNs), 0);
+        $this->meshletNs = [0, 0, 0, 0, 0, 0];
+        $this->meshletCounts = array_fill_keys(array_keys($this->meshletCounts), 0);
+        $this->meshletEligibleMemo = [];
         // Collect opaque-eligible draws (resolving each material ONCE) and sort by
         // (materialId, meshId) so identical draws cluster — that makes the per-draw
         // material-uniform / mesh-AABB dedup in drawMeshCommand effective (a sorted
@@ -5018,6 +5024,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         PerfProfiler::begin('render3d.submit.opaque_sort');
         $opaque = OpaqueDrawOrder::sort($viewCommands, $this->motionThisFrame, $this->reactiveOpaqueThisFrame);
         PerfProfiler::end();
+        $tSortEnd = $this->profiling ? (int) hrtime(true) : 0;
         $this->prepassThisFrame = $this->settings->depthPrepass && !$this->variantsThisFrame;
         $this->collectRayTracedScene($commands);
         $this->bindPipeline('opaque');
@@ -5038,6 +5045,8 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         $this->uploadMotionUniforms();
         $meshletsOn = $this->meshletsActive();
         $this->hizReady = false;
+        $tSetupEnd = $this->profiling ? (int) hrtime(true) : 0;
+        $this->opaquePartNs['setup'] = $tSetupEnd - $tSortEnd;
 
         if ($this->prepassThisFrame) {
             // Depth prepass (shader plan 9.1): the same vertex path in a depth-only
@@ -5059,9 +5068,16 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
                     }
                     continue;
                 }
-                if ($meshletsOn && $cmd instanceof DrawMeshInstanced && $this->meshletEligible($cmd, $material, $materialId)) {
-                    $meshletDraws[] = [$cmd, $material];
-                    continue;
+                if ($meshletsOn && $cmd instanceof DrawMeshInstanced) {
+                    $t = $this->profiling ? (int) hrtime(true) : 0;
+                    $eligible = $this->meshletEligible($cmd, $material, $materialId);
+                    if ($this->profiling) {
+                        $this->meshletNs[self::MS_ELIGIBLE] += (int) hrtime(true) - $t;
+                    }
+                    if ($eligible) {
+                        $meshletDraws[] = [$cmd, $material];
+                        continue;
+                    }
                 }
                 if ($cmd instanceof DrawMesh) {
                     $this->drawMeshCommand($cmd->meshId, $material, $cmd->modelMatrix, $cmd->materialId, true, $cmd->prevModelMatrix, $cmd->params);
@@ -5069,7 +5085,11 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
                     $this->drawMeshInstancedCommand($cmd, $material);
                 }
             }
+            $tMeshlet = $this->profiling ? (int) hrtime(true) : 0;
             $this->drawMeshletRun($meshletDraws, 'prepass');
+            if ($this->profiling) {
+                $this->opaquePartNs['meshlet_prepass'] = (int) hrtime(true) - $tMeshlet;
+            }
             $this->drawSkinnedPrepass();
             if ($fadeDraws !== []) {
                 $this->drawFadePrepass($fadeDraws);
@@ -5078,6 +5098,8 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             $this->hizReady = $meshletsOn && $this->hizUnitBuilt >= 0 && $this->buildHiZ($hdrTarget, $sceneViewportW, $sceneViewportH);
             $this->bindPipeline('opaque');
         }
+        $tPrepassEnd = $this->profiling ? (int) hrtime(true) : 0;
+        $this->opaquePartNs['prepass'] = $tPrepassEnd - $tSetupEnd;
 
         $meshletDraws = [];
         // Runs (PHPOLYGON_PERF_RUN_HOIST): after the first draw of a run of one material and mesh went through
@@ -5092,14 +5114,21 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         $this->variantMemo = [];
         $this->variantMemoOn = $this->perfVariantMemo;
         foreach ($opaque as [$materialId, $meshId, $cmd, $material, $moved]) {
-            if ($meshletsOn && $cmd instanceof DrawMeshInstanced && $this->meshletEligible($cmd, $material, $materialId)) {
-                // Mesh-shader path (shader plan 10.1): drawn together after the
-                // vertex-path draws, with one pipeline switch.
-                $meshletDraws[] = [$cmd, $material];
+            if ($meshletsOn && $cmd instanceof DrawMeshInstanced) {
+                $t = $this->stepsOn ? (int) hrtime(true) : 0;
+                $eligible = $this->meshletEligible($cmd, $material, $materialId);
                 if ($this->stepsOn) {
-                    $this->drawCounts['meshlet']++;
+                    $this->meshletNs[self::MS_ELIGIBLE] += (int) hrtime(true) - $t;
                 }
-                continue;
+                if ($eligible) {
+                    // Mesh-shader path (shader plan 10.1): drawn together after the
+                    // vertex-path draws, with one pipeline switch.
+                    $meshletDraws[] = [$cmd, $material];
+                    if ($this->stepsOn) {
+                        $this->drawCounts['meshlet']++;
+                    }
+                    continue;
+                }
             }
             if ($runKind !== 0 && $runMesh !== null && $materialId === $runMaterialId && $meshId === $runMeshId) {
                 if ($runKind === 1 && $cmd instanceof DrawMesh && $moved === $runMoved && $this->singleRunHolds($cmd, $material, $materialId)) {
@@ -5109,6 +5138,10 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
                 if ($runKind === 2 && $cmd instanceof DrawMeshInstanced && $this->instancedRunHolds($cmd, $material, $materialId)) {
                     $this->drawInstancedLean($runMesh, $cmd, $material);
                     continue;
+                }
+                // The draw continues the run by key but a guard of the short body failed.
+                if ($this->stepsOn) {
+                    $this->drawCounts['run_guard_fail']++;
                 }
             }
             $runKind = 0;
@@ -5147,10 +5180,18 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         }
         $this->variantMemoOn = false;
         $this->variantMemo = [];
+        $tLoopEnd = $this->profiling ? (int) hrtime(true) : 0;
+        $this->opaquePartNs['main_loop'] = $tLoopEnd - $tPrepassEnd;
         $this->endOpaqueSteps();
         $this->drawMeshletRun($meshletDraws, 'opaque');
+        $tMeshletEnd = $this->profiling ? (int) hrtime(true) : 0;
+        $this->opaquePartNs['meshlet_opaque'] = $tMeshletEnd - $tLoopEnd;
         $this->drawSkinnedOpaque();
+        $this->meshletEligibleMemo = [];
         if ($this->profiling) {
+            $tEnd = (int) hrtime(true);
+            $this->opaquePartNs['skinned'] = $tEnd - $tMeshletEnd;
+            $this->recordOpaqueParts($tEnd - $tPass, $tSortEnd - $tPass);
             PerfProfiler::record('render3d.submit.opaque.native_draw', $this->nativeNs);
         }
         PerfProfiler::end();
@@ -7273,6 +7314,10 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
     private bool $perfShadowMemo = true;
     /** PHPOLYGON_PERF_POINT_FRAME: point shadow tokens kept across frames, moving-caster scan over movers only, batch reach keys by identity. */
     private bool $perfPointFrame = true;
+    /** PHPOLYGON_PERF_BINDLESS_RUNS: with bindless materials a run of one material keeps its textures (the albedo slot is a uniform, deduped by key) like without the table. */
+    private bool $perfBindlessRuns = true;
+    /** PHPOLYGON_PERF_MESHLET_HOIST: the mesh-shader path decides eligibility once per command and frame, keeps the textures of a run, hashes a static batch's bytes once and binds a mesh's buffers once per run. */
+    private bool $perfMeshletHoist = true;
     /** PerfProfiler::isActive(), read once per frame: no clock is read per draw while off. */
     private bool $profiling = false;
     /** The main opaque loop is running with the profiler on: its steps are timed and counted inline. */
@@ -7296,7 +7341,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
      *
      * @var array<string, int>
      */
-    private array $drawCounts = ['matrix_hit' => 0, 'matrix_miss' => 0, 'runs' => 0, 'mesh_full' => 0, 'mesh_lean' => 0, 'instanced_full' => 0, 'instanced_lean' => 0, 'meshlet' => 0];
+    private array $drawCounts = ['matrix_hit' => 0, 'matrix_miss' => 0, 'runs' => 0, 'mesh_full' => 0, 'mesh_lean' => 0, 'instanced_full' => 0, 'instanced_lean' => 0, 'meshlet' => 0, 'run_guard_fail' => 0];
     /** @var array{u_model: array<float>, u_normal_matrix: array<float>} the per-draw uniforms of the short body, rewritten in place */
     private array $leanPerDraw = ['u_model' => [], 'u_normal_matrix' => []];
     /** @var array<string, string> variant a material draws with, keyed "scene pass NUL material id", for the loop that opted in */
@@ -7339,6 +7384,8 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         $this->perfNormalMatrix = getenv('PHPOLYGON_PERF_NORMAL_MATRIX') !== '0';
         $this->perfShadowMemo = getenv('PHPOLYGON_PERF_SHADOW_MEMO') !== '0';
         $this->perfPointFrame = getenv('PHPOLYGON_PERF_POINT_FRAME') !== '0';
+        $this->perfBindlessRuns = getenv('PHPOLYGON_PERF_BINDLESS_RUNS') !== '0';
+        $this->perfMeshletHoist = getenv('PHPOLYGON_PERF_MESHLET_HOIST') !== '0';
         $this->shadowMaterials ??= new Shadow\ShadowMaterialMemo();
         $this->shadowMaterials->beginFrame();
         $this->pointShadowReach?->beginFrame();
@@ -7377,6 +7424,31 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         foreach ($this->drawCounts as $name => $n) {
             PerfProfiler::record('render3d.count.opaque.' . $name, $n * 1_000_000);
         }
+    }
+
+    /**
+     * Record what the opaque pass timed about itself (profiling only): the parts it is made of
+     * (`render3d.submit.opaque.part.<name>`), the meshlet path's steps and counts, and two residuals. `unaccounted` is
+     * what the older sections do not explain (total - sort - step accumulators - native draws): the time the prepass,
+     * the pass setup and the meshlet runs took. `unaccounted_parts` is what the parts themselves miss (clock reads).
+     */
+    private function recordOpaqueParts(int $totalNs, int $headNs): void
+    {
+        $partsNs = $headNs;
+        foreach ($this->opaquePartNs as $name => $ns) {
+            PerfProfiler::record('render3d.submit.opaque.part.' . $name, $ns);
+            if ($name !== 'meshlet_prepass') {
+                $partsNs += $ns;
+            }
+        }
+        foreach (self::MS_STEP_NAMES as $i => $name) {
+            PerfProfiler::record('render3d.submit.opaque.step.meshlet.' . $name, $this->meshletNs[$i]);
+        }
+        foreach ($this->meshletCounts as $name => $n) {
+            PerfProfiler::record('render3d.count.opaque.meshlet_' . $name, $n * 1_000_000);
+        }
+        PerfProfiler::record('render3d.submit.opaque.unaccounted', max(0, $totalNs - $headNs - array_sum($this->stepNs) - $this->nativeNs));
+        PerfProfiler::record('render3d.submit.opaque.unaccounted_parts', max(0, $totalNs - $partsNs));
     }
 
     /** What an upload to the bound program depends on: the view of this frame and the variant's clock. */
@@ -13365,7 +13437,9 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
 
     private function bindMaterialTextures(Material $material, bool $instanceTextures = false): void
     {
-        $this->boundTexturesFor = $instanceTextures || $this->bindlessBuilt ? null : $material;
+        // Under the bindless table the albedo is a slot uniform deduped by its key, and a batch with textures of its
+        // own leaves the table's flag behind (see drawTexturedInstances): only those nulls end a run of the material.
+        $this->boundTexturesFor = $instanceTextures || ($this->bindlessBuilt && !$this->perfBindlessRuns) ? null : $material;
         $hasTexture = false;
         if ($material->oceanTexture !== null && (ProcModeShaderRegistry::textureUnits() ?? 0) > self::OCEAN_SLOT) {
             $ocean = $this->resolveTexture($material->oceanTexture);
@@ -13968,6 +14042,8 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
     private function drawTexturedInstances(DrawMeshInstanced $cmd, Material $material, VioMesh $mesh, string $packed, int $count): void
     {
         if ($this->bindlessBuilt) {
+            // The flag now says "textured": the next draw of this material must set it again.
+            $this->boundTexturesFor = null;
             $this->bindAlbedoSlot($material, true);
             $this->drawInstanced($mesh, $this->withInstanceSlots($packed, $count, $cmd->albedoTextures, $material->albedoSrgb), $count);
             return;
@@ -14002,11 +14078,33 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
     private ?bool $meshShaderSupport = null;
     /** @var array<string, true> programs whose meshlet twin did not compile */
     private array $meshletFailed = [];
-    /** @var array<string, array{version: int, count: int, radius: float, vertices: \VioBuffer, meshlets: \VioBuffer, indices: \VioBuffer}|false> */
+    /** @var array<string, array{version: int, count: int, radius: float, vertices: \VioBuffer, meshlets: \VioBuffer, indices: \VioBuffer, chunks: int, perDispatch: int}|false> */
     private array $meshletMeshes = [];
     /** @var array<string, array{0: \VioBuffer, 1: int}> instance matrices by content, with the frame they were last used in */
     private array $meshletInstances = [];
     private int $meshletFrame = 0;
+    /** @var array<int, bool> meshletEligible() per command object id, for the opaque pass in progress (PHPOLYGON_PERF_MESHLET_HOIST) */
+    private array $meshletEligibleMemo = [];
+    /** @var array<string, array{0: string, 1: string}> static batch key => the packed bytes and the instance buffer key they hashed to */
+    private array $meshletKeyMemo = [];
+    /** @var array<string, bool> material id => vertex animation, for the meshlet run in progress */
+    private array $meshletAnimatedMemo = [];
+    /** The buffers the last meshlet draw of this run left on slots 0..3; a draw with the same ones skips the bind. */
+    private ?\VioBuffer $meshletBoundVertices = null;
+    private ?\VioBuffer $meshletBoundInstances = null;
+    /** @var array<int, int> nanoseconds per MS_* step of the meshlet path (profiling only) */
+    private array $meshletNs = [0, 0, 0, 0, 0, 0];
+    /** @var array<string, int> counters of the meshlet path (profiling only) */
+    private array $meshletCounts = ['draws' => 0, 'eligible_hit' => 0, 'key_hit' => 0, 'key_miss' => 0, 'texture_skip' => 0, 'bind_skip' => 0, 'buffer_new' => 0];
+    private const array MS_STEP_NAMES = ['eligible', 'material', 'texture', 'instance', 'bind', 'dispatch'];
+    private const int MS_ELIGIBLE = 0;
+    private const int MS_MATERIAL = 1;
+    private const int MS_TEXTURE = 2;
+    private const int MS_INSTANCE = 3;
+    private const int MS_BIND = 4;
+    private const int MS_DISPATCH = 5;
+    /** @var array<string, int> nanoseconds per named part of the opaque pass (profiling only) */
+    private array $opaquePartNs = ['setup' => 0, 'prepass' => 0, 'main_loop' => 0, 'meshlet_prepass' => 0, 'meshlet_opaque' => 0, 'skinned' => 0];
     /** Meshlet draws of the last frame, and how many task groups they launched (tests, profiling). */
     private int $meshletDrawCount = 0;
 
@@ -14032,6 +14130,8 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         }
         // Instance buffers no draw used for two seconds are released.
         if ((++$this->meshletFrame & 127) === 0) {
+            // The key memo holds the bytes of its batches: dropped with the buffers, it refills in one frame.
+            $this->meshletKeyMemo = [];
             foreach ($this->meshletInstances as $key => [, $used]) {
                 if ($this->meshletFrame - $used > 120) {
                     unset($this->meshletInstances[$key]);
@@ -14087,6 +14187,24 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
      */
     private function meshletEligible(DrawMeshInstanced $cmd, Material $material, string $materialId): bool
     {
+        if (!$this->perfMeshletHoist) {
+            return $this->meshletEligibleUncached($cmd, $material, $materialId);
+        }
+        // The depth prepass and the shading loop ask the same question of the same command: answered once per pass.
+        $id = spl_object_id($cmd);
+        $hit = $this->meshletEligibleMemo[$id] ?? null;
+        if ($hit !== null) {
+            if ($this->profiling) {
+                $this->meshletCounts['eligible_hit']++;
+            }
+            return $hit;
+        }
+
+        return $this->meshletEligibleMemo[$id] = $this->meshletEligibleUncached($cmd, $material, $materialId);
+    }
+
+    private function meshletEligibleUncached(DrawMeshInstanced $cmd, Material $material, string $materialId): bool
+    {
         if ($cmd->storageBuffer !== null || $material->vatTexture !== null || $material->oceanTexture !== null || $material->tessellation > 0.0 || self::needsCutout($material) || ($cmd->albedoTextures !== [] && !$this->bindlessBuilt)) {
             return false;
         }
@@ -14102,7 +14220,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
     /**
      * The meshlet buffers of a registered mesh, built once per mesh version.
      *
-     * @return array{version: int, count: int, radius: float, vertices: \VioBuffer, meshlets: \VioBuffer, indices: \VioBuffer}|null
+     * @return array{version: int, count: int, radius: float, vertices: \VioBuffer, meshlets: \VioBuffer, indices: \VioBuffer, chunks: int, perDispatch: int}|null
      */
     private function meshletMesh(string $meshId): ?array
     {
@@ -14129,9 +14247,13 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             $this->meshletMeshes[$meshId] = false;
             return null;
         }
+        // Task groups per instance, and the instances one dispatch may carry: at most 65535 groups per axis and
+        // 2^22 task groups per dispatch. Constant for the mesh, so worked out here and not per draw.
+        $chunks = intdiv($meshlets->count + MeshletShaderSource::TASK_GROUP - 1, MeshletShaderSource::TASK_GROUP);
         return $this->meshletMeshes[$meshId] = [
             'version' => $version, 'count' => $meshlets->count, 'radius' => $radius,
             'vertices' => $vertices, 'meshlets' => $words, 'indices' => $indices,
+            'chunks' => $chunks, 'perDispatch' => max(1, min(65535, intdiv(4194304, max(1, $chunks)))),
         ];
     }
 
@@ -14191,6 +14313,10 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         $this->meshletMode = true;
         $bound = $this->bindPipeline($pass);
         $this->meshletMode = false;
+        // A pipeline bind starts the run: nothing of the last one is known to be bound.
+        $this->meshletBoundVertices = null;
+        $this->meshletBoundInstances = null;
+        $this->meshletAnimatedMemo = [];
         if ($inputs === null || !$bound) {
             $this->bindPipeline($pass);
             foreach ($draws as [$cmd, $material]) {
@@ -14226,19 +14352,41 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         $this->bindPipeline($pass);
     }
 
-    /** One instanced batch as meshlets: a task group per 32 meshlets per instance. */
+    /**
+     * One instanced batch as meshlets: a task group per 32 meshlets per instance.
+     *
+     * With PHPOLYGON_PERF_MESHLET_HOIST the draws of a run (one pipeline bind) do not repeat what the one before
+     * them left in place: the textures of one material, the three buffers of one mesh and the instance buffer of
+     * one batch stay bound, the bytes of a static batch are hashed once, and the animation flag of a material is
+     * looked up once. Every skipped call would have set the state it finds.
+     */
     private function drawMeshletInstances(DrawMeshInstanced $cmd, Material $material): void
     {
         $mesh = $this->meshletMesh($cmd->meshId);
         if ($mesh === null) {
             return;
         }
+        $prof = $this->profiling;
+        $hoist = $this->perfMeshletHoist;
+        $t = $prof ? (int) hrtime(true) : 0;
         $this->applyMaterialShadingRate($material);
-        if ($cmd->materialId !== $this->lastMaterialId) {
+        $continuesRun = $cmd->materialId === $this->lastMaterialId;
+        if (!$continuesRun) {
             $this->applyMaterialUniforms($material, $cmd->materialId);
             $this->lastMaterialId = $cmd->materialId;
         }
-        $this->bindMaterialTextures($material, $cmd->albedoTextures !== []);
+        if ($prof) {
+            $now = (int) hrtime(true);
+            $this->meshletNs[self::MS_MATERIAL] += $now - $t;
+            $t = $now;
+        }
+        if ($hoist && $this->perfTextureSkip && $continuesRun && $this->boundTexturesFor === $material && $cmd->albedoTextures === []) {
+            if ($prof) {
+                $this->meshletCounts['texture_skip']++;
+            }
+        } else {
+            $this->bindMaterialTextures($material, $cmd->albedoTextures !== []);
+        }
         if (($material->cloth || $material->foliageWind) && $cmd->meshId !== $this->lastMeshId) {
             $this->bindMeshAabb($cmd->meshId);
             $this->lastMeshId = $cmd->meshId;
@@ -14248,6 +14396,11 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             $this->lastUseInstancing = 1;
         }
         $this->applyGbufferWrite(1);
+        if ($prof) {
+            $now = (int) hrtime(true);
+            $this->meshletNs[self::MS_TEXTURE] += $now - $t;
+            $t = $now;
+        }
 
         [$packed, $count] = $this->resolveInstanceData($cmd->meshId, $material, $cmd);
         if (!is_string($packed)) {
@@ -14257,10 +14410,30 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         if ($count <= 0 || $packed === '') {
             return;
         }
+        $key = null;
+        $memoKey = null;
         if ($cmd->albedoTextures !== []) {
             $packed = $this->withInstanceSlots($packed, $count, $cmd->albedoTextures, $material->albedoSrgb);
+        } elseif ($hoist && $cmd->isStatic && $cmd->staticKey !== null) {
+            // The same bytes as the last time (the very same string, so the compare stops at the pointer): same key.
+            $memoKey = $cmd->staticKey;
+            $memo = $this->meshletKeyMemo[$memoKey] ?? null;
+            if ($memo !== null && $memo[0] === $packed) {
+                $key = $memo[1];
+                if ($prof) {
+                    $this->meshletCounts['key_hit']++;
+                }
+            }
         }
-        $key = strlen($packed) . ':' . hash('xxh128', $packed);
+        if ($key === null) {
+            $key = strlen($packed) . ':' . hash('xxh128', $packed);
+            if ($memoKey !== null) {
+                $this->meshletKeyMemo[$memoKey] = [$packed, $key];
+            }
+            if ($prof) {
+                $this->meshletCounts['key_miss']++;
+            }
+        }
         $entry = $this->meshletInstances[$key] ?? null;
         if ($entry === null) {
             $buffer = vio_storage_buffer($this->ctx, ['data' => $packed]);
@@ -14268,31 +14441,64 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
                 return;
             }
             $entry = [$buffer, 0];
+            if ($prof) {
+                $this->meshletCounts['buffer_new']++;
+            }
         }
-        $entry[1] = $this->meshletFrame;
-        $this->meshletInstances[$key] = $entry;
+        if ($entry[1] !== $this->meshletFrame) {
+            $entry[1] = $this->meshletFrame;
+            $this->meshletInstances[$key] = $entry;
+        }
+        if ($prof) {
+            $now = (int) hrtime(true);
+            $this->meshletNs[self::MS_INSTANCE] += $now - $t;
+            $t = $now;
+        }
 
-        vio_bind_storage_buffer($this->ctx, $mesh['vertices'], 0, VIO_COMPUTE_READ);
-        vio_bind_storage_buffer($this->ctx, $mesh['meshlets'], 1, VIO_COMPUTE_READ);
-        vio_bind_storage_buffer($this->ctx, $mesh['indices'], 2, VIO_COMPUTE_READ);
-        vio_bind_storage_buffer($this->ctx, $entry[0], 3, VIO_COMPUTE_READ);
+        if (!$hoist || $this->meshletBoundVertices !== $mesh['vertices']) {
+            vio_bind_storage_buffer($this->ctx, $mesh['vertices'], 0, VIO_COMPUTE_READ);
+            vio_bind_storage_buffer($this->ctx, $mesh['meshlets'], 1, VIO_COMPUTE_READ);
+            vio_bind_storage_buffer($this->ctx, $mesh['indices'], 2, VIO_COMPUTE_READ);
+            $this->meshletBoundVertices = $mesh['vertices'];
+        } elseif ($prof) {
+            $this->meshletCounts['bind_skip']++;
+        }
+        if (!$hoist || $this->meshletBoundInstances !== $entry[0]) {
+            vio_bind_storage_buffer($this->ctx, $entry[0], 3, VIO_COMPUTE_READ);
+            $this->meshletBoundInstances = $entry[0];
+        }
         // Vertex animation moves vertices out of the rest-pose spheres: cull with a margin.
-        $animated = $material->grass || $material->foliageWind || $material->cloth || $material->bodyWave !== null
-            || ProcModeRegistry::resolve($cmd->materialId) === 2;
+        $animated = $hoist ? ($this->meshletAnimatedMemo[$cmd->materialId] ??= $this->animatesVertices($material, $cmd->materialId)) : $this->animatesVertices($material, $cmd->materialId);
         $margin = $animated ? 0.5 * $mesh['radius'] : 0.0;
-        $chunks = intdiv($mesh['count'] + MeshletShaderSource::TASK_GROUP - 1, MeshletShaderSource::TASK_GROUP);
-        // At most 65535 groups per axis and 2^22 task groups per dispatch.
-        $perDispatch = max(1, min(65535, intdiv(4194304, max(1, $chunks))));
+        $chunks = $mesh['chunks'];
+        $perDispatch = $mesh['perDispatch'];
+        if ($prof) {
+            $now = (int) hrtime(true);
+            $this->meshletNs[self::MS_BIND] += $now - $t;
+            $t = $now;
+        }
         for ($base = 0; $base < $count; $base += $perDispatch) {
             vio_set_uniform($this->ctx, 'u_ms_params', [(float) $mesh['count'], (float) $base, (float) $count, $margin]);
-            $t = $this->profiling ? hrtime(true) : 0;
+            $tn = $prof ? (int) hrtime(true) : 0;
             vio_draw_mesh_tasks($this->ctx, $chunks, min($perDispatch, $count - $base), 1);
-            if ($this->profiling) {
-                $this->nativeNs += hrtime(true) - $t;
+            if ($prof) {
+                $this->nativeNs += (int) hrtime(true) - $tn;
             }
+        }
+        if ($prof) {
+            $this->meshletNs[self::MS_DISPATCH] += (int) hrtime(true) - $t;
+            $this->meshletCounts['draws']++;
         }
         $this->meshletDrawCount++;
     }
+
+    /** Whether a material moves its vertices on the GPU (the meshlet bounds then need a margin). */
+    private function animatesVertices(Material $material, string $materialId): bool
+    {
+        return $material->grass || $material->foliageWind || $material->cloth || $material->bodyWave !== null
+            || ProcModeRegistry::resolve($materialId) === 2;
+    }
+
     /**
      * Pre-compile the storage-instance programs, e.g. behind a splash, so the
      * first GPU-simulated draw does not stall on a shader compile. False when
