@@ -37,6 +37,7 @@ use PHPolygon\Rendering\InstanceParams;
 use PHPolygon\Rendering\MaterialRegistry;
 use PHPolygon\Rendering\MeshBounds;
 use PHPolygon\Rendering\Command\SetPlanarMirror;
+use PHPolygon\Rendering\Command\SetShader;
 use PHPolygon\Rendering\Frustum;
 use PHPolygon\Rendering\RenderCommandList;
 use PHPolygon\Rendering\RenderLayers;
@@ -139,6 +140,27 @@ class Renderer3DSystem extends AbstractSystem
      */
     private array $lastDrawnMatrix = [];
 
+    /**
+     * Batch movers too when the renderer writes no motion vectors, and give the
+     * batches a real bound. PHPOLYGON_PERF_MOVER_BATCH=0 switches both off:
+     * movers stay single draws and every batch is unbounded.
+     */
+    private readonly bool $moverBatchSwitch;
+
+    /** A ray-traced pass is on: it collects single draws, not these batches. */
+    private bool $rayTracedScene = false;
+
+    /** Cascades sieve batched casters by size ({@see \PHPolygon\Rendering\Quality\ShadowCascades::$minCasterTexels}); single draws are not sieved. */
+    private bool $casterSizeSieve = false;
+
+    /**
+     * Last bound per batch key: the mesh radius and matrices it was measured
+     * from (the same Mat4 objects compare by identity), and the sphere.
+     *
+     * @var array<string, array{0: float, 1: array<int, Mat4>, 2: BatchBounds}>
+     */
+    private array $batchBoundsCache = [];
+
     /** Throttle counters for the env-gated [LIGHTS]/[DRAWS] debug dumps. */
     private int $lightDebugFrame = 0;
     private int $drawDebugFrame = 0;
@@ -171,6 +193,10 @@ class Renderer3DSystem extends AbstractSystem
     public function applyGraphicsSettings(\PHPolygon\Rendering\GraphicsSettings $settings): void
     {
         $this->setFieldtracingMode($settings->fieldtracing);
+        $this->rayTracedScene = $settings->rayTracedShadows || $settings->rayTracedReflections
+            || $settings->rayTracedProbes || $settings->rayTracedGi;
+        $sieve = $settings->shadowCascades->minCasterTexels;
+        $this->casterSizeSieve = $sieve !== [] && max($sieve) > 0.0;
         $this->setLightBudget($settings->pointLightBudget, $settings->spotLightBudget, $settings->rectLightBudget);
     }
 
@@ -235,6 +261,7 @@ class Renderer3DSystem extends AbstractSystem
         $near = getenv('PHPOLYGON_LOD_NEAR');
         $this->lodNearDistance = ($near !== false && is_numeric($near))
             ? (float) $near : self::DEFAULT_LOD_NEAR;
+        $this->moverBatchSwitch = getenv('PHPOLYGON_PERF_MOVER_BATCH') !== '0';
     }
 
     /**
@@ -249,6 +276,7 @@ class Renderer3DSystem extends AbstractSystem
     public function onWorldClear(World $world): void
     {
         $this->lastDrawnMatrix = [];
+        $this->batchBoundsCache = [];
         StaticChunks::existing($world)?->clear();
     }
 
@@ -559,6 +587,17 @@ class Renderer3DSystem extends AbstractSystem
         $drawnOpaque = 0;
         $lastDrawn = $this->lastDrawnMatrix;
         $drawnNow = [];
+        // Batches may carry a measured bound unless the shadow pass would then
+        // sieve them by size, or a shader override moves vertices unseen.
+        $override = $this->commandList->lastOfType(SetShader::class);
+        $boundBatches = $this->moverBatchSwitch && !$this->casterSizeSieve
+            && (!$override instanceof SetShader || in_array($override->shaderId ?? 'default', ['default', 'unlit', 'normals', 'depth'], true));
+        // Movers join a batch only when nothing needs them single: no motion
+        // vectors, no ray-traced scene, and a bound to keep the batch cullable.
+        $batchMovers = $boundBatches && !$this->rayTracedScene
+            && method_exists($this->renderer, 'writesMotionVectors') && !$this->renderer->writesMotionVectors();
+        /** @var array<string, bool> $displaces */
+        $displaces = [];
 
         /** @var array<int, Transform3D> $transforms */
         $transforms = $world->componentPool(Transform3D::class);
@@ -642,10 +681,18 @@ class Renderer3DSystem extends AbstractSystem
 
             // Batchable draws wait until culling is through: what survived of
             // one mesh + material becomes one draw below. A mover needs its own
-            // draw for the motion vector.
-            if ($mesh->batchable && !$isTransparent && !$mesh->excludeFromGbuffer && ($prev === null || $prev === $matrix)
-                && $mesh->renderLayers === RenderLayers::WORLD) {
-                $key = $mesh->meshId . '|' . $mesh->materialId . '|' . ($mesh->castShadows ? '1' : '0');
+            // draw for the motion vector; without motion vectors the movers of
+            // one kind share a batch of their own, so the resting batch keeps
+            // its content (and what the renderer cached for it).
+            $moved = $prev !== null && $prev !== $matrix;
+            if ($mesh->batchable && !$isTransparent && !$mesh->excludeFromGbuffer
+                && $mesh->renderLayers === RenderLayers::WORLD
+                && (!$moved || ($batchMovers
+                    // A displaced or dappled caster is not drawn the same from a batch.
+                    && !($displaces[$mesh->materialId] ??= BatchBounds::materialDisplacesVertices($mesh->materialId))
+                    && ($material === null || $material->shadowDapple <= 0.0)
+                    && BatchBounds::meshRadius($mesh->meshId) !== null))) {
+                $key = $mesh->meshId . '|' . $mesh->materialId . '|' . ($mesh->castShadows ? '1' : '0') . ($moved ? '|moved' : '');
                 $batches[$key][0] = $mesh;
                 $batches[$key][1][] = $matrix;
                 if ($mesh->shaderParams !== null) {
@@ -768,8 +815,12 @@ class Renderer3DSystem extends AbstractSystem
             }
         }
 
-        foreach ($batches as $batch) {
+        foreach ($batches as $key => $batch) {
             [$mesh, $matrices] = $batch;
+            // Measured before the instance params go into the matrices.
+            $bounds = $boundBatches && count($matrices) > 1
+                ? $this->batchBounds($key, $mesh->meshId, $mesh->materialId, $matrices)
+                : BatchBounds::unbounded();
             $params = $batch[2] ?? [];
             if ($params !== [] && count($matrices) > 1) {
                 foreach ($params as $i => $p) {
@@ -778,9 +829,10 @@ class Renderer3DSystem extends AbstractSystem
             }
             $this->commandList->add(count($matrices) === 1
                 ? new DrawMesh($mesh->meshId, $mesh->materialId, $matrices[0], castShadows: $mesh->castShadows, params: $params[0] ?? null)
-                // Every instance just passed the per-entity test above: the
-                // renderer has nothing to derive or cull for this batch.
-                : new DrawMeshInstanced($mesh->meshId, $mesh->materialId, $matrices, castShadows: $mesh->castShadows, bounds: BatchBounds::unbounded()));
+                // The camera test passed per instance above; the bound is for
+                // the shadow passes (cascades, lamps). Never static: nothing
+                // about the batch is cached as unchanged.
+                : new DrawMeshInstanced($mesh->meshId, $mesh->materialId, $matrices, castShadows: $mesh->castShadows, bounds: $bounds));
             $drawnOpaque += count($matrices);
         }
 
@@ -800,6 +852,29 @@ class Renderer3DSystem extends AbstractSystem
         }
         // Submission + clear moved to render() so the GPU-submit cost is timed
         // under its own 'render3d.vio_submit' span, separate from this build pass.
+    }
+
+    /**
+     * The sphere around every instance of a batch, or unbounded when none can
+     * be measured (unknown mesh, a material that displaces vertices).
+     *
+     * @param array<int, Mat4> $matrices
+     */
+    private function batchBounds(string $key, string $meshId, string $materialId, array $matrices): BatchBounds
+    {
+        $radius = BatchBounds::meshRadius($meshId);
+        if ($radius === null || BatchBounds::materialDisplacesVertices($materialId)) {
+            return BatchBounds::unbounded();
+        }
+        $hit = $this->batchBoundsCache[$key] ?? null;
+        if ($hit !== null && $hit[0] === $radius && $hit[1] === $matrices) {
+            return $hit[2];
+        }
+        $sphere = BatchBounds::sphereOfMatrices($matrices, $radius);
+        $bounds = $sphere === null ? BatchBounds::unbounded() : new BatchBounds($sphere[0], $sphere[1], $sphere[2], $sphere[3]);
+        $this->batchBoundsCache[$key] = [$radius, $matrices, $bounds];
+
+        return $bounds;
     }
 
     /**
