@@ -6857,7 +6857,8 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
      * Bind the program $material draws with, if it is not the bound one, and give it the
      * frame's inputs. $cull is the cull mode the caller draws with next (null: the bound one).
      *
-     * @return bool true when a pipeline with that cull mode was bound here
+     * @return bool true when a pipeline with the requested $cull was bound here; false without a request ($cull null
+     *              binds the pipeline of the cull mode that was bound before, which is not what the caller draws with)
      */
     private function selectVariant(Material $material, string $materialId, ?int $cull = null): bool
     {
@@ -6888,9 +6889,10 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         PerfProfiler::begin('render3d.submit.variant_switch');
         $this->sceneVariant = $variant;
         $bound = $this->bindPipeline($this->currentScenePass, cull: $cull ?? $this->currentSceneCull);
+        $boundRequested = $bound && $cull !== null;
         if ($this->sceneUniformInputs === null) {
             PerfProfiler::end();
-            return $bound;
+            return $boundRequested;
         }
         [$frameState, $hasShadowMap, $dirLights] = $this->sceneUniformInputs;
         if (!isset($this->variantUniformsUploaded[$variant])) {
@@ -6904,7 +6906,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         $this->uploadMotionUniforms();
         PerfProfiler::end();
 
-        return $bound;
+        return $boundRequested;
     }
 
     /** The program $material draws with in the running scene pass, before the compile fallback. */
