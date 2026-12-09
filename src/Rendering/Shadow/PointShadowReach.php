@@ -36,6 +36,12 @@ final class PointShadowReach
 
     private int $frame = 0;
 
+    /**
+     * @var array<string, array{0: string, 1: int, 2: float, 3: string, 4: int}>
+     *      per caller identity (a batch's static key): the bytes and count it was keyed with, the mesh radius, the key, the frame
+     */
+    private array $identities = [];
+
     /** Start a frame: content that did not come in the last one is forgotten. */
     public function beginFrame(): void
     {
@@ -44,7 +50,40 @@ final class PointShadowReach
                 unset($this->batches[$key]);
             }
         }
+        foreach ($this->identities as $identity => $entry) {
+            if ($entry[4] < $this->frame) {
+                unset($this->identities[$identity]);
+            }
+        }
         $this->frame++;
+    }
+
+    /**
+     * {@see batch()} for a batch the caller can name (its static key): when the very same bytes,
+     * count and mesh radius come again under that name the key of the last frame is returned
+     * without hashing the bytes again. The bytes are compared whole (O(1) for the same string
+     * object, a memcmp otherwise), so a changed batch never takes the old key.
+     */
+    public function batchKeyed(string $identity, string $packed, int $count, ?float $meshRadius): ?string
+    {
+        if ($meshRadius === null) {
+            return $this->batch($packed, $count, $meshRadius);
+        }
+        $hit = $this->identities[$identity] ?? null;
+        if ($hit !== null && $hit[1] === $count && $hit[2] === $meshRadius && $hit[0] === $packed && isset($this->batches[$hit[3]])) {
+            $this->batches[$hit[3]]['frame'] = $this->frame;
+            $this->identities[$identity][4] = $this->frame;
+
+            return $hit[3];
+        }
+        $key = $this->batch($packed, $count, $meshRadius);
+        if ($key === null) {
+            unset($this->identities[$identity]);
+        } else {
+            $this->identities[$identity] = [$packed, $count, $meshRadius, $key, $this->frame];
+        }
+
+        return $key;
     }
 
     /**

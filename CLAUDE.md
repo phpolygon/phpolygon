@@ -6529,6 +6529,13 @@ meant to be identical either way - an A/B capture is the check.
 | `PHPOLYGON_PERF_PROGRAM_CACHE` | The same for storage-buffer and skinned draws and for the shadow, SSAO, SDF-AO, snippet and motion blocks of a variant switch (the scene depth / colour inputs are always handed over); a transparent draw's variant switch binds its cull mode right away. |
 | `PHPOLYGON_PERF_TEXTURE_SKIP` | Single meshes keep the textures bound by the first draw of a run of one material (the instanced path always did). |
 | `PHPOLYGON_PERF_POINT_REACH` | A point-shadow cube is signed by the batch instances and skinned instances in reach (`Shadow\PointShadowReach`, mesh radius and sway included; draw lists stay whole); the single cube is reused while its signature holds and nothing in reach moves on its own (sway, dapple, instance motion). |
+| `PHPOLYGON_PERF_RUN_HOIST` | In the main opaque loop, a single mesh or batch that continues a run of one material and mesh (after its first draw went through the full path) skips what the run decided: variant switch, tessellation, shading rate, mesh upload, material uniforms, textures. Only while the sticky state the first draw left still holds (`lastMaterialId`, `boundTexturesFor`, `lastUseInstancing`, the previous-matrix flag, the cloth / foliage AABB, the shading rate - every pipeline bind or reset nulls them and ends the run); fur, tessellation, a material shading rate, per-draw parameters, per-instance textures, storage buffers and bindless keep the full path. The prepass, mirror, planar and transparent loops are untouched (`OpaqueRuns`). |
+| `PHPOLYGON_PERF_LEAN_DRAW` | The short body of a single mesh in such a run (`u_model`, `u_normal_matrix`, the G-buffer flag, the draw) rewrites one uniform array in place instead of building one per draw; same uniforms, same order. Needs the hoist to matter. |
+| `PHPOLYGON_PERF_VARIANT_MEMO` | The program a material draws with is decided once per material in the main opaque loop (`variantOf()`); the compare with the bound program, the compile fallback and the bind stay live. |
+| `PHPOLYGON_PERF_NORMAL_MATRIX` | `u_normal_matrix` of a single draw from `Math\NormalMatrix::fromFloats()`: `Mat4::inverse()` written for the nine entries used (same terms, same order, same near-singular fallback, so the same bits - `NormalMatrixTest` compares the bytes), without the inverse Mat4. Memoised per matrix object as before. |
+| `PHPOLYGON_PERF_SHADOW_MEMO` | The sun, local and point shadow collectors read each material once per frame (`Shadow\ShadowMaterialMemo`: material, may cast, emits) instead of per draw. |
+| `PHPOLYGON_PERF_POINT_FRAME` | Multi-cube point shadows: a light's tokens are kept across frames (`Shadow\PointShadowTokenCache`) while a frame key holds - rebuild counter of the individual casters' records, the versions of their meshes and `MeshRegistry::removalGeneration()`, instance-motion flag, switches, and for every batch reaching a light its mesh and version, count, instance bytes and sway / dapple look, plus the wind when one of them sways; no skinned caster, no batch whose bytes cannot be read - and the light's exact position and radius are the same; the walk of all records for sway / dapple is skipped (the multi path never read its result, so cubes of swaying casters still do not refresh by themselves) and the single-cube scan only walks the records that can move; batch reach keys are reused by static key while the bytes are `===` (`PointShadowReach::batchKeyed()`). |
+| `PHPOLYGON_PERF_BATCH_GATE` | `setBatchedSubmit(true)` only takes effect when `vio_backend_info()['caps']['submit_batch_instances']` is true. php-vio 2.49.0 reads only `pipeline`, `textures`, `uniforms` and `mesh` of a `vio_submit_batch` record (`instances`, `instance_count`, `first_instance` are ignored: a batch would draw each record once, uninstanced), and reports no such cap, so it stays off there. `0` trusts the existence of `vio_instance_buffer` and `vio_submit_batch` as before. Read when `setBatchedSubmit()` is called. |
 
 - Rule behind the caches: php-vio keeps uniforms (sampler units too) per shader object and texture / storage binds
   per context. Cached are uniform writes only, per program and "epoch" (new frame, entering and leaving a mirror
@@ -6540,6 +6547,20 @@ meant to be identical either way - an A/B capture is the check.
   `opaque.native_draw`, `transparent.native_draw`. Counts sit in the same table: `render3d.count.bind.<pass>`,
   `render3d.count.transparent_draw.<kind>` and `render3d.count.frame_uniforms_reused` are call counts;
   `render3d.count.point_lights` / `point_cubes_drawn` / `point_cubes_reused` record 1 ms per item.
+- Step accounting of the main opaque loop (profiler on only; the clock reads cost a little, so the steps do not add up to
+  the loop's time): `render3d.submit.opaque.step.<name>` with `variant` (wantsVariantSwitch + selectVariant), `matrix` (memo
+  lookup, `toArray`, normal matrix), `perdraw` (uniform array + `setUniforms` + G-buffer flag), `material`
+  (`applyMaterialUniforms`), `texture` (`bindMaterialTextures`), `mesh` (`uploadMesh`). Counts, 1 ms per item:
+  `render3d.count.opaque.<name>` with `matrix_hit` / `matrix_miss` (the `drawMatrixMemo`: a miss is a Mat4 inverse),
+  `runs`, `mesh_full` / `mesh_lean`, `instanced_full` / `instanced_lean`, `meshlet`. `render3d.count.point_tokens_cached`
+  counts the lights of the multi-cube pass whose tokens came from the cache.
+- The old section `render3d.shadow.collect` is split into `render3d.shadow.collect.sun`, `.local` (spot light and the
+  single point cube) and `.point` (the multi-cube casters, `collectPointCasters()`); `benchmarks/entity-cost.php` reads
+  the three names.
+- Tests: `NormalMatrixTest`, `OpaqueRunsTest`, `ShadowMaterialMemoTest`, `PointShadowTokenCacheTest` (a light moving, a
+  caster moving, a material look change, a mesh version bump or clear, an unkeyable frame), `PointShadowReachKeyedTest` (pure PHP); `VioSubmitHoistTest` (GPU: the same
+  six frames with every switch at 0 and with all on give the same bytes, counters show the short bodies, the token cache
+  and the gate).
 
 ### Performance contract for pull requests
 
