@@ -6161,6 +6161,10 @@ exit(KitBaker::run($argv, $kit, $assetDir));               // editable <id>.mesh
 - **One prefix = one spec.** `MeshRegistry` is global and first registration wins; a second look needs its own prefix.
 - **Walking:** `HumanoidWalker` + `HumanoidWalkSystem` (after NavigationSystem, before Transform3DSystem) with an optional
   floor sampler; `HumanoidGait::pose()` is the pose alone. `isFrozen()` is the hook for inactive figures.
+- **Planted feet (opt-in):** `new HumanoidGait($spec, plantedFeet: true)` / `HumanoidWalkSystem(..., plantedFeet: true)`:
+  `PlantedGait` rolls the stance foot (heel, flat, ball) so its contact edge never moves, swing forward-only with lift, IK
+  for the legs. Phase must be tied to distance: `phase += metres * $gait->strideRate()` (the system does it; short legs get a
+  higher rate); `rootLift()` is the hip dip (the system's floor sampler gives it by itself); `$move` < 0.25 fades to rest.
 - **First person:** `FigureBodyPart` + `FirstPersonBodySystem($driverClass)`; the game's look component implements
   `BodyDriverInterface`. `showHiddenParts` for views from outside. Its gait is not the walker's gait.
 - **Facing:** `FigureFacing` + `FigureFacingSystem($stance, $activeFigureClosure, $viewerComponentClass)`; hooks

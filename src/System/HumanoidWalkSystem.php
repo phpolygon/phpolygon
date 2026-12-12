@@ -69,14 +69,19 @@ class HumanoidWalkSystem extends AbstractSystem
      *        height is left alone.
      * @param string $groundPart name of the figure's ground part
      * @param float $groundPartLift its height above the floor
+     * @param bool $plantedFeet legs with planted feet ({@see \PHPolygon\Character\PlantedGait}). The stride phase then
+     *        advances at the gait's own rate per metre ({@see HumanoidGait::strideRate()}, tied to the leg length) and
+     *        {@see HumanoidWalker::$strideRate} is ignored: a planted foot only stays still at that rate. Needs a
+     *        ground sampler for the hip dip; without one the root keeps its height.
      */
     public function __construct(
         private readonly HumanoidSpec $spec = new HumanoidSpec(),
         ?\Closure $ground = null,
         private readonly float $groundPartLift = 0.0,
         private readonly string $groundPart = 'Shadow',
+        bool $plantedFeet = false,
     ) {
-        $this->gait = new HumanoidGait($spec);
+        $this->gait = new HumanoidGait($spec, $plantedFeet);
         $this->ground = $ground;
         $this->state = new \WeakMap();
     }
@@ -118,7 +123,7 @@ class HumanoidWalkSystem extends AbstractSystem
             $poses = [];
             if ($moving) {
                 $root->rotation = Quaternion::fromEuler(0.0, atan2($vx, $vz), 0.0);
-                $walker->phase += $speed * $dt * $walker->strideRate;
+                $walker->phase += $speed * $dt * ($this->gait->strideRate() ?? $walker->strideRate);
                 $poses = $this->gait->pose($walker->phase, min($speed / $walker->walkSpeed, 1.0));
                 $state->pose = $poses;
             }
