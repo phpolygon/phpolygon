@@ -142,7 +142,7 @@ for ($f = 0; $f < 5; $f++) {
     $frame($f);
 }
 $series = [];
-$sections = ['bench.build_commands', 'render3d.visibility', 'bench.submit', 'render3d.submit.opaque', 'render3d.shadow.collect', 'render3d.shadow.draw', 'visibility.begin_frame'];
+$sections = ['bench.build_commands', 'render3d.visibility', 'bench.submit', 'render3d.submit.opaque', 'render3d.shadow.collect.sun', 'render3d.shadow.collect.local', 'render3d.shadow.collect.point', 'render3d.shadow.draw', 'visibility.begin_frame'];
 for ($f = 0; $f < $frames; $f++) {
     PerfProfiler::reset();
     $frame(5 + $f);

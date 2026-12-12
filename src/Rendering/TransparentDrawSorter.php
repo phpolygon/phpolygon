@@ -209,11 +209,9 @@ final class TransparentDrawSorter
                     $sorted[] = $flat[$i * 16 + $k];
                 }
             }
-            if ($cmd->packedMatrices !== '') {
-                return [$nearest, DrawMeshInstanced::packed($cmd->meshId, $cmd->materialId, pack('f*', ...$sorted), $count, bounds: $cmd->bounds)];
-            }
-            // The same instances in another order: a caller's bound still holds.
-            return [$nearest, DrawMeshInstanced::flat($cmd->meshId, $cmd->materialId, $sorted, $count, bounds: $cmd->bounds)];
+            return [$nearest, $cmd->packedMatrices !== ''
+                ? self::reordered($cmd, $order, [], $count, packed: pack('f*', ...$sorted))
+                : self::reordered($cmd, $order, [], $count, flat: $sorted)];
         }
 
         $matrices = array_values($cmd->matrices);
@@ -241,14 +239,41 @@ final class TransparentDrawSorter
         foreach ($order as $i) {
             $sorted[] = $matrices[$i];
         }
-        return [$nearest, new DrawMeshInstanced(
+        return [$nearest, self::reordered($cmd, $order, $sorted, $cmd->instanceCount)];
+    }
+
+    /**
+     * $cmd with its instances in $order: the matrices as given, the per-instance
+     * textures permuted alike, and what says how the batch is drawn kept (the same
+     * instances in another order, so a caller's bound still holds).
+     *
+     * @param list<int> $order
+     * @param Mat4[] $matrices
+     * @param float[] $flat
+     */
+    private static function reordered(DrawMeshInstanced $cmd, array $order, array $matrices, int $count, array $flat = [], string $packed = ''): DrawMeshInstanced
+    {
+        $textures = [];
+        if ($cmd->albedoTextures !== []) {
+            foreach ($order as $i) {
+                $textures[] = $cmd->albedoTextures[$i] ?? null;
+            }
+        }
+
+        return new DrawMeshInstanced(
             meshId: $cmd->meshId,
             materialId: $cmd->materialId,
-            matrices: $sorted,
-            instanceCount: $cmd->instanceCount,
+            matrices: $matrices,
+            instanceCount: $count,
+            flatMatrices: $flat,
+            packedMatrices: $packed,
             castShadows: $cmd->castShadows,
+            albedoTextures: $textures,
             bounds: $cmd->bounds,
-        )];
+            shadowOnly: $cmd->shadowOnly,
+            shadowMaxDistance: $cmd->shadowMaxDistance,
+            shadowClass: $cmd->shadowClass,
+        );
     }
 
     /**

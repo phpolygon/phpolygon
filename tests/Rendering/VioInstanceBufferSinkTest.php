@@ -203,6 +203,11 @@ final class VioInstanceBufferSinkTest extends TestCase
 
         $direct = $renderer->renderToImage($list, self::W, self::H, $black);
         $renderer->setBatchedSubmit(true);
+        if (!(new \ReflectionProperty(VioRenderer3D::class, 'batchedSubmit'))->getValue($renderer)) {
+            // The gate (PHPOLYGON_PERF_BATCH_GATE) keeps batching off on a php-vio that does not report
+            // caps['submit_batch_instances']: there is no batched path to compare.
+            $this->markTestSkipped('php-vio does not report that vio_submit_batch honours instance records');
+        }
         $batched = $renderer->renderToImage($list, self::W, self::H, $black);
 
         self::assertSame(md5($direct), md5($batched));

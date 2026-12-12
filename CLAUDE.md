@@ -1135,9 +1135,19 @@ cascade.
 
 `MeshRenderer::$batchable` merges, after culling, what is left of one mesh + material + shadow flag
 into one `DrawMeshInstanced` (`Renderer3DSystemBatchingTest`); a batch of one stays a `DrawMesh`. For
-repeating static meshes: an entity that moved keeps its own draw (its motion vector), transparent
+repeating meshes: transparent
 materials stay single (sorting; merging their runs after the sort is `Renderer3DSystem::$batchTransparentRuns`),
 and so does `excludeFromGbuffer`.
+
+**Movers** (`Renderer3DSystemMoverBatchingTest`): an entity that moved keeps its own draw (its motion vector),
+unless the renderer answers `writesMotionVectors()` with false. Then the movers of one mesh + material + shadow
+flag share an instanced draw of their own, apart from the resting one. They stay single without that method,
+while any `rayTraced*` setting is on (the ray-traced scene collects single draws, not these batches), and with a
+displacing or dappled material. The auto-batches carry a measured sphere (`BatchBounds`) so lamps and cascades
+can skip them; they are unbounded for an unknown mesh, a displacing material
+(`BatchBounds::materialDisplacesVertices()`), a shader override, and with `ShadowCascades::$minCasterTexels`
+set (a bounded batch would be sieved by size, single draws are not). The settings reach the system through
+`applyGraphicsSettings()`. `PHPOLYGON_PERF_MOVER_BATCH=0`: movers single, auto-batches unbounded.
 
 Instanced batches are culled automatically, not only per-entity: `InstancedBatchCuller` (owned by
 `VioRenderer3D`) derives a world-space bounding sphere for every batch whose matrices live on the CPU
@@ -1147,8 +1157,7 @@ and drops a batch whose sphere lies fully outside the camera frustum before `res
 any buffer upload or pipeline/state binding runs for it. Nobody has to pass a bound: a caller only
 does so for a storage-buffer/indirect batch (its matrices never reach PHP, so without one it is never
 culled), for a cheaper bound it already knows, or `BatchBounds::unbounded()` to pin a batch that must
-never drop (`Renderer3DSystem`'s per-entity-culled auto-batches use this - every instance already
-passed the frustum test that built them). Static batches (`$isStatic`/`$staticKey`) cache their
+never drop. Static batches (`$isStatic`/`$staticKey`) cache their
 derived sphere alongside the cached instance buffer - one test per frame once it exists, re-derived
 only when the batch's fingerprint changes. Non-static batches are derived per frame up to
 `InstancedBatchCuller::DYNAMIC_DERIVE_MAX` instances; larger ones without an explicit bound are never
@@ -1198,6 +1207,10 @@ never run a hook (`$t->position->x = …` - call `Transform3D::touch()` right af
 tick from then on; one dev-log line per entity, `PHPOLYGON_DEV_WARNINGS=0` silences it). A resting
 entity's `worldMatrix` instance never changes - the identity trick other code relies on (see
 `Renderer3DSystem`'s `$entityBinMatrix`/`prevModelMatrix` above) still holds.
+
+Dormant entities are not sampled (`Transform3DSystemDormantSamplingTest`): a sleeper the safety net meets is
+parked; after `World::dormancyVersion()` changes it rejoins and is compared at once. The parked set is scanned
+at most every 8 ticks. `PHPOLYGON_PERF_DORMANT_SAMPLING=0` keeps sleepers in the sampled set.
 
 New API: `World::observe(class, onAttach, onDetach)` for incremental per-component-class indexes
 (fires from `attachComponent()`/`detachComponent()` AND from `destroyEntity()`'s/`clear()`'s own
@@ -3241,6 +3254,8 @@ light only. A light the budget leaves out is lit without a shadow.
   redraws only the cubes whose sphere contains it. The matrices of individual casters are compared by
   object identity first (the same `Mat4` objects as last frame keep the grid), instanced batches by the
   CRC of their packed matrices. `VioRenderer3D::pointShadowStats()` = lights / cubes drawn / cubes kept.
+  With `PHPOLYGON_PERF_POINT_REACH` (default, see "CPU submit of the 3D renderer") a batch is signed by its
+  instances in reach, not whole, and the single-cube path is reused by the same rule.
 - **Relative cost** (internal measurement 2026-11-25: synthetic row of 8 rooms with 40 casters each, one
   RTX 2080, D3D12 and Vulkan, three runs per backend, median frame including readback, unshadowed frame =
   100 %; the scene is small, so a fixed per-frame cost dominates and these are not scene-independent):
@@ -6462,7 +6477,7 @@ single draws about 5 us per draw (about 19 ms; `setUniforms` + `vio_draw`, nothi
   draw; 0.45 ms when the same entities batch): chunks cut the entity work, only batching cuts draws. Tests:
   `tests/System/StaticChunksTest.php` (chunked drawn set against the entity path, rebuild triggers, mover, shadow-only, mirror, LOD).
 - **Fade** (`VioRenderer3D`): `setFadePrepass(true)` draws distance-faded opaque materials (`withFadeDistance` /
-  `withFadeInDistance`, no texture, no cutoff) into the depth prepass with a depth-only fade twin (`#pzf`,
+  `withFadeInDistance` / `withFadeBand`, no texture, no cutoff) into the depth prepass with a depth-only fade twin (`#pzf`,
   `PHPOLYGON_DEPTH_FADE`: the same dither on the same inputs as the shading pass), so base geometry behind the kept pixels is
   rejected by the shading pass's LEQUAL test. Off by default; needs `GraphicsSettings::$depthPrepass`, which a frame with
   proc-mode shader variants (any registered) does not run (`variantsThisFrame`), nor does one with `depthPrepass` left at its
@@ -6471,6 +6486,77 @@ single draws about 5 us per draw (about 19 ms; `setUniforms` + `vio_draw`, nothi
   later compiles nothing inside a frame; also the `#pzf` twins when the fade prepass is wanted. Test: `VioFadeTwinsTest`.
   Not done: a per-draw / per-instance fade value instead of per-material ranges, and the meshlet path for faded batches
   (`meshletEligible()` still refuses `needsCutout()`).
+
+### Distance fades of a material - fade out, fade in, band (`Rendering\Material`)
+
+A screen-space dither over the camera distance of each fragment, in the vio mesh shader (`mesh3d.frag`, `distanceFadeKeeps()`,
+the same function in the shading pass and the `#pzf` twin of the fade prepass).
+
+| Method | Shows | Stored |
+|---|---|---|
+| `withFadeDistance(a, b)` | up to `a`, dissolves towards `b` | `fadeDistance = [a, b]` |
+| `withFadeInDistance(c, d)` | appears over `c..d` | `fadeDistance = [-c, -d]` |
+| `withFadeBand(a, b, c, d)` | appears over `a..b`, dissolves over `c..d` | `fadeDistance = [-a, -b]`, `fadeFarDistance = [c, d]` |
+
+- **Level chains.** Level 1 `withFadeDistance(a, b)`, level 2 `withFadeBand(a, b, c, d)`, level 3 `withFadeInDistance(c, d)` (or
+  the next band, starting with `c, d`). With the SAME numbers each screen pixel of a surface belongs to exactly one level.
+  `withFadeBand()` allows `c < b` (overlapping hand-overs) but throws `InvalidArgumentException` when a range is empty,
+  reversed, or the second one starts or ends before the first - it never moves a bound, which would open holes at a neighbour.
+- The three methods replace each other: a single-range fade drops a band's second range. Every other `with*()` keeps it.
+- **Exactness** holds for surfaces at the same place. Two meshes of different shape reach a pixel at slightly different
+  distances, so inside a hand-over single pixels can be drawn by both levels or by none (the same as for the pair of
+  single-range fades).
+- The game still decides which levels it submits: each level has to be drawn over its whole range, `a..d` for a band.
+- **Not covered**, as for the single-range fades: shadow and G-buffer passes ignore the fade, and the non-vio renderers
+  (OpenGL, standalone Vulkan) have none.
+- Tests: `MaterialFadeBandTest` (data), `VioFadeBandTest` (three levels share out the pixels of a floor: forward, MRT, Lite,
+  instanced, overlapping ranges, fade prepass).
+
+### CPU submit of the 3D renderer - kill switches and sections (`VioRenderer3D`, branch `perf/renderer-submit`)
+
+Each is on unless the variable is `0` (read once per frame); `0` restores the earlier behaviour. Pixel output is
+meant to be identical either way - an A/B capture is the check.
+
+| Variable | On (default) |
+|---|---|
+| `PHPOLYGON_PERF_UNIFORM_CACHE` | The point-light sort, the light-grid list and its key once per frame and view; a program that holds this view's frame uniforms only gets its texture / buffer binds and the per-draw defaults back. |
+| `PHPOLYGON_PERF_PROGRAM_CACHE` | The same for storage-buffer and skinned draws and for the shadow, SSAO, SDF-AO, snippet and motion blocks of a variant switch (the scene depth / colour inputs are always handed over); a transparent draw's variant switch binds its cull mode right away. |
+| `PHPOLYGON_PERF_TEXTURE_SKIP` | Single meshes keep the textures bound by the first draw of a run of one material (the instanced path always did). |
+| `PHPOLYGON_PERF_POINT_REACH` | A point-shadow cube is signed by the batch instances and skinned instances in reach (`Shadow\PointShadowReach`, mesh radius and sway included; draw lists stay whole); the single cube is reused while its signature holds and nothing in reach moves on its own (sway, dapple, instance motion). |
+| `PHPOLYGON_PERF_RUN_HOIST` | In the main opaque loop, a single mesh or batch that continues a run of one material and mesh (after its first draw went through the full path) skips what the run decided: variant switch, tessellation, shading rate, mesh upload, material uniforms, textures. Only while the sticky state the first draw left still holds (`lastMaterialId`, `boundTexturesFor`, `lastUseInstancing`, the previous-matrix flag, the cloth / foliage AABB, the shading rate - every pipeline bind or reset nulls them and ends the run); fur, tessellation, a material shading rate, per-draw parameters, per-instance textures and storage buffers keep the full path (bindless keeps it too with `PHPOLYGON_PERF_BINDLESS_RUNS=0`). The prepass, mirror, planar and transparent loops are untouched (`OpaqueRuns`). |
+| `PHPOLYGON_PERF_LEAN_DRAW` | The short body of a single mesh in such a run (`u_model`, `u_normal_matrix`, the G-buffer flag, the draw) rewrites one uniform array in place instead of building one per draw; same uniforms, same order. Needs the hoist to matter. |
+| `PHPOLYGON_PERF_VARIANT_MEMO` | The program a material draws with is decided once per material in the main opaque loop (`variantOf()`); the compare with the bound program, the compile fallback and the bind stay live. |
+| `PHPOLYGON_PERF_NORMAL_MATRIX` | `u_normal_matrix` of a single draw from `Math\NormalMatrix::fromFloats()`: `Mat4::inverse()` written for the nine entries used (same terms, same order, same near-singular fallback, so the same bits - `NormalMatrixTest` compares the bytes), without the inverse Mat4. Memoised per matrix object as before. |
+| `PHPOLYGON_PERF_SHADOW_MEMO` | The sun, local and point shadow collectors read each material once per frame (`Shadow\ShadowMaterialMemo`: material, may cast, emits) instead of per draw. |
+| `PHPOLYGON_PERF_POINT_FRAME` | Multi-cube point shadows: a light's tokens are kept across frames (`Shadow\PointShadowTokenCache`) while a frame key holds - rebuild counter of the individual casters' records, the versions of their meshes and `MeshRegistry::removalGeneration()`, instance-motion flag, switches, and for every batch reaching a light its mesh and version, count, instance bytes and sway / dapple look, plus the wind when one of them sways; no skinned caster, no batch whose bytes cannot be read - and the light's exact position and radius are the same; the walk of all records for sway / dapple is skipped (the multi path never read its result, so cubes of swaying casters still do not refresh by themselves) and the single-cube scan only walks the records that can move; batch reach keys are reused by static key while the bytes are `===` (`PointShadowReach::batchKeyed()`). |
+| `PHPOLYGON_PERF_BINDLESS_RUNS` | With `bindlessMaterials` on, `bindMaterialTextures()` used to null `boundTexturesFor` on every draw, so no run could ever skip its textures and `singleRunHolds()` / `instancedRunHolds()` never passed (`mesh_lean` = `instanced_lean` = 0 in the game, measured 2026-12-09). It now keeps the material there (the albedo is a slot uniform deduped by `lastAlbedoSlot`; the normal map and material maps are sticky as without the table); a batch with per-instance textures nulls it again (`drawTexturedInstances`). `=0` restores the old behaviour. |
+| `PHPOLYGON_PERF_MESHLET_HOIST` | Mesh-shader path (`drawMeshletInstances`, `meshletEligible`): eligibility answered once per command and opaque pass (the depth prepass and the shading loop asked twice); the textures of a run of one material are kept (`PHPOLYGON_PERF_TEXTURE_SKIP`, needs the bindless fix above); a static batch's bytes are hashed once (`staticKey` memo, compare by `===`, dropped every 128 frames with the instance buffers); the mesh's three buffers and the instance buffer are bound once per run (reset at every `drawMeshletRun` pipeline bind); the vertex-animation flag is looked up once per material and run. `chunks` / `perDispatch` of a mesh are worked out with its meshlet buffers (always). Profiling: `render3d.submit.opaque.part.{setup,prepass,main_loop,meshlet_prepass,meshlet_opaque,skinned}`, `render3d.submit.opaque.step.meshlet.{eligible,material,texture,instance,bind,dispatch}`, `render3d.count.opaque.meshlet_{draws,eligible_hit,key_hit,key_miss,texture_skip,bind_skip,buffer_new}`, `render3d.count.opaque.run_guard_fail` (a draw continued a run by key but a guard of the short body failed), `render3d.submit.opaque.unaccounted` (total - sort - step accumulators - native draws) and `unaccounted_parts` (what the parts miss: clock reads). `=0` restores the old path. |
+| `PHPOLYGON_PERF_BATCH_GATE` | `setBatchedSubmit(true)` only takes effect when `vio_backend_info()['caps']['submit_batch_instances']` is true. php-vio 2.49.0 reads only `pipeline`, `textures`, `uniforms` and `mesh` of a `vio_submit_batch` record (`instances`, `instance_count`, `first_instance` are ignored: a batch would draw each record once, uninstanced), and reports no such cap, so it stays off there. `0` trusts the existence of `vio_instance_buffer` and `vio_submit_batch` as before. Read when `setBatchedSubmit()` is called. |
+
+- Rule behind the caches: php-vio keeps uniforms (sampler units too) per shader object and texture / storage binds
+  per context. Cached are uniform writes only, per program and "epoch" (new frame, entering and leaving a mirror
+  pass). A new uniform that changes within a view must be written outside the cached blocks.
+- `writesMotionVectors(): bool` says whether the frame being built needs the previous model matrices (TAA or a
+  temporal upscaler the backend can run).
+- Profiler sections (only with the profiler on; no clock is read per draw otherwise): `render3d.submit.`
+  `opaque_sort`, `frame_uniforms`, `light_prep`, `variant_switch`, `scene_copy`, `storage_draw`,
+  `opaque.native_draw`, `transparent.native_draw`. Counts sit in the same table: `render3d.count.bind.<pass>`,
+  `render3d.count.transparent_draw.<kind>` and `render3d.count.frame_uniforms_reused` are call counts;
+  `render3d.count.point_lights` / `point_cubes_drawn` / `point_cubes_reused` record 1 ms per item.
+- Step accounting of the main opaque loop (profiler on only; the clock reads cost a little, so the steps do not add up to
+  the loop's time): `render3d.submit.opaque.step.<name>` with `variant` (wantsVariantSwitch + selectVariant), `matrix` (memo
+  lookup, `toArray`, normal matrix), `perdraw` (uniform array + `setUniforms` + G-buffer flag), `material`
+  (`applyMaterialUniforms`), `texture` (`bindMaterialTextures`), `mesh` (`uploadMesh`). Counts, 1 ms per item:
+  `render3d.count.opaque.<name>` with `matrix_hit` / `matrix_miss` (the `drawMatrixMemo`: a miss is a Mat4 inverse),
+  `runs`, `mesh_full` / `mesh_lean`, `instanced_full` / `instanced_lean`, `meshlet`. `render3d.count.point_tokens_cached`
+  counts the lights of the multi-cube pass whose tokens came from the cache.
+- The old section `render3d.shadow.collect` is split into `render3d.shadow.collect.sun`, `.local` (spot light and the
+  single point cube) and `.point` (the multi-cube casters, `collectPointCasters()`); `benchmarks/entity-cost.php` reads
+  the three names.
+- Tests: `NormalMatrixTest`, `OpaqueRunsTest`, `ShadowMaterialMemoTest`, `PointShadowTokenCacheTest` (a light moving, a
+  caster moving, a material look change, a mesh version bump or clear, an unkeyable frame), `PointShadowReachKeyedTest` (pure PHP); `VioSubmitHoistTest` (GPU: the same
+  six frames with every switch at 0 and with all on give the same bytes, counters show the short bodies, the token cache
+  and the gate).
 
 ### Performance contract for pull requests
 

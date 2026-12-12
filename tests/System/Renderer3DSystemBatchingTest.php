@@ -29,6 +29,9 @@ final class Renderer3DSystemBatchingTest extends TestCase
 {
     private NullRenderer3D $spy;
 
+    /** @var \ArrayObject<int, object> what the last render() was given */
+    private \ArrayObject $rendered;
+
     private RenderCommandList $list;
 
     private Renderer3DSystem $system;
@@ -41,13 +44,23 @@ final class Renderer3DSystemBatchingTest extends TestCase
         MaterialRegistry::register('a', new Material());
         MaterialRegistry::register('b', new Material());
         MaterialRegistry::register('glass', new Material(alpha: 0.5));
-        $this->spy = new class extends NullRenderer3D {
-            /** @var list<object> */
-            public array $commands = [];
+        $this->rendered = new \ArrayObject();
+        // A renderer with motion vectors, said explicitly: movers stay single.
+        $this->spy = new class ($this->rendered) extends NullRenderer3D {
+            /** @param \ArrayObject<int, object> $sink */
+            public function __construct(private readonly \ArrayObject $sink)
+            {
+                parent::__construct();
+            }
+
+            public function writesMotionVectors(): bool
+            {
+                return true;
+            }
 
             public function render(RenderCommandList $commandList): void
             {
-                $this->commands = $commandList->getCommands();
+                $this->sink->exchangeArray($commandList->getCommands());
             }
         };
         $this->list = new RenderCommandList();
@@ -81,7 +94,7 @@ final class Renderer3DSystemBatchingTest extends TestCase
         $this->system->render($world);
         $single = [];
         $instanced = [];
-        foreach ($this->spy->commands as $command) {
+        foreach ($this->rendered as $command) {
             if ($command instanceof DrawMesh) {
                 $single[] = $command;
             } elseif ($command instanceof DrawMeshInstanced) {
@@ -105,9 +118,24 @@ final class Renderer3DSystemBatchingTest extends TestCase
         self::assertSame('a', $instanced[0]->materialId);
         self::assertCount(2, $instanced[0]->matrices);
         self::assertFalse($instanced[0]->castShadows);
-        self::assertTrue($instanced[0]->bounds?->isUnbounded(), 'its instances are already culled: the renderer derives and tests nothing');
+        self::assertEncloses($instanced[0]);
+        self::assertFalse($instanced[0]->isStatic);
+        self::assertFalse($instanced[0]->shadowStatic);
         self::assertCount(1, $single);
         self::assertSame('b', $single[0]->materialId, 'a batch of one stays a plain draw');
+    }
+
+    /** The bound holds the unit box of every instance. */
+    private static function assertEncloses(DrawMeshInstanced $batch): void
+    {
+        $bounds = $batch->bounds;
+        self::assertNotNull($bounds);
+        self::assertFalse($bounds->isUnbounded());
+        foreach ($batch->matrices as $matrix) {
+            $t = $matrix->getTranslation();
+            $distance = sqrt(($t->x - $bounds->x) ** 2 + ($t->y - $bounds->y) ** 2 + ($t->z - $bounds->z) ** 2);
+            self::assertLessThanOrEqual($bounds->radius + 1.0e-9, $distance + sqrt(0.75));
+        }
     }
 
     public function testCullingStillAppliesPerEntity(): void
