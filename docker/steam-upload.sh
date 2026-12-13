@@ -127,14 +127,26 @@ steam_check_case_collisions() {
     return "$bad"
 }
 
-# Build $STEAM_STAGE/macos-universal-<suffix>/<App>.app from the arm64 + x86_64 bundles.
+# macOS architectures the game ships: build.json platforms.macos.architectures,
+# default both. arm64 is required (checked by build-all.sh).
+steam_mac_archs() {
+    local archs=""
+    [ -f build.json ] && archs="$(jq -r '.platforms.macos.architectures // empty | join(" ")' build.json 2>/dev/null)"
+    echo "${archs:-arm64 x86_64}"
+}
+
+# Build $STEAM_STAGE/macos-universal-<suffix>/<App>.app from the arm64 + x86_64
+# bundles - or, for an arm64-only game, a copy of the arm64 bundle (the depot
+# keeps its name, so steam-build.json and Steamworks stay as they are).
 steam_make_universal() {
     local suffix="$1"
     local arm="build/macos-arm64-${suffix}/${APP_NAME}.app"
     local x86="build/macos-x86_64-${suffix}/${APP_NAME}.app"
     local uni="${STEAM_STAGE}/macos-universal-${suffix}/${APP_NAME}.app"
+    local intel=0
+    case " $(steam_mac_archs) " in *" x86_64 "*) intel=1 ;; esac
     [ -d "$arm" ] || { echo "  ${C_R}missing $arm${C_0}"; return 1; }
-    [ -d "$x86" ] || { echo "  ${C_R}missing $x86${C_0}"; return 1; }
+    [ "$intel" = "0" ] || [ -d "$x86" ] || { echo "  ${C_R}missing $x86${C_0}"; return 1; }
 
     rm -rf "${STEAM_STAGE}/macos-universal-${suffix}"
     mkdir -p "${STEAM_STAGE}/macos-universal-${suffix}"
@@ -143,10 +155,20 @@ steam_make_universal() {
     # external resources. Only the x86_64 binary is taken from the other bundle.
     cp -R "$arm" "$uni" || return 1
     local mac="${uni}/Contents/MacOS"
-    mv "${mac}/${APP_NAME}" "${mac}/${APP_NAME}-arm64"
-    cp "${x86}/Contents/MacOS/${APP_NAME}" "${mac}/${APP_NAME}-x86_64"
-
     local launcher; launcher="$(jq -r '.platforms.macos.launcher // empty' build.json 2>/dev/null)"
+
+    # One architecture and no launcher of its own: the binary stays as built.
+    if [ "$intel" = "0" ] && [ -z "$launcher" ]; then
+        chmod 0755 "${mac}/${APP_NAME}"
+        macho_require_arch "${mac}/${APP_NAME}" arm64 || return 1
+        steam_require_libs "$uni" arm64 || return 1
+        echo "  arm64 bundle: ${uni}"
+        return 0
+    fi
+
+    mv "${mac}/${APP_NAME}" "${mac}/${APP_NAME}-arm64"
+    [ "$intel" = "0" ] || cp "${x86}/Contents/MacOS/${APP_NAME}" "${mac}/${APP_NAME}-x86_64"
+
     if [ -n "$launcher" ]; then
         [ -f "$launcher" ] || { echo "  ${C_R}build.json platforms.macos.launcher not found: $launcher${C_0}"; return 1; }
     else
@@ -160,23 +182,35 @@ steam_make_universal() {
     bash -n "${mac}/${APP_NAME}" || { echo "  ${C_R}launcher has a syntax error: $launcher${C_0}"; return 1; }
     echo "  launcher: $launcher"
 
-    chmod 0755 "${mac}/${APP_NAME}" "${mac}/${APP_NAME}-arm64" "${mac}/${APP_NAME}-x86_64"
+    chmod 0755 "${mac}/${APP_NAME}" "${mac}/${APP_NAME}-arm64"
     macho_require_arch "${mac}/${APP_NAME}-arm64" arm64 || return 1
+    if [ "$intel" = "0" ]; then
+        steam_require_libs "$uni" arm64 || return 1
+        echo "  arm64 bundle: ${uni}"
+        return 0
+    fi
+    chmod 0755 "${mac}/${APP_NAME}-x86_64"
     macho_require_arch "${mac}/${APP_NAME}-x86_64" x86_64 || return 1
-    # A library both binaries may load needs both slices. One inside a folder
-    # named for an architecture (runtimes/macos-x86_64/..., lib-arm64/...) is
-    # only ever loaded by that architecture and is thin on purpose.
-    local lib want
+    steam_require_libs "$uni" arm64 x86_64 || return 1
+    echo "  universal bundle: ${uni}"
+}
+
+# Every .dylib of the bundle needs a slice for each given architecture. One
+# inside a folder named for an architecture (runtimes/macos-x86_64/...,
+# lib-arm64/...) is only ever loaded by that architecture and is thin on purpose.
+steam_require_libs() {
+    local uni="$1" lib want arch
+    shift
     while IFS= read -r -d '' lib; do
         want="$(macho_dir_arch "${lib#"$uni"/}")"
         if [ -n "$want" ]; then
             macho_require_arch "$lib" "$want" || return 1
             continue
         fi
-        macho_require_arch "$lib" arm64 || return 1
-        macho_require_arch "$lib" x86_64 || return 1
+        for arch in "$@"; do
+            macho_require_arch "$lib" "$arch" || return 1
+        done
     done < <(find "$uni" -name '*.dylib' -print0)
-    echo "  universal bundle: ${uni}"
 }
 
 # Architecture a bundle-relative path is scoped to by one of its folder names
@@ -261,11 +295,13 @@ steam_gen_vdf() {
     dwin="$(steam_cfg_get ".uploads[\"$target\"].depots[\"windows-x86_64\"]")"
     dlin="$(steam_cfg_get ".uploads[\"$target\"].depots[\"linux-x86_64\"]")"
     dmac="$(steam_cfg_get ".uploads[\"$target\"].depots[\"macos-universal\"]")"
+    local maclabel="macOS arm64"
+    case " $(steam_mac_archs) " in *" x86_64 "*) maclabel="macOS Universal" ;; esac
     cat <<VDF
 "AppBuild"
 {
     "AppID" "${appid}"
-    "Desc" "${APP_NAME} v${VERSION} (${target}) - Windows x64, Linux x64, macOS Universal"
+    "Desc" "${APP_NAME} v${VERSION} (${target}) - Windows x64, Linux x64, ${maclabel}"
     "ContentRoot" "${STEAM_STAGE}"
     "BuildOutput" "${STEAM_BUILD_OUTPUT}"
     "SetLive" "${setlive}"
@@ -343,8 +379,10 @@ steam_upload_many() {
         suffix="$(steam_suffix_for "$btype")"
         echo ""
         echo "${C_B}Preparing '${t}' (app $(steam_cfg_get ".uploads[\"$t\"].appId"), type ${btype})${C_0}"
-        for d in "build/windows-x86_64-${suffix}" "build/linux-x86_64-${suffix}" \
-                 "build/macos-arm64-${suffix}" "build/macos-x86_64-${suffix}"; do
+        local -a need=("build/windows-x86_64-${suffix}" "build/linux-x86_64-${suffix}")
+        local arch
+        for arch in $(steam_mac_archs); do need+=("build/macos-${arch}-${suffix}"); done
+        for d in "${need[@]}"; do
             [ -d "$d" ] || { echo "  ${C_R}missing build: $d${C_0}"; miss=1; }
         done
         suffixes+=("$suffix")

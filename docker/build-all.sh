@@ -100,7 +100,22 @@ PHP_VERSION="${PHP_VERSION:-8.5}"
 PHP_VERSION="$(echo "$PHP_VERSION" | grep -oE '^[0-9]+\.[0-9]+')"; [ -z "$PHP_VERSION" ] && PHP_VERSION="8.5"
 SPC_REPO="${SPC_REPO:-hmennen90/static-php-cli}"
 
-ALL_TARGETS="windows-x86_64 linux-x86_64 macos-arm64 macos-x86_64"
+# macOS architectures the game ships: build.json platforms.macos.architectures
+# (default both). ["arm64"] drops the Intel build everywhere; arm64 is required
+# because it carries the shared resources of the bundle.
+MAC_ARCHS="$(jq -r '.platforms.macos.architectures // ["arm64","x86_64"] | join(" ")' build.json)" \
+    || { echo "FATAL: build.json platforms.macos.architectures is not a list."; exit 1; }
+case " $MAC_ARCHS " in
+    *" arm64 "*) ;;
+    *) echo "FATAL: build.json platforms.macos.architectures must contain \"arm64\"."; exit 1 ;;
+esac
+ALL_TARGETS="windows-x86_64 linux-x86_64"
+for _a in $MAC_ARCHS; do
+    case "$_a" in
+        arm64|x86_64) ALL_TARGETS="$ALL_TARGETS macos-$_a" ;;
+        *) echo "FATAL: unknown macOS architecture '$_a' in build.json."; exit 1 ;;
+    esac
+done
 
 APP_NAME="$(jq -r '.name // empty' build.json)"
 [ -z "$APP_NAME" ] || [ "$APP_NAME" = "null" ] && { echo "FATAL: build.json has no \"name\"."; exit 1; }

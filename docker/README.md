@@ -53,6 +53,12 @@ upload copies all depots to `STEAM_STAGE` (container filesystem, default
 and aborts when a binary or `.dylib` lacks its arm64/x86_64 slice. Rebuild the
 image after updating the engine (the launcher template is baked in).
 
+A game that does not support Intel Macs sets build.json
+`platforms.macos.architectures` to `["arm64"]` (default `["arm64","x86_64"]`;
+`arm64` is required). No `macos-x86_64` package is built or needed for the
+upload, and without a launcher of its own the bundle keeps the arm64 binary as
+it is. The depot key stays `macos-universal`.
+
 
 > Do **not** "improve" this into post-build bundle/binary signing. Signing the
 > final binary rewrites the Mach-O and truncates the appended PHAR (observed
