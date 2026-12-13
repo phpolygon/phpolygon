@@ -21,6 +21,7 @@ class SceneBuilder
 
     public function entity(string $name): EntityDeclaration
     {
+        Heartbeat::beat();
         $decl = new EntityDeclaration($name, $this);
         $this->declarations[] = $decl;
         return $decl;

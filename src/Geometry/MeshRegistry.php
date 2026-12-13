@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace PHPolygon\Geometry;
 
+use PHPolygon\Runtime\Heartbeat;
 /**
  * Mesh registry with eager + lazy registration paths.
  *
@@ -69,6 +70,7 @@ class MeshRegistry
 
     public static function register(string $id, MeshData $mesh): void
     {
+        Heartbeat::beat();
         self::$registry[$id] = $mesh;
         unset(self::$pendingFactories[$id], self::$packed[$id], self::$gpuVertices[$id]);
         self::$versions[$id] = (self::$versions[$id] ?? 0) + 1;
