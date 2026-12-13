@@ -265,8 +265,8 @@ for the target platform (macOS `.app` bundle, Linux directory, Windows `.exe`).
 iOS is the exception: it links an embed `libphp.a` into a UIKit/Metal wrapper
 and builds with Xcode - see [docs/ios-build.md](docs/ios-build.md).
 
-Desktop targets are `macos-arm64`, `macos-x86_64`, `linux-x86_64`,
-`linux-arm64` and `windows-x86_64`. `--phar PATH` builds the PHAR once and
+Desktop targets are `macos-arm64`, `linux-x86_64`, `linux-arm64` and
+`windows-x86_64` (Intel Macs are not supported). `--phar PATH` builds the PHAR once and
 reuses it for every later target, `--type NAME` selects a build type from
 `build.json`, and `verify-build` checks a finished build against it.
 `php vendor/bin/phpolygon help` lists every command.

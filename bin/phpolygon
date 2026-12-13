@@ -11,7 +11,7 @@ declare(strict_types=1);
  *   php bin/phpolygon runtime:fetch <target> [--variant NAME] [--php-version VER] [--path-file FILE]
  *
  * Platforms:
- *   macos-arm64, macos-x86_64, linux-x86_64, linux-arm64, windows-x86_64
+ *   macos-arm64, linux-x86_64, linux-arm64, windows-x86_64
  *   macos, linux, windows (all archs for that platform)
  *   all (every platform)
  *   (empty) = auto-detect current platform
@@ -331,6 +331,13 @@ exit(count($results) === count($targets) ? 0 : 1);
 
 // --- Helper functions ---
 
+/** Intel Macs have no runtime: hmennen90/static-php-cli builds macOS for arm64 only. */
+function rejectIntelMac(): never
+{
+    fwrite(STDERR, "Intel Macs (macos-x86_64) are no longer supported. Build macos-arm64 instead.\n");
+    exit(1);
+}
+
 /**
  * @return array<string, array{platform: string, arch: string}>
  */
@@ -338,7 +345,6 @@ function resolveTargets(string $platformArg): array
 {
     $allTargets = [
         'macos-arm64'     => ['platform' => 'macos',   'arch' => 'arm64'],
-        'macos-x86_64'    => ['platform' => 'macos',   'arch' => 'x86_64'],
         'linux-x86_64'    => ['platform' => 'linux',   'arch' => 'x86_64'],
         'linux-arm64'     => ['platform' => 'linux',   'arch' => 'arm64'],
         'windows-x86_64'  => ['platform' => 'windows', 'arch' => 'x86_64'],
@@ -354,6 +360,9 @@ function resolveTargets(string $platformArg): array
         $platform = StaticPhpResolver::detectPlatform();
         $arch = StaticPhpResolver::detectArch();
         $key = "{$platform}-{$arch}";
+        if ($key === 'macos-x86_64') {
+            rejectIntelMac();
+        }
         return [$key => ['platform' => $platform, 'arch' => $arch]];
     }
 
@@ -367,6 +376,10 @@ function resolveTargets(string $platformArg): array
             }
         }
         return $allTargets;
+    }
+
+    if ($platformArg === 'macos-x86_64') {
+        rejectIntelMac();
     }
 
     if (isset($allTargets[$platformArg])) {
@@ -636,7 +649,6 @@ Commands:
 
 Platforms:
   macos-arm64        macOS Apple Silicon
-  macos-x86_64       macOS Intel
   linux-x86_64       Linux x86_64
   linux-arm64        Linux ARM64
   windows-x86_64     Windows x86_64

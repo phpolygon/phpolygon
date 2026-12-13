@@ -1,7 +1,7 @@
 # Cross-platform build in Docker
 
-Build a PHPolygon game's bundles for **windows-x86_64, linux-x86_64, macos-arm64
-and macos-x86_64** inside a single Linux container - no macOS host needed.
+Build a PHPolygon game's bundles for **windows-x86_64, linux-x86_64 and
+macos-arm64** (Intel Macs are not supported) inside a single Linux container - no macOS host needed.
 
 This harness is **game-agnostic**: the game project is bind-mounted at `/app` and
 the app name, version and build types are read from its `build.json` at runtime.
@@ -38,26 +38,25 @@ runnable. The build verifies it and prints the trailing payload size.
 
 Since the shared-PHAR layout the trailing payload of a macOS binary is only a
 small launcher; the PHAR itself is `Contents/Resources/<name>.phar`, one file for
-the arm64 and the x86_64 binary of the universal bundle, with its assets already
+the game binary, with its assets already
 extracted next to it - the game never writes into the bundle (logs:
 `~/Library/Logs/<name>/`, saves: `~/Library/Application Support/<identifier>/`).
 The runtime is signed with JIT/library entitlements (`allow-jit`,
 `allow-unsigned-executable-memory`, `disable-library-validation`);
-`MAC_HARDENED=1` also sets the hardened-runtime flag. The universal bundle's shell
+`MAC_HARDENED=1` also sets the hardened-runtime flag. The macOS bundle's shell
 launcher (`macos-launcher.sh`, installed in the image; a game overrides it with
-build.json `platforms.macos.launcher`) picks arm64 Rosetta-safe, forwards
+build.json `platforms.macos.launcher`) starts arm64 Rosetta-safe, forwards
 SIGTERM and writes `~/Library/Logs/<name>/launch.log` (chosen binary, stderr,
 exit status - 137 means the system killed it, e.g. over its signature). The
 upload copies all depots to `STEAM_STAGE` (container filesystem, default
 `/tmp/phpolygon-steam-content`), sets and verifies the executable bits there,
-and aborts when a binary or `.dylib` lacks its arm64/x86_64 slice. Rebuild the
+and aborts when a binary or `.dylib` lacks its arm64 slice. Rebuild the
 image after updating the engine (the launcher template is baked in).
 
-A game that does not support Intel Macs sets build.json
-`platforms.macos.architectures` to `["arm64"]` (default `["arm64","x86_64"]`;
-`arm64` is required). No `macos-x86_64` package is built or needed for the
-upload; the bundle keeps the launcher (and its `launch.log`) with the arm64
-binary only. The depot key stays `macos-universal`.
+macOS is Apple Silicon only: the staged bundle keeps the launcher (and its
+`launch.log`) with the arm64 binary. The folder and depot key stay
+`macos-universal`. A build.json that lists `x86_64` in
+`platforms.macos.architectures` stops the Docker build.
 
 
 > Do **not** "improve" this into post-build bundle/binary signing. Signing the
@@ -250,7 +249,7 @@ docker run --rm --platform linux/amd64 \
 | Var | Default | Values |
 |-----|---------|--------|
 | `VERSION` | _(keep)_ | version to stamp into `build.json` + the version const file before building |
-| `PLATFORMS` | `all` | `all`, or any subset of `windows-x86_64 linux-x86_64 macos-arm64 macos-x86_64` |
+| `PLATFORMS` | `all` | `all`, or any subset of `windows-x86_64 linux-x86_64 macos-arm64` |
 | `TYPE` | `full` | `full`, any build type from the game's `build.json`, or `all-types` |
 | `VARIANT` | `steam` | any variant the engine supports (e.g. `base`, `steam`), or `both` (builds steam then base, sequentially, in one run; a Steam upload target still only applies to the steam pass) |
 | `SIGN_MAC` | `1` | `1`, `0` |
@@ -270,12 +269,12 @@ docker run --rm --platform linux/amd64 \
 reads the build type's constant overrides from the game's `build.json`. The
 harness adds no game-specific build mechanism of its own.
 
-Example - only the two macOS targets:
+Example - only the macOS target:
 
 ```bash
 docker run --rm --platform linux/amd64 \
   -e GITHUB_TOKEN="$(gh auth token)" \
-  -e PLATFORMS="macos-arm64 macos-x86_64" \
+  -e PLATFORMS="macos-arm64" \
   -v "$PWD:/app" -v phpolygon-buildcache:/root/.phpolygon \
   phpolygon-build
 ```

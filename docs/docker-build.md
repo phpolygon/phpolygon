@@ -1,7 +1,7 @@
 # Cross-platform Docker builds
 
 PHPolygon can build a game's desktop bundles for **all four Steam targets**
-(`windows-x86_64`, `linux-x86_64`, `macos-arm64`, `macos-x86_64`) from a **single
+(`windows-x86_64`, `linux-x86_64`, `macos-arm64`) from a **single
 Linux container** - no macOS host required. The harness lives in the engine repo
 under [`docker/`](../docker/) and is game-agnostic: the consuming game is
 bind-mounted at `/app` and everything game-specific (app name, version, build
@@ -88,7 +88,7 @@ The prefetch cache key and OS-name mapping mirror `StaticPhpResolver` exactly:
 
 - key: `<platform>-<arch>-<variant>-php<ver>` (the `-<variant>` segment is
   omitted when `variant=base`),
-- OS name: `macos-arm64 -> macos-aarch64`, `macos-x86_64 -> macos-x86_64`,
+- OS name: `macos-arm64 -> macos-aarch64`,
   `linux-x86_64 -> linux-x86_64`, `windows-x86_64 -> windows-x86_64`.
 
 `PHP_VERSION` (default `8.5`) and `SPC_REPO` (default `hmennen90/static-php-cli`,
@@ -145,7 +145,7 @@ is a general `GameBuilder::build()` / `bin/phpolygon` feature, usable outside Do
 
 Set `UPLOAD=<target>` and the harness logs in to Steam first (Steam Guard up
 front, cached in the `/root/Steam` volume), builds all four desktop targets,
-assembles the macOS universal bundle, generates the `app_build` VDF and runs
+assembles the macOS bundle, generates the `app_build` VDF and runs
 `steamcmd +run_app_build`. Upload targets (App ID, per-platform depot IDs,
 `setLive` branch, login) live in `steam-build.json` in the game dir; a missing
 target is prompted for and saved. `STEAM_DRY_RUN=1` does everything except the

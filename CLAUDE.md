@@ -3511,10 +3511,10 @@ of these stay next to the executable. The stub locates itself via `__FILE__`
 The launcher (`PharBuilder::generateMacLauncher()`) writes
 `~/Library/Logs/<name>/boot.log` before it requires the PHAR, so a start that
 dies early is still visible. Because the binaries carry only the launcher, the
-universal bundle (`docker/steam-upload.sh steam_make_universal`) shares one PHAR
-between `<Name>-arm64` and `<Name>-x86_64`. Its shell launcher
+macOS bundle staged for Steam (`docker/steam-upload.sh steam_make_universal`) is
+Apple Silicon only (Intel Macs are not supported): `<Name>-arm64` behind a shell launcher
 (`docker/macos-launcher.sh`, or the game's own via build.json
-`platforms.macos.launcher`) picks arm64 via `sysctl hw.optional.arm64` +
+`platforms.macos.launcher`) that starts arm64 via `sysctl hw.optional.arm64` +
 `arch -arm64` (Rosetta-safe), forwards SIGTERM/INT/HUP and logs to
 `~/Library/Logs/<name>/launch.log` (binary, stderr, exit status - 137 = SIGKILL,
 e.g. a rejected signature; previous start as `.1`). Log files rotate once per
@@ -3522,7 +3522,7 @@ start: `game.log` → `game.log.1`, `boot.log` → `boot.log.1`. The upload stag
 all depots on the container's own filesystem (`STEAM_STAGE`, default
 `/tmp/phpolygon-steam-content`: chmod on a Windows bind mount may not stick),
 sets and verifies the executable bits, and aborts when a binary or `.dylib`
-lacks its arm64/x86_64 slice (a `.dylib` below a folder named for one architecture -
+lacks its arm64 slice (a `.dylib` below a folder named for one architecture -
 `runtimes/macos-x86_64/…`, `lib-arm64/…` - needs only that one) or when a depot holds two paths
 that differ only in case (Steam maps them case-insensitively and fails the depot).
 `steam_upload_many <target>...` (used by `build-all.sh`; `steam_upload` is its
