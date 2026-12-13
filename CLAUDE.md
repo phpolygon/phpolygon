@@ -3454,7 +3454,7 @@ target gets its icon on any build host, Docker included.
   `--with-micro-logo` needs a self-built runtime per game.
 - **macOS:** `Contents/Resources/AppIcon.icns` (`Build\Icon\IcnsFile`: PNG entries icp4, ic11, icp5, ic12,
   ic07, ic13, ic08, ic14, ic09, ic10 and a TOC; entries above the source size are left out),
-  `CFBundleIconFile` set. The universal bundle shares Contents/Resources, so it carries the icon too.
+  `CFBundleIconFile` set. The bundle staged for Steam is a copy of it, so it carries the icon too.
   `iconutil -c iconset` and `sips` on macOS 27.2 read every entry at its size (2026-11-06). No `icp6`:
   iconutil takes it for 48 px. A bundle's icon in Finder/Dock is not yet checked on a Mac.
 - **Linux:** `<identifier>.png` (256 px), `.DirIcon` (the same PNG) and `<identifier>.desktop`

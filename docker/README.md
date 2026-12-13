@@ -151,7 +151,6 @@ Outputs (`<App>` = the `name` from the game's `build.json`):
 build/windows-x86_64-steam/<App>/        # .exe + dlls
 build/linux-x86_64-steam/<App>/           # ELF + .so
 build/macos-arm64-steam/<App>.app         # ad-hoc signed
-build/macos-x86_64-steam/<App>.app        # ad-hoc signed
 ```
 
 ### Interactive mode
@@ -187,7 +186,7 @@ variant/build-type, so the harness builds the `game.phar` **once** (first target
 and the rest reuse it via `phpolygon build --phar` - only micro.sfx + combine +
 package run per reuse target. In practice the first target takes ~50-90s
 (composer + staging + PHAR) and each remaining target ~1-4s, run in parallel.
-All four desktop targets land in roughly the time of one.
+All desktop targets land in roughly the time of one.
 
 Further build types do not repeat any of it: the first type builds the PHAR, every
 later one derives its PHAR from it in about two seconds (`phpolygon build
@@ -284,8 +283,8 @@ docker run --rm --platform linux/amd64 \
 The harness can authenticate, build, and push to Steam in one run. Set `UPLOAD`
 to one or more **upload target** names (in interactive mode you're asked after the
 build prompts). The flow is **auth → build → upload**: it logs in first (so you
-enter Steam Guard up front), builds all four desktop targets, assembles the macOS
-**universal** bundle (one `.app`, launcher picks arm64/x86_64), generates one
+enter Steam Guard up front), builds all desktop targets, assembles the macOS
+bundle (Apple Silicon only), generates one
 `app_build` VDF per target and uploads all of them in **one** steamcmd session
 (`steamcmd +login <user> +run_app_build <vdf1> +run_app_build <vdf2> … +quit`).
 
@@ -303,7 +302,7 @@ docker run --rm -it \
 - **`-it` is required the first time** (Steam Guard 2FA prompt). The
   `steam-session` volume caches the login so later runs need no 2FA.
 - **`-e UPLOAD="full demo"`** uploads several targets; their build types are added
-  to the build set automatically, and `UPLOAD` forces all four desktop targets.
+  to the build set automatically, and `UPLOAD` forces all desktop targets.
 - **`-e STEAM_DRY_RUN=1`** does everything except the actual upload (and skips
   login) - it prints the steamcmd session it would run and every generated VDF.
   Use it to check config before going live.
@@ -387,7 +386,7 @@ per-platform depot IDs, branch to set live, Steam login). Example:
 
 `buildType` picks which `build/<plat>-<suffix>` dirs ship; `setLive` (a branch)
 is set live after upload, or empty to upload only. The macOS depot always takes
-the universal bundle. An optional `label` names the target in the upload status
+the macOS bundle. An optional `label` names the target in the upload status
 (default: the target name).
 
 ## Benchmarking across machines

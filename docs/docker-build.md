@@ -138,13 +138,13 @@ variant/build-type, so the harness passes `--phar <cache>` to every target: the
 first call builds the `game.phar` and persists it there; later calls reuse it and
 skip vendor-prep + staging + PHAR creation entirely (only micro.sfx + combine +
 package run). The harness builds the first target sequentially, then the rest in
-parallel - all four desktop targets in roughly the time of one. The `--phar` flag
+parallel - all desktop targets in roughly the time of one. The `--phar` flag
 is a general `GameBuilder::build()` / `bin/phpolygon` feature, usable outside Docker.
 
 ### Steam upload (auth → build → upload)
 
 Set `UPLOAD=<target>` and the harness logs in to Steam first (Steam Guard up
-front, cached in the `/root/Steam` volume), builds all four desktop targets,
+front, cached in the `/root/Steam` volume), builds all desktop targets,
 assembles the macOS bundle, generates the `app_build` VDF and runs
 `steamcmd +run_app_build`. Upload targets (App ID, per-platform depot IDs,
 `setLive` branch, login) live in `steam-build.json` in the game dir; a missing

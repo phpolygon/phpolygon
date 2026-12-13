@@ -49,8 +49,7 @@ class PlatformPackager
 
     /**
      * File name of the PHAR in a macOS bundle's Contents/Resources: the binary
-     * carries only a launcher ({@see PharBuilder::generateMacLauncher()}), so the
-     * arm64 and the x86_64 binary of a universal bundle share one archive.
+     * carries only a launcher ({@see PharBuilder::generateMacLauncher()}).
      */
     public function macPharFile(): string
     {
