@@ -1033,6 +1033,9 @@ class Engine
 
         self::log('Window initializing...');
         $this->window->initialize($this->input);
+        if (!$this->headless) {
+            Runtime\Heartbeat::install($this->window->pollEvents(...));
+        }
         self::log('Window initialized, framebuffer: ' . $this->window->getFramebufferWidth() . 'x' . $this->window->getFramebufferHeight());
         // Window icon before the first frame, so the taskbar never shows the default.
         if (!$this->headless && !$this->config->offscreen) {
@@ -2756,6 +2759,7 @@ class Engine
         $this->audio->dispose();
         $this->textures->clear();
         $this->world->clear();
+        Runtime\Heartbeat::install(null);
         $this->window->destroy();
         Facade::clearEngine();
         self::log('Shutdown complete');

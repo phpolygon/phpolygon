@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace PHPolygon\Scene;
 
+use PHPolygon\Runtime\Heartbeat;
 use PHPolygon\Component\NameTag;
 use PHPolygon\Component\Transform2D;
 use PHPolygon\Component\Transform3D;
@@ -152,6 +153,7 @@ class SceneBuilder
         $map = [];
         foreach ($this->declarations as $decl) {
             $this->materializeDeclaration($decl, $world, null, $map);
+            Heartbeat::beat();
         }
         return $map;
     }
@@ -180,6 +182,7 @@ class SceneBuilder
                 $persistentNames[$decl->getName()] = true;
             }
             $decl->dispose();
+            Heartbeat::beat();
         }
 
         return $map;
