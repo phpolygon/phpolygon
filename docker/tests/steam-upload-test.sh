@@ -41,7 +41,7 @@ for s in steam steam-demo; do
     w="build/windows-x86_64-$s/App"; l="build/linux-x86_64-$s/App"
     mkdir -p "$w" "$l"
     touch "$w/App.exe" "$w/steam_api64.dll" "$w/d3dcompiler_47.dll" "$l/App" "$l/libsteam_api.so"
-    for a in arm64 x86_64; do
+    for a in arm64; do
         m="build/macos-$a-$s/App.app/Contents"
         mkdir -p "$m/MacOS" "$m/Frameworks"
         macho "$m/MacOS/App" "$a"
@@ -119,26 +119,26 @@ check "failure names the log"      has "$out" "full steamcmd log: $tmp/out/steam
 check "failure shows log lines"    has "$out" "ERROR! Failed to commit build for AppID 1000"
 
 # 4. a missing build stops everything before steamcmd
-rm -f "$tmp/args.log"; rm -rf build/macos-x86_64-steam-demo
+rm -f "$tmp/args.log"; rm -rf build/macos-arm64-steam-demo
 out="$(steam_upload_many alpha beta 2>&1)"; rc=$?
 echo "$out" | sed 's/^/     | /'
 check "missing build non-zero"     [ "$rc" != 0 ]
 check "missing build no upload"    [ ! -e "$tmp/args.log" ]
 check "missing build reported"     has "$out" "nothing uploaded"
 
-# 5. an arm64-only game needs no Intel build and keeps the launcher (launch.log)
+# 5. the macOS depot holds the arm64 binary behind the launcher, nothing for Intel
 rm -f "$tmp/args.log"
-echo '{ "platforms": { "macos": { "architectures": ["arm64"] } } }' > build.json
-rm -rf build/macos-x86_64-steam
-printf '\xcf\xfa\xed\xfe\x0c\x00\x00\x01' > build/macos-arm64-steam/App.app/Contents/Frameworks/libsteam_api.dylib
+m="build/macos-arm64-steam-demo/App.app/Contents"; mkdir -p "$m/MacOS" "$m/Frameworks"
+macho "$m/MacOS/App" arm64; macho "$m/Frameworks/libsteam_api.dylib" fat
+macho build/macos-arm64-steam/App.app/Contents/Frameworks/libsteam_api.dylib arm64   # a thin arm64 lib is enough
 STEAM_STAGE_HOOK=''
 out="$(STEAM_DRY_RUN=1 steam_upload_many alpha 2>&1)"; rc=$?
 echo "$out" | sed 's/^/     | /'
 mac="$tmp/stage/macos-universal-steam/App.app/Contents/MacOS"
-check "arm64-only exit 0"          [ "$rc" = 0 ]
-check "arm64-only says so"         has "$out" "arm64 bundle:"
-check "arm64-only one binary"      [ -x "$mac/App-arm64" ] && [ ! -e "$mac/App-x86_64" ]
-check "arm64-only has launcher"    grep -q launch.log "$mac/App"
-check "arm64-only binary is arm64" cmp -s "$mac/App-arm64" build/macos-arm64-steam/App.app/Contents/MacOS/App
+check "macOS stage exit 0"         [ "$rc" = 0 ]
+check "macOS stage says arm64"     has "$out" "arm64 bundle:"
+check "macOS one binary"           [ -x "$mac/App-arm64" ] && [ ! -e "$mac/App-x86_64" ]
+check "macOS has launcher"         grep -q launch.log "$mac/App"
+check "macOS binary is arm64"      cmp -s "$mac/App-arm64" build/macos-arm64-steam/App.app/Contents/MacOS/App
 
 [ "$fails" = 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }

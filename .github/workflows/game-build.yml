@@ -24,7 +24,7 @@ on:
       platforms:
         description: 'Comma-separated platform targets (e.g. macos-arm64,linux-x86_64,windows)'
         required: false
-        default: 'macos-arm64,macos-x86_64,linux-x86_64,windows'
+        default: 'macos-arm64,linux-x86_64,windows'
 
 jobs:
   build:
@@ -36,7 +36,6 @@ jobs:
       matrix:
         platform:
           - macos-arm64
-          - macos-x86_64
           - linux-x86_64
           - windows
 

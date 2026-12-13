@@ -1,8 +1,8 @@
 #!/bin/bash
 #
-# Contents/MacOS/<App> of a universal PHPolygon bundle: starts <App>-arm64 on
-# Apple Silicon - also when this script itself runs translated by Rosetta, where
-# `uname -m` says x86_64 - and <App>-x86_64 on Intel Macs.
+# Contents/MacOS/<App> of a PHPolygon bundle: starts <App>-arm64 on Apple
+# Silicon - also when this script itself runs translated by Rosetta, where
+# `uname -m` says x86_64. Intel Macs are not supported.
 #
 # Writes ~/Library/Logs/<App>/launch.log (the previous start is kept as
 # launch.log.1): the chosen binary, the game's stderr and its exit status. A
@@ -20,13 +20,12 @@ LOG="$LOG_DIR/launch.log"
 [ -f "$LOG" ] && mv -f "$LOG" "$LOG.1" 2>/dev/null
 log() { echo "[$(date -u '+%Y-%m-%d %H:%M:%S')] $*" >> "$LOG" 2>/dev/null; }
 
-if [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = "1" ]; then
-    BIN="$DIR/$APP-arm64"
-    RUN=(arch -arm64 "$BIN")
-else
-    BIN="$DIR/$APP-x86_64"
-    RUN=("$BIN")
+if [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" != "1" ]; then
+    log "unsupported Mac: Apple Silicon is required (uname -m: $(uname -m))"
+    exit 1
 fi
+BIN="$DIR/$APP-arm64"
+RUN=(arch -arm64 "$BIN")
 log "start $BIN (uname -m: $(uname -m), macOS $(sw_vers -productVersion 2>/dev/null))"
 if [ ! -f "$BIN" ]; then log "missing: $BIN"; exit 127; fi
 if [ ! -x "$BIN" ]; then log "not executable: $BIN"; exit 126; fi

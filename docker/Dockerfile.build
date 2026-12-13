@@ -2,9 +2,9 @@
 #
 # Cross-platform build image for PHPolygon games.
 #
-# Produces the bundled artifacts for windows-x86_64, linux-x86_64, macos-arm64
-# and macos-x86_64 entirely inside a Linux container - no macOS host required.
-# The macOS targets are ad-hoc code-signed with `rcodesign` so the arm64 binary
+# Produces the bundled artifacts for windows-x86_64, linux-x86_64 and macos-arm64
+# entirely inside a Linux container - no macOS host required.
+# The macOS target is ad-hoc code-signed with `rcodesign` so the arm64 binary
 # is launchable on Apple Silicon. Notarization is intentionally skipped: Steam's
 # "not notarized" depot option strips the quarantine flag on launch.
 #

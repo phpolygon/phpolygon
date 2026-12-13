@@ -19,7 +19,7 @@
 # Env (all optional):
 #   VERSION        target version to stamp into build.json (+ version const file)
 #   PLATFORMS      space-separated targets, or "all"   (default: all)
-#                  valid: windows-x86_64 linux-x86_64 macos-arm64 macos-x86_64
+#                  valid: windows-x86_64 linux-x86_64 macos-arm64
 #   TYPE           a build type from build.json, or "all-types"   (default: full)
 #   VARIANT        build variant: "steam", "base", or "both"   (default: steam)
 #                  "both" builds steam then base, sequentially, in one run; a
@@ -100,22 +100,14 @@ PHP_VERSION="${PHP_VERSION:-8.5}"
 PHP_VERSION="$(echo "$PHP_VERSION" | grep -oE '^[0-9]+\.[0-9]+')"; [ -z "$PHP_VERSION" ] && PHP_VERSION="8.5"
 SPC_REPO="${SPC_REPO:-hmennen90/static-php-cli}"
 
-# macOS architectures the game ships: build.json platforms.macos.architectures
-# (default both). ["arm64"] drops the Intel build everywhere; arm64 is required
-# because it carries the shared resources of the bundle.
-MAC_ARCHS="$(jq -r '.platforms.macos.architectures // ["arm64","x86_64"] | join(" ")' build.json)" \
-    || { echo "FATAL: build.json platforms.macos.architectures is not a list."; exit 1; }
-case " $MAC_ARCHS " in
-    *" arm64 "*) ;;
-    *) echo "FATAL: build.json platforms.macos.architectures must contain \"arm64\"."; exit 1 ;;
-esac
-ALL_TARGETS="windows-x86_64 linux-x86_64"
-for _a in $MAC_ARCHS; do
-    case "$_a" in
-        arm64|x86_64) ALL_TARGETS="$ALL_TARGETS macos-$_a" ;;
-        *) echo "FATAL: unknown macOS architecture '$_a' in build.json."; exit 1 ;;
-    esac
-done
+# macOS is Apple Silicon only: there is no Intel runtime. A game that still lists
+# x86_64 in build.json platforms.macos.architectures must not ship silently
+# without it.
+if jq -e '(.platforms.macos.architectures // []) | index("x86_64")' build.json >/dev/null 2>&1; then
+    echo 'FATAL: Intel Macs are no longer supported - remove "x86_64" from build.json platforms.macos.architectures.'
+    exit 1
+fi
+ALL_TARGETS="windows-x86_64 linux-x86_64 macos-arm64"
 
 APP_NAME="$(jq -r '.name // empty' build.json)"
 [ -z "$APP_NAME" ] || [ "$APP_NAME" = "null" ] && { echo "FATAL: build.json has no \"name\"."; exit 1; }
@@ -155,7 +147,7 @@ if [ "$INTERACTIVE" = "1" ]; then
 
     # platforms
     echo ""
-    echo "Platforms:  1) windows-x86_64   2) linux-x86_64   3) macos-arm64   4) macos-x86_64"
+    echo "Platforms:  1) windows-x86_64   2) linux-x86_64   3) macos-arm64"
     read -rp "Pick numbers (e.g. '2 3'), 'all', or Enter for all: " _p
     if [ -z "$_p" ] || [ "$_p" = "all" ]; then
         PLATFORMS="$ALL_TARGETS"
@@ -166,8 +158,7 @@ if [ "$INTERACTIVE" = "1" ]; then
                 1) PLATFORMS="$PLATFORMS windows-x86_64" ;;
                 2) PLATFORMS="$PLATFORMS linux-x86_64" ;;
                 3) PLATFORMS="$PLATFORMS macos-arm64" ;;
-                4) PLATFORMS="$PLATFORMS macos-x86_64" ;;
-                windows-x86_64|linux-x86_64|macos-arm64|macos-x86_64) PLATFORMS="$PLATFORMS $n" ;;
+                windows-x86_64|linux-x86_64|macos-arm64) PLATFORMS="$PLATFORMS $n" ;;
                 *) echo "  ${C_Y}ignoring unknown '$n'${C_0}" ;;
             esac
         done
@@ -254,6 +245,9 @@ else
     PLATFORMS="$(expand_platforms "$PLATFORMS")"
 fi
 PLATFORMS="$(expand_platforms "$PLATFORMS")"
+case " $PLATFORMS " in
+    *" macos-x86_64 "*) echo "FATAL: Intel Macs (macos-x86_64) are no longer supported."; exit 1 ;;
+esac
 
 # A Steam upload ships all four desktop depots (win + linux + universal mac), so
 # every desktop target must be built regardless of the platform selection.

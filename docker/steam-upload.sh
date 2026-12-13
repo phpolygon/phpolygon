@@ -80,11 +80,11 @@ steam_prompt_and_save() {
 # macOS host /app is a bind mount (9p/virtiofs) where chmod may not stick, and
 # the Steam depot takes the executable bits from what it reads here.
 STEAM_STAGE="${STEAM_STAGE:-/tmp/phpolygon-steam-content}"
-# The universal bundle's launcher: the game's own (build.json
+# The macOS bundle's launcher: the game's own (build.json
 # platforms.macos.launcher) or the harness default.
 PHPOLYGON_MAC_LAUNCHER="${PHPOLYGON_MAC_LAUNCHER:-/usr/local/share/phpolygon/macos-launcher.sh}"
 
-# Copy the Windows + Linux packages into $STEAM_STAGE and build the universal
+# Copy the Windows + Linux packages into $STEAM_STAGE and build the
 # macOS bundle there; set and verify the executable bits. Replaces only this
 # suffix's folders, so several build types can be staged side by side for one
 # steamcmd session.
@@ -127,39 +127,22 @@ steam_check_case_collisions() {
     return "$bad"
 }
 
-# macOS architectures the game ships: build.json platforms.macos.architectures,
-# default both. arm64 is required (checked by build-all.sh).
-steam_mac_archs() {
-    local archs=""
-    [ -f build.json ] && archs="$(jq -r '.platforms.macos.architectures // empty | join(" ")' build.json 2>/dev/null)"
-    echo "${archs:-arm64 x86_64}"
-}
-
-# Build $STEAM_STAGE/macos-universal-<suffix>/<App>.app from the arm64 + x86_64
-# bundles - or, for an arm64-only game, a copy of the arm64 bundle (the depot
-# keeps its name, so steam-build.json and Steamworks stay as they are).
+# Build $STEAM_STAGE/macos-universal-<suffix>/<App>.app from the arm64 bundle.
+# Only Apple Silicon ships; the folder and depot keep the name "macos-universal",
+# so steam-build.json and Steamworks stay as they are.
 steam_make_universal() {
     local suffix="$1"
     local arm="build/macos-arm64-${suffix}/${APP_NAME}.app"
-    local x86="build/macos-x86_64-${suffix}/${APP_NAME}.app"
     local uni="${STEAM_STAGE}/macos-universal-${suffix}/${APP_NAME}.app"
-    local intel=0
-    case " $(steam_mac_archs) " in *" x86_64 "*) intel=1 ;; esac
     [ -d "$arm" ] || { echo "  ${C_R}missing $arm${C_0}"; return 1; }
-    [ "$intel" = "0" ] || [ -d "$x86" ] || { echo "  ${C_R}missing $x86${C_0}"; return 1; }
 
     rm -rf "${STEAM_STAGE}/macos-universal-${suffix}"
     mkdir -p "${STEAM_STAGE}/macos-universal-${suffix}"
-    # The arm64 bundle brings everything shared: Contents/Resources with the one
-    # PHAR (the binaries only carry a launcher), its pre-extracted assets and the
-    # external resources. Only the x86_64 binary is taken from the other bundle.
     cp -R "$arm" "$uni" || return 1
     local mac="${uni}/Contents/MacOS"
     local launcher; launcher="$(jq -r '.platforms.macos.launcher // empty' build.json 2>/dev/null)"
 
-
     mv "${mac}/${APP_NAME}" "${mac}/${APP_NAME}-arm64"
-    [ "$intel" = "0" ] || cp "${x86}/Contents/MacOS/${APP_NAME}" "${mac}/${APP_NAME}-x86_64"
 
     if [ -n "$launcher" ]; then
         [ -f "$launcher" ] || { echo "  ${C_R}build.json platforms.macos.launcher not found: $launcher${C_0}"; return 1; }
@@ -176,15 +159,8 @@ steam_make_universal() {
 
     chmod 0755 "${mac}/${APP_NAME}" "${mac}/${APP_NAME}-arm64"
     macho_require_arch "${mac}/${APP_NAME}-arm64" arm64 || return 1
-    if [ "$intel" = "0" ]; then
-        steam_require_libs "$uni" arm64 || return 1
-        echo "  arm64 bundle: ${uni}"
-        return 0
-    fi
-    chmod 0755 "${mac}/${APP_NAME}-x86_64"
-    macho_require_arch "${mac}/${APP_NAME}-x86_64" x86_64 || return 1
-    steam_require_libs "$uni" arm64 x86_64 || return 1
-    echo "  universal bundle: ${uni}"
+    steam_require_libs "$uni" arm64 || return 1
+    echo "  arm64 bundle: ${uni}"
 }
 
 # Every .dylib of the bundle needs a slice for each given architecture. One

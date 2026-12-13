@@ -218,7 +218,6 @@ class StaticPhpResolver
     {
         return match (true) {
             $platform === 'macos' && $arch === 'arm64'   => 'macos-aarch64',
-            $platform === 'macos' && $arch === 'x86_64'  => 'macos-x86_64',
             $platform === 'linux' && $arch === 'arm64'   => 'linux-aarch64',
             $platform === 'linux' && $arch === 'x86_64'  => 'linux-x86_64',
             $platform === 'windows'                       => 'windows-x86_64',
