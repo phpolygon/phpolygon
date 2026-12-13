@@ -487,7 +487,13 @@ final class ProcModeShaderRegistry
 
     public static function surfaceCutActive(): bool
     {
-        return self::$surfaceCut && (self::$surfaceCall[self::FAMILY_VIO] ?? '') !== '';
+        return self::$surfaceCut && self::hasSurfaceHook();
+    }
+
+    /** Whether a game registered a surface hook, so that a surface cut can change programs. */
+    public static function hasSurfaceHook(): bool
+    {
+        return (self::$surfaceCall[self::FAMILY_VIO] ?? '') !== '';
     }
 
     public static function surfaceHelpers(string $family = self::FAMILY_VIO): string

@@ -1760,15 +1760,17 @@ class Engine
      * program to compile for these materials. Yields nothing on a headless engine or without
      * the Vio 3D renderer; see {@see VioRenderer3D::warmMaterialPrograms()}.
      *
+     * With $surfaceCut the programs of a running surface cut are built too.
+     *
      * @return \Generator<int, MaterialWarmStep, mixed, int>
      */
-    public function warmMaterialPrograms(): \Generator
+    public function warmMaterialPrograms(bool $surfaceCut = false): \Generator
     {
         $renderer = $this->renderer3D;
         if ($this->headless || !$renderer instanceof VioRenderer3D) {
             return 0;
         }
-        $steps = $renderer->warmMaterialPrograms();
+        $steps = $renderer->warmMaterialPrograms($surfaceCut);
         foreach ($steps as $step) {
             $this->window->pollEvents();
             yield $step;

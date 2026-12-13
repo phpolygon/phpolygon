@@ -6470,6 +6470,9 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         return [$mrt, $motion];
     }
 
+    /** Whether the running stepped warm builds the surface cut programs too. */
+    private bool $warmSurfaceCutPrograms = false;
+
     /**
      * Build the programs the registered materials need, one program per step, so a game can
      * keep its window alive and show progress while it happens. It does what the first
@@ -6489,10 +6492,15 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
      * number of steps. A step compiles what is missing, so abandoning the generator midway is
      * safe: the next call, or the first frame, picks up the rest.
      *
+     * With $surfaceCut the programs a surface cut draws with (surface hooks may discard, see
+     * {@see ProcModeShaderRegistry::setSurfaceCut()}) are built too; else the first frame of
+     * a cut compiles them.
+     *
      * @return \Generator<int, MaterialWarmStep, mixed, int>
      */
-    public function warmMaterialPrograms(): \Generator
+    public function warmMaterialPrograms(bool $surfaceCut = false): \Generator
     {
+        $this->warmSurfaceCutPrograms = $surfaceCut;
         $this->warmShaders();
         if (!isset($this->shaderCache['default']) && $this->pendingRebuild === null) {
             return 0;
@@ -6730,6 +6738,11 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
                 });
             }
         }
+        if ($this->warmSurfaceCutPrograms) {
+            foreach ($this->surfaceCutVariants() as $variant) {
+                $variantJobs($variant);
+            }
+        }
         // The depth prepass compiles its twins at the first opaque pass otherwise.
         // Frames draw base materials with the plain program (more lights than the uniforms
         // hold), the grid-less twin or the Lite program: each needs its own depth-only twin.
@@ -6763,6 +6776,38 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             }
         }
         return $jobs;
+    }
+
+    /**
+     * The programs a frame with a running surface cut can draw base materials with, in the
+     * order chooseFrameBaseVariant() picks them, with the cut-out twins when a material needs them.
+     *
+     * @return list<string>
+     */
+    private function surfaceCutVariants(): array
+    {
+        if ($this->activeShaderId() !== 'default' || !ProcModeShaderRegistry::hasSurfaceHook()) {
+            return [];
+        }
+        $lite = $this->settings->shaderQuality === ShaderQuality::Lite;
+        $names = [];
+        if ($this->builtGridSkip && $this->gridGateEnabled() && !$lite) {
+            $names[] = ProcModeShaderRegistry::GRID_CUT_VARIANT;
+        }
+        if ($this->gridGateAllowed() && $this->gridlessPossible()) {
+            $names[] = ProcModeShaderRegistry::NOGRID_CUT_VARIANT;
+        } else {
+            $names[] = $lite ? ProcModeShaderRegistry::LITE_CUT_VARIANT : ProcModeShaderRegistry::SURFACE_CUT_VARIANT;
+        }
+        foreach (MaterialRegistry::all() as $material) {
+            if (self::needsCutout($material)) {
+                foreach ($names as $name) {
+                    $names[] = $name . self::CUTOUT_SUFFIX;
+                }
+                break;
+            }
+        }
+        return $names;
     }
 
     /**

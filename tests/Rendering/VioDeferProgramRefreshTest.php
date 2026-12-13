@@ -13,6 +13,7 @@ use PHPolygon\Math\Mat4;
 use PHPolygon\Rendering\Command\DrawMesh;
 use PHPolygon\Rendering\Material;
 use PHPolygon\Rendering\MaterialRegistry;
+use PHPolygon\Rendering\ProcModeShaderRegistry;
 use PHPolygon\Rendering\RenderCommandList;
 use PHPolygon\Rendering\VioRenderer3D;
 
@@ -102,6 +103,33 @@ final class VioDeferProgramRefreshTest extends TestCase
         } finally {
             vio_destroy($ctx);
             MeshRegistry::clear();
+        }
+    }
+
+    public function testAWarmedSurfaceCutCompilesNothingWhenItStarts(): void
+    {
+        $ctx = $this->context();
+        try {
+            ProcModeShaderRegistry::enableInstanceParams();
+            ProcModeShaderRegistry::registerSurfaceGlsl('', "#ifdef PHPOLYGON_SURFACE_CUT\n    if (v_instance_params.x > 0.5) {\n        discard;\n    }\n#endif\n", '', '');
+            $renderer = new VioRenderer3D($ctx, 32, 32);
+            MeshRegistry::register('defer_test_box', BoxMesh::generate(1.0, 1.0, 1.0));
+            MaterialRegistry::register('defer_test_wall', new Material());
+            iterator_to_array($renderer->warmMaterialPrograms(true), false);
+            $commands = new RenderCommandList();
+            $commands->add(new DrawMesh('defer_test_box', 'defer_test_wall', Mat4::identity()));
+
+            ProcModeShaderRegistry::setSurfaceCut(true);
+            $before = count($renderer->shaderCompileTimings());
+            $renderer->beginFrame();
+            $renderer->render($commands);
+            $renderer->endFrame();
+
+            self::assertCount($before, $renderer->shaderCompileTimings(), 'the first frame of the cut compiles nothing');
+        } finally {
+            vio_destroy($ctx);
+            MeshRegistry::clear();
+            ProcModeShaderRegistry::clear();
         }
     }
 
