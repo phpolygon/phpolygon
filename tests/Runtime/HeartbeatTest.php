@@ -38,10 +38,11 @@ final class HeartbeatTest extends TestCase
         $builder = new SceneBuilder();
         $builder->entity('a');
         $builder->entity('b');
+        self::assertSame(2, $pulses, 'declaring');
 
         $builder->materializeAndRelease(new World());
 
-        self::assertSame(2, $pulses);
+        self::assertSame(4, $pulses, 'materializing');
     }
 
     public function testAPulseThatBeatsDoesNotRecurse(): void
