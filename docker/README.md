@@ -56,8 +56,8 @@ image after updating the engine (the launcher template is baked in).
 A game that does not support Intel Macs sets build.json
 `platforms.macos.architectures` to `["arm64"]` (default `["arm64","x86_64"]`;
 `arm64` is required). No `macos-x86_64` package is built or needed for the
-upload, and without a launcher of its own the bundle keeps the arm64 binary as
-it is. The depot key stays `macos-universal`.
+upload; the bundle keeps the launcher (and its `launch.log`) with the arm64
+binary only. The depot key stays `macos-universal`.
 
 
 > Do **not** "improve" this into post-build bundle/binary signing. Signing the

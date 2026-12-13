@@ -126,7 +126,7 @@ check "missing build non-zero"     [ "$rc" != 0 ]
 check "missing build no upload"    [ ! -e "$tmp/args.log" ]
 check "missing build reported"     has "$out" "nothing uploaded"
 
-# 5. an arm64-only game needs no Intel build and ships the arm64 binary as it is
+# 5. an arm64-only game needs no Intel build and keeps the launcher (launch.log)
 rm -f "$tmp/args.log"
 echo '{ "platforms": { "macos": { "architectures": ["arm64"] } } }' > build.json
 rm -rf build/macos-x86_64-steam
@@ -137,7 +137,8 @@ echo "$out" | sed 's/^/     | /'
 mac="$tmp/stage/macos-universal-steam/App.app/Contents/MacOS"
 check "arm64-only exit 0"          [ "$rc" = 0 ]
 check "arm64-only says so"         has "$out" "arm64 bundle:"
-check "arm64-only one binary"      [ -x "$mac/App" ] && [ ! -e "$mac/App-arm64" ] && [ ! -e "$mac/App-x86_64" ]
-check "arm64-only binary is arm64" cmp -s "$mac/App" build/macos-arm64-steam/App.app/Contents/MacOS/App
+check "arm64-only one binary"      [ -x "$mac/App-arm64" ] && [ ! -e "$mac/App-x86_64" ]
+check "arm64-only has launcher"    grep -q launch.log "$mac/App"
+check "arm64-only binary is arm64" cmp -s "$mac/App-arm64" build/macos-arm64-steam/App.app/Contents/MacOS/App
 
 [ "$fails" = 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }

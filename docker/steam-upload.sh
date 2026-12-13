@@ -157,14 +157,6 @@ steam_make_universal() {
     local mac="${uni}/Contents/MacOS"
     local launcher; launcher="$(jq -r '.platforms.macos.launcher // empty' build.json 2>/dev/null)"
 
-    # One architecture and no launcher of its own: the binary stays as built.
-    if [ "$intel" = "0" ] && [ -z "$launcher" ]; then
-        chmod 0755 "${mac}/${APP_NAME}"
-        macho_require_arch "${mac}/${APP_NAME}" arm64 || return 1
-        steam_require_libs "$uni" arm64 || return 1
-        echo "  arm64 bundle: ${uni}"
-        return 0
-    fi
 
     mv "${mac}/${APP_NAME}" "${mac}/${APP_NAME}-arm64"
     [ "$intel" = "0" ] || cp "${x86}/Contents/MacOS/${APP_NAME}" "${mac}/${APP_NAME}-x86_64"
