@@ -4279,8 +4279,8 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
      * Keep beginFrame() from finishing a material-driven program rebuild: with true the frame opens without
      * touching the programs, so a game can paint frames (a boot screen) between the steps of
      * {@see warmMaterialPrograms()}. Nothing is lost: the registry changes stay pending and the stepped warm (or
-     * the first frame after setting this back to false) does the rebuild. While it is set, frames must not draw 3D
-     * meshes: their programs may be missing or dropped mid-rebuild. Default false = the previous behaviour.
+     * the first frame after setting this back to false) does the rebuild. While it is set, render() draws nothing:
+     * the mesh programs may be missing or dropped mid-rebuild. Default false = the previous behaviour.
      */
     public function deferProgramRefresh(bool $defer): void
     {
@@ -4621,6 +4621,11 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
     public function render(RenderCommandList $commandList): void
     {
         $this->frameOpened();
+        // Programs may be missing or dropped mid-rebuild: drawing would build them
+        // here, in one blocking frame (see deferProgramRefresh()).
+        if ($this->programRefreshDeferred) {
+            return;
+        }
         // Safety net: if the engine did not warm shaders behind the splash,
         // compile them now so the first 3D frame still renders (at the cost of
         // a one-time hitch on this frame). No-op once warmed.

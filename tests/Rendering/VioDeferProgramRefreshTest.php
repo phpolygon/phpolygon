@@ -7,8 +7,13 @@ namespace PHPolygon\Tests\Rendering;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
+use PHPolygon\Geometry\BoxMesh;
+use PHPolygon\Geometry\MeshRegistry;
+use PHPolygon\Math\Mat4;
+use PHPolygon\Rendering\Command\DrawMesh;
 use PHPolygon\Rendering\Material;
 use PHPolygon\Rendering\MaterialRegistry;
+use PHPolygon\Rendering\RenderCommandList;
 use PHPolygon\Rendering\VioRenderer3D;
 
 /**
@@ -73,6 +78,30 @@ final class VioDeferProgramRefreshTest extends TestCase
             self::assertCount($compiled, $renderer->shaderCompileTimings());
         } finally {
             vio_destroy($ctx);
+        }
+    }
+
+    public function testADeferredFrameDrawsNoMeshAndBuildsNothingForIt(): void
+    {
+        $ctx = $this->context();
+        try {
+            $renderer = new VioRenderer3D($ctx, 32, 32);
+            $renderer->warmShaders();
+            MeshRegistry::register('defer_test_box', BoxMesh::generate(1.0, 1.0, 1.0));
+            MaterialRegistry::register('defer_test_leaf', new Material(alphaCutoff: 0.5));
+            $commands = new RenderCommandList();
+            $commands->add(new DrawMesh('defer_test_box', 'defer_test_leaf', Mat4::identity()));
+
+            $renderer->deferProgramRefresh(true);
+            $before = count($renderer->shaderCompileTimings());
+            $renderer->beginFrame();
+            $renderer->render($commands);
+            $renderer->endFrame();
+
+            self::assertCount($before, $renderer->shaderCompileTimings(), 'drawing a deferred frame compiles nothing');
+        } finally {
+            vio_destroy($ctx);
+            MeshRegistry::clear();
         }
     }
 

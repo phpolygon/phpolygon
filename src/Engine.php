@@ -1780,7 +1780,7 @@ class Engine
      * Frame option "no program refresh": while true, the 3D renderer's frames do not finish the pending material
      * program rebuild in beginFrame(), so a game can render boot-screen frames between the steps of
      * {@see warmMaterialPrograms()} without the first of them blocking for the whole rebuild. Set it back to false
-     * (or finish the warm) before frames draw 3D meshes. No-op without the Vio 3D renderer. See
+     * (or finish the warm) to see 3D meshes again: until then the 3D renderer draws nothing. No-op without the Vio 3D renderer. See
      * {@see VioRenderer3D::deferProgramRefresh()}.
      */
     public function deferProgramRefresh(bool $defer): void
