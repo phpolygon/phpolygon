@@ -2636,7 +2636,14 @@ class Engine
         $this->renderCalibrationOverlay(0.0, $progressLabel, 'Preparing...');
 
         $before = $this->graphics->settings();
+        $restoreDeferral = null;
         try {
+            // A deferred renderer draws nothing: timing that would pick the highest tier everywhere.
+            if ($this->renderer3D instanceof VioRenderer3D) {
+                $restoreDeferral = $this->renderer3D->drawDespiteDeferral(function (MaterialWarmStep $step) use (&$progressLabel): void {
+                    $this->renderCalibrationOverlay(0.0, $progressLabel, "Compiling shaders {$step->done} / {$step->total}");
+                });
+            }
             $result = $this->graphics->recalibrate();
             if ($result->discardedForLoad) {
                 self::log(sprintf(
@@ -2651,6 +2658,10 @@ class Engine
             // Back to what was there, and written: a failed run must not repeat at every start.
             $this->graphics->previewSettings($before);
             $this->graphics->save();
+        } finally {
+            if ($restoreDeferral !== null) {
+                $restoreDeferral();
+            }
         }
 
         $this->renderCalibrationOverlay(1.0, 'Done', '');

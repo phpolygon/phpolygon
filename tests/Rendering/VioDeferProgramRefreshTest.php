@@ -157,6 +157,29 @@ final class VioDeferProgramRefreshTest extends TestCase
         }
     }
 
+    public function testDrawingDespiteTheDeferralCompilesFirstAndPutsItBack(): void
+    {
+        $ctx = $this->context();
+        try {
+            $renderer = new VioRenderer3D($ctx, 32, 32);
+            $renderer->deferProgramRefresh(true);
+            $deferred = new \ReflectionProperty(VioRenderer3D::class, 'programRefreshDeferred');
+            $steps = 0;
+
+            $restore = $renderer->drawDespiteDeferral(static function () use (&$steps): void {
+                $steps++;
+            });
+
+            self::assertFalse($deferred->getValue($renderer), 'frames must be drawn now');
+            self::assertGreaterThan(5, $steps);
+            self::assertNotEmpty($renderer->shaderCompileTimings());
+            $restore();
+            self::assertTrue($deferred->getValue($renderer));
+        } finally {
+            vio_destroy($ctx);
+        }
+    }
+
     public function testWithoutTheOptionTheFirstFrameRebuilds(): void
     {
         $ctx = $this->context();

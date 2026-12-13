@@ -4289,6 +4289,32 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
 
     private bool $programRefreshDeferred = false;
 
+    /**
+     * For frames that have to be real although the game deferred its programs (the
+     * first-launch calibration times them): compiles what is missing, one program per
+     * step with $onStep after each, and lifts the deferral. The returned closure puts
+     * it back.
+     *
+     * @param (\Closure(MaterialWarmStep): void)|null $onStep
+     * @return \Closure(): void
+     */
+    public function drawDespiteDeferral(?\Closure $onStep = null): \Closure
+    {
+        $wasDeferred = $this->programRefreshDeferred;
+        if ($wasDeferred || !$this->shadersWarmed) {
+            foreach ($this->warmMaterialPrograms() as $step) {
+                if ($onStep !== null) {
+                    $onStep($step);
+                }
+            }
+        }
+        $this->programRefreshDeferred = false;
+
+        return function () use ($wasDeferred): void {
+            $this->programRefreshDeferred = $wasDeferred;
+        };
+    }
+
     public function beginFrame(): void
     {
         // Program (re)builds before the frame opens, not between two draws.
