@@ -236,6 +236,14 @@ class EngineConfig
          */
         public readonly bool $warmupEnabled = true,
         /**
+         * Compile the renderer's programs behind the engine splash. False = the game
+         * does it itself on its loading screen with Engine::warmMaterialPrograms(),
+         * after its materials are registered, so nothing is compiled twice. It must
+         * then call Engine::deferProgramRefresh(true) before the first frame and
+         * false after the warm, or the first 3D frame compiles everything at once.
+         */
+        public readonly bool $compileShadersOnSplash = true,
+        /**
          * Seconds of warm-up work per splash frame, on top of the frame itself.
          * A chosen value, not measured: 8 ms leaves room for the splash draw
          * in a 16.7 ms frame. A single unit of work longer than this overruns it.

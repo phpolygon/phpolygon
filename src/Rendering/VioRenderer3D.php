@@ -6488,7 +6488,8 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
      * Each step blocks for its own compile: a single mesh uber-shader program takes seconds,
      * on a cold shader cache up to minutes (see {@see shaderCompileTimings()}).
      *
-     * Runs {@see warmShaders()} first when that has not happened. The generator returns the
+     * When {@see warmShaders()} has not happened yet, its programs are the first steps (compiled
+     * with the registered materials known, so nothing is built twice). The generator returns the
      * number of steps. A step compiles what is missing, so abandoning the generator midway is
      * safe: the next call, or the first frame, picks up the rest.
      *
@@ -6501,9 +6502,15 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
     public function warmMaterialPrograms(bool $surfaceCut = false): \Generator
     {
         $this->warmSurfaceCutPrograms = $surfaceCut;
-        $this->warmShaders();
+        $base = 0;
+        if (!$this->shadersWarmed) {
+            foreach ($this->steppedShaderWarm() as $step) {
+                $base = $step->done;
+                yield $step;
+            }
+        }
         if (!isset($this->shaderCache['default']) && $this->pendingRebuild === null) {
-            return 0;
+            return $base;
         }
         // An earlier stepped rebuild that was abandoned counts as a rebuild to do.
         $rebuild = $this->pendingRebuild !== null;
@@ -6548,11 +6555,44 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             if ($i === count($jobs) - 1) {
                 $this->pendingRebuild = null;
             }
-            yield new MaterialWarmStep($done, max($total, $done), $id, (hrtime(true) - $start) / 1e6);
+            yield new MaterialWarmStep($base + $done, $base + max($total, $done), $id, (hrtime(true) - $start) / 1e6);
         }
         $this->pendingRebuild = null;
         $this->pendingWarmMaterials = null;
-        return $done;
+        return $base + $done;
+    }
+
+    /**
+     * warmShaders() one program per step. It runs in a fiber that pauses after every
+     * compile; a caller that stops early gets the rest compiled at once, so the renderer
+     * is never left half warmed. The total counts the material programs still to come
+     * as much again, so a progress bar does not fill up here.
+     *
+     * @return \Generator<int, MaterialWarmStep>
+     */
+    private function steppedShaderWarm(): \Generator
+    {
+        /** @var \Fiber<void, mixed, void, array{int, int}> $fiber */
+        $fiber = new \Fiber(function (): void {
+            $this->warmShaders(static function (int $done, int $total): void {
+                \Fiber::suspend([$done, $total]);
+            });
+        });
+        try {
+            $start = hrtime(true);
+            /** @var array{int, int}|null $at */
+            $at = $fiber->start();
+            while ($at !== null && !$fiber->isTerminated()) {
+                [$done, $total] = $at;
+                yield new MaterialWarmStep($done, 2 * max($total, $done), 'base', (hrtime(true) - $start) / 1e6);
+                $start = hrtime(true);
+                $at = $fiber->resume();
+            }
+        } finally {
+            while ($fiber->isSuspended()) {
+                $fiber->resume();
+            }
+        }
     }
 
     /**

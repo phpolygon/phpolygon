@@ -2224,7 +2224,7 @@ class Engine
         // compiles. renderSplashFrame() paints the current (compiling) label so
         // the last presented frame is the branded splash, not a blank buffer.
         $this->runMaterialHook();
-        if (!$this->headless && $this->renderer3D instanceof VioRenderer3D) {
+        if (!$this->headless && $this->config->compileShadersOnSplash && $this->renderer3D instanceof VioRenderer3D) {
             // Hold the narrowed type in a local: renderSplashFrame() below is a
             // method call, after which PHPStan can no longer assume the
             // $this->renderer3D property is still a VioRenderer3D.
@@ -2277,7 +2277,7 @@ class Engine
 
             // Materials the game registered in onInit: build their programs here, one per
             // splash frame, instead of in one blocking frame after the splash.
-            if (!$this->window->shouldClose() && !$this->headless && $this->renderer3D instanceof VioRenderer3D) {
+            if (!$this->window->shouldClose() && !$this->headless && $this->config->compileShadersOnSplash && $this->renderer3D instanceof VioRenderer3D) {
                 $this->splashLabel = 'Compiling materials';
                 $this->renderSplashFrame();
                 $lastFrame = microtime(true);

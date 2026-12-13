@@ -133,6 +133,30 @@ final class VioDeferProgramRefreshTest extends TestCase
         }
     }
 
+    public function testAWarmWithoutEarlierShadersStepsThroughEveryProgram(): void
+    {
+        $ctx = $this->context();
+        try {
+            $renderer = new VioRenderer3D($ctx, 32, 32);
+            MaterialRegistry::register('defer_test_leaf', new Material(alphaCutoff: 0.5));
+            $renderer->deferProgramRefresh(true);
+
+            $steps = iterator_to_array($renderer->warmMaterialPrograms(), false);
+
+            $programs = array_map(static fn($s) => $s->program, $steps);
+            self::assertGreaterThan(5, count(array_keys($programs, 'base', true)), 'one step per base program');
+            $fractions = array_map(static fn($s) => $s->done / $s->total, $steps);
+            self::assertLessThanOrEqual(1.0, max($fractions));
+            $compiled = count($renderer->shaderCompileTimings());
+            $renderer->deferProgramRefresh(false);
+            $renderer->beginFrame();
+            $renderer->endFrame();
+            self::assertCount($compiled, $renderer->shaderCompileTimings(), 'nothing left for the first frame');
+        } finally {
+            vio_destroy($ctx);
+        }
+    }
+
     public function testWithoutTheOptionTheFirstFrameRebuilds(): void
     {
         $ctx = $this->context();
