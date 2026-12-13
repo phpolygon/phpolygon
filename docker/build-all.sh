@@ -2,7 +2,7 @@
 #
 # Container entrypoint: cross-platform build for a PHPolygon game.
 #
-# Builds the four desktop Steam targets from one Linux container - no macOS host -
+# Builds the three desktop Steam targets from one Linux container - no macOS host -
 # and ad-hoc signs the macOS bundles with rcodesign. Game-agnostic: the game is
 # bind-mounted at /app and its name/version/build-types come from /app/build.json.
 #
@@ -249,7 +249,7 @@ case " $PLATFORMS " in
     *" macos-x86_64 "*) echo "FATAL: Intel Macs (macos-x86_64) are no longer supported."; exit 1 ;;
 esac
 
-# A Steam upload ships all four desktop depots (win + linux + universal mac), so
+# A Steam upload ships all three desktop depots (win + linux + mac), so
 # every desktop target must be built regardless of the platform selection.
 if [ -n "$UPLOAD" ]; then PLATFORMS="$ALL_TARGETS"; fi
 

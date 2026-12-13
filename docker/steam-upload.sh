@@ -20,8 +20,8 @@
 #   }
 # If a requested upload target is missing, it is prompted for and saved here.
 #
-# macOS ships as a single "universal" bundle: one .app whose launcher picks the
-# arm64 or x86_64 binary at runtime (both are already ad-hoc signed). No lipo.
+# macOS ships Apple Silicon only: one .app with a launcher in front of the
+# ad-hoc signed arm64 binary. Its depot key stays "macos-universal".
 
 STEAM_CONFIG="/app/steam-build.json"
 # steamcmd binary (a test points this at a fake), the VDF BuildOutput folder
@@ -61,7 +61,7 @@ steam_prompt_and_save() {
     read -rp "Build type to ship (full/demo) [full]: " btype; btype="${btype:-full}"
     read -rp "Windows depot ID: " dwin
     read -rp "Linux depot ID: " dlin
-    read -rp "macOS (universal) depot ID: " dmac
+    read -rp "macOS depot ID: " dmac
     read -rp "Set live on branch (blank = upload only): " setlive
 
     [ -f "$STEAM_CONFIG" ] || echo '{}' > "$STEAM_CONFIG"
@@ -242,7 +242,7 @@ steam_verify_files() {
     # Linux
     _req  "${lin}/${APP_NAME}"
     _reqf "${lin}" "libsteam_api.so"
-    # macOS (universal .app)
+    # macOS (.app)
     _req  "${mac}/Contents/MacOS/${APP_NAME}"
     _reqf "${mac}" "libsteam_api.dylib"
 

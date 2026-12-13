@@ -101,7 +101,7 @@ class StaticPhpResolver
      *     clean Windows install lacks it, so the exe fails to start with
      *     0xC0000135 unless it ships next to the binary.
      *
-     * All four desktop platforms:
+     * All desktop platforms:
      *   - the Steam API library (steam_api64.dll / libsteam_api.so /
      *     libsteam_api.dylib): a game using php-steamworks hard-imports it, so
      *     it must ship next to the binary / inside the .app. The asset name has
@@ -152,7 +152,7 @@ class StaticPhpResolver
             array_push($libs, ...$dxc);
         }
 
-        // Steam API library — all four desktop platforms. The cached file is
+        // Steam API library — all desktop platforms. The cached file is
         // stored under its final, per-OS basename so PlatformPackager (which
         // copies runtime libs by basename) lands the correct name next to the
         // binary / into the .app.

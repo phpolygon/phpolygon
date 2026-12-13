@@ -327,8 +327,8 @@ class PharBuilder
 
     /**
      * The PHP payload appended to the macOS runtime when the PHAR ships as its
-     * own file in Contents/Resources (one PHAR for the arm64 and the x86_64
-     * binary of a universal bundle). It writes ~/Library/Logs/<name>/boot.log
+     * own file in Contents/Resources.
+     * It writes ~/Library/Logs/<name>/boot.log
      * (the previous start kept as boot.log.1) before anything else - a start that dies before
      * the game's own log is then still visible - and runs the PHAR.
      */

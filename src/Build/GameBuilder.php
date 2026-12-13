@@ -297,8 +297,7 @@ class GameBuilder
             array_push($runtimeLibs, ...$upscalers->files);
 
             // Phase 5: Combine executable. macOS carries only a launcher; the PHAR
-            // ships once in Contents/Resources, shared by the arm64 and x86_64
-            // binaries of a universal bundle.
+            // ships once in Contents/Resources.
             $combinedPath = $tempDir . '/' . $this->config->name;
             $payloadPath = $pharPath;
             $separatePhar = null;
