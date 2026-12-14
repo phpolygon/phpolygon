@@ -40,6 +40,83 @@ final class VioPatternFilteringTest extends TestCase
     private const W = 192;
     private const H = 108;
 
+    public function testFarBrickJointsDarkenEvenlyInsteadOfAliasing(): void
+    {
+        $ctx = VioTestContext::create(self::W, self::H, ['shader_cache' => sys_get_temp_dir() . '/phpolygon-test-shader-cache']);
+        if ($ctx === null) {
+            $this->markTestSkipped('vio_create(headless) unavailable');
+        }
+        MeshRegistry::clear();
+        MaterialRegistry::clear();
+        MeshRegistry::register('ground', BoxMesh::generate(400.0, 0.1, 400.0));
+        // Joints only: no normal relief, so what differs between the two frames is the cavity term.
+        MaterialRegistry::register('bricks', (new Material(
+            albedo: new Color(0.6, 0.6, 0.6), roughness: 0.9, useEnvironmentMap: false,
+            normalPattern: NormalPattern::BRICKS, normalIntensity: 0.0, cavity: 1.0,
+        ))->withPatternWorldScale(1.0, 4.0));
+        try {
+            $renderer = new VioRenderer3D($ctx, self::W, self::H);
+            $renderer->applySettings(new GraphicsSettings(shadowQuality: ShadowQuality::Off, antiAliasing: AntiAliasing::Off, ambientOcclusion: ScreenSpaceAO::Off, bloom: false));
+            // $dx / $dy move the image by a fraction of a pixel (for supersampling).
+            $shot = function (bool $filter, float $dx = 0.0, float $dy = 0.0) use ($renderer): string {
+                $renderer->setPatternFiltering($filter);
+                $l = new RenderCommandList();
+                $l->add(new SetCamera(Mat4::lookAt(new Vec3(0.0, 1.6, 0.0), new Vec3(0.0, 1.0, -10.0), new Vec3(0.0, 1.0, 0.0)), Mat4::translation(2.0 * $dx / self::W, 2.0 * $dy / self::H, 0.0)->multiply(Mat4::perspective(deg2rad(60.0), self::W / self::H, 0.1, 500.0))));
+                $l->add(new SetAmbientLight(new Color(1.0, 1.0, 1.0), 0.3));
+                $l->add(new SetDirectionalLight((new Vec3(-0.3, -0.5, -0.6))->normalize(), new Color(1.0, 1.0, 1.0), 2.0));
+                $l->add(new DrawMesh('ground', 'bricks', Mat4::identity()));
+
+                return $renderer->renderToImage($l, self::W, self::H, new Color(0.0, 0.0, 0.0));
+            };
+            // Linear luminance per pixel.
+            $linear = static function (string $img): array {
+                $out = [];
+                for ($p = 0; $p < self::W * self::H; $p++) {
+                    $out[$p] = ((ord($img[$p * 4]) * 0.3 + ord($img[$p * 4 + 1]) * 0.59 + ord($img[$p * 4 + 2]) * 0.11) / 255.0) ** 2.2;
+                }
+
+                return $out;
+            };
+            /** @return array{float, float} mean of the image and mean absolute distance from the reference, rows $r0..$r1 */
+            $stats = static function (array $img, array $ref, int $r0, int $r1): array {
+                $n = 0;
+                $sum = 0.0;
+                $err = 0.0;
+                for ($y = $r0; $y < $r1; $y++) {
+                    for ($x = 4; $x < self::W - 4; $x++) {
+                        $v = $img[$y * self::W + $x];
+                        $sum += $v;
+                        $err += abs($v - $ref[$y * self::W + $x]);
+                        $n++;
+                    }
+                }
+
+                return [$sum / $n, $err / $n];
+            };
+            // The reference is the unfiltered pattern supersampled 8 x 8 per pixel.
+            $ref = array_fill(0, self::W * self::H, 0.0);
+            for ($j = 0; $j < 8; $j++) {
+                for ($i = 0; $i < 8; $i++) {
+                    foreach ($linear($shot(false, ($i + 0.5) / 8.0 - 0.5, ($j + 0.5) / 8.0 - 0.5)) as $p => $v) {
+                        $ref[$p] += $v / 64.0;
+                    }
+                }
+            }
+            $off = $linear($shot(false));
+            $on = $linear($shot(true));
+            foreach (['far' => [58, 66], 'near' => [95, 105]] as $name => [$r0, $r1]) {
+                [$refMean] = $stats($ref, $ref, $r0, $r1);
+                [, $offError] = $stats($off, $ref, $r0, $r1);
+                [$onMean, $onError] = $stats($on, $ref, $r0, $r1);
+                fprintf(STDERR, "[cavity filter] %s: reference mean %.4f, filtered %.4f, error %.4f -> %.4f\n", $name, $refMean, $onMean, $offError, $onError);
+                self::assertLessThan($offError * 0.5, $onError, "$name: the filtered joints are far closer to the supersampled image");
+                self::assertEqualsWithDelta($refMean, $onMean, $refMean * 0.05, "$name: the joints keep their share of the area");
+            }
+        } finally {
+            vio_destroy($ctx);
+        }
+    }
+
     public function testFarPatternFadesOutAndNearKeepsItself(): void
     {
         $ctx = VioTestContext::create(self::W, self::H, ['shader_cache' => sys_get_temp_dir() . '/phpolygon-test-shader-cache']);

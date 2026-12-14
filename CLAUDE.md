@@ -6061,7 +6061,9 @@ acts where its feature was already switched on.
   single surface (no transparent cornea shell). Test `VioEyeShadingTest` (pupil dark, iris blue, sclera light, 2 near-white pixels of 18,288).
 - **Pattern filtering** (opt-in, `VioRenderer3D::setPatternFiltering(true)`): procedural surface patterns and normal patterns fade to their neutral value where a cycle
   covers less than about a pixel (derivatives of the pattern UV against a per-pattern finest cycle): a grazing ground with orange peel + brushed metal had 80.8 % noisy
-  pixels in the far rows without it, 13.0 % with, near rows unchanged (6.1 %). `VioPatternFilteringTest`. The pattern list of `engine-requests.md` (pattern rotation,
+  pixels in the far rows without it, 13.0 % with, near rows unchanged (6.1 %). The cavity term is filtered too: brick joints are
+  integrated over the pixel's footprint (`filteredBricksHeight()`, they keep their share of the area instead of vanishing), other
+  height fields fade like their normals. `VioPatternFilteringTest`. The pattern list of `engine-requests.md` (pattern rotation,
   weave/knit/twill/leather) is NOT done.
 - **Hair**: the two Kajiya-Kay lobes of `Material::$hairShine` now answer point and spot lights too (peak 203 -> 250 on a brown sphere under one point light);
   `Material::$alphaHash` (`withAlphaHash()`) dithers the cut-out threshold (+-0.25 around `alphaCutoff`, per-frame noise) so cards and lashes get soft coverage under TAA

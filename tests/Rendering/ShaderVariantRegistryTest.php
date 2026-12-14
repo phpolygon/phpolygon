@@ -52,8 +52,10 @@ final class ShaderVariantRegistryTest extends TestCase
      * grime are left out of the Lite program only, the default program keeps them.
      * Changed for the band fade (Material::withFadeBand): the dithered distance fade moved into
      * distanceFadeKeeps(), with a second range that is off by default (u_fade_far).
+     * Changed for the filtered cavity term: cavityPatternHeight() and filteredBricksHeight() are added and the cavity
+     * read goes through them; with pattern filtering off the height is the same as before.
      */
-    private const VIO_FRAG_RELEASE = 'a5f9170b11037731fd31d455eac53b7c6a304247e3e7f34643f75bafa927e045';
+    private const VIO_FRAG_RELEASE = '39181ce29193e384a5c2ed994b925e4fe8561bb79c7b9b9318774031f38e59ed';
 
     protected function setUp(): void
     {

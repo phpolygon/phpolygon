@@ -2215,6 +2215,36 @@ vec3 perturbNormalProcedural(vec3 N, vec3 worldPos, vec2 uv, vec2 sampleUv,
     nMap = mix(vec3(0.0, 0.0, 1.0), nMap, clamp(intensity, 0.0, 4.0));
     return normalize(TBN * nMap);
 }
+
+// Share of a pixel's footprint [x - w/2, x + w/2] covered by joints of width j that start at every integer of x
+// (all in periods): the box filter of the pulse train, exact for any footprint.
+float jointCoverage(float x, float w, float j) {
+    float a = x + 0.5 * j - 0.5 * w;
+    float b = a + w;
+    float ia = floor(a) * j + min(fract(a), j);
+    float ib = floor(b) * j + min(fract(b), j);
+    return (ib - ia) / w;
+}
+
+// nh_bricks over the pixel's footprint: the thin joints keep their share of the area as they shrink below a pixel,
+// so a far wall darkens evenly instead of showing moire. Fading them out instead would lose them a few metres away.
+float filteredBricksHeight(vec2 uv) {
+    vec2 cell = vec2(0.5, 1.0);
+    vec2 w = max(fwidth(uv) / cell, vec2(0.06));
+    float shift = mod(floor(uv.y / cell.y), 2.0) * 0.5;
+    float cx = jointCoverage(uv.x / cell.x + shift, w.x, 0.06);
+    float cy = jointCoverage(uv.y / cell.y, w.y, 0.06);
+    // Rows narrower than the pixel have no offset of their own any more: take the mean.
+    cx = mix(cx, 0.06, clamp(w.y * 2.0 - 1.0, 0.0, 1.0));
+    return (1.0 - cx) * (1.0 - cy);
+}
+
+// The height field that drives cavity darkening, filtered when pattern filtering is on.
+float cavityPatternHeight(int code, vec2 uv) {
+    if (u_pattern_filter < 0.5) return dispatchProceduralHeight(code, uv);
+    if (code == 1) return filteredBricksHeight(uv);
+    return mix(1.0, dispatchProceduralHeight(code, uv), patternFade(uv, normalPatternFreq(code)));
+}
 #endif // PHPOLYGON_OMIT_NORMAL_PATTERNS
 
 #ifdef PHPOLYGON_NORMAL_MAP
@@ -2687,7 +2717,7 @@ void main() {
     float patternCavity = 1.0;
 #ifndef PHPOLYGON_OMIT_NORMAL_PATTERNS
     if (nPattern != 0 && u_cavity > 0.0) {
-        float cavityHeight = dispatchProceduralHeight(nPattern, patternUv * nScale);
+        float cavityHeight = cavityPatternHeight(nPattern, patternUv * nScale);
         patternCavity = 1.0 - clamp(u_cavity, 0.0, 1.0) * (1.0 - cavityHeight);
         albedo *= mix(1.0, patternCavity, 0.5);
     }
