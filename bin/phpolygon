@@ -12,7 +12,8 @@ declare(strict_types=1);
  *
  * Platforms:
  *   macos-arm64, linux-x86_64, linux-arm64, windows-x86_64
- *   macos, linux, windows (all archs for that platform)
+ *   macos (shorthand for macos-arm64)
+ *   linux, windows (all archs for that platform)
  *   all (every platform)
  *   (empty) = auto-detect current platform
  *
@@ -331,13 +332,6 @@ exit(count($results) === count($targets) ? 0 : 1);
 
 // --- Helper functions ---
 
-/** Intel Macs have no runtime: hmennen90/static-php-cli builds macOS for arm64 only. */
-function rejectIntelMac(): never
-{
-    fwrite(STDERR, "Intel Macs (macos-x86_64) are no longer supported. Build macos-arm64 instead.\n");
-    exit(1);
-}
-
 /**
  * @return array<string, array{platform: string, arch: string}>
  */
@@ -360,10 +354,11 @@ function resolveTargets(string $platformArg): array
         $platform = StaticPhpResolver::detectPlatform();
         $arch = StaticPhpResolver::detectArch();
         $key = "{$platform}-{$arch}";
-        if ($key === 'macos-x86_64') {
-            rejectIntelMac();
+        // No runtime for Intel Macs: fall through to "Unknown target".
+        if ($key !== 'macos-x86_64') {
+            return [$key => ['platform' => $platform, 'arch' => $arch]];
         }
-        return [$key => ['platform' => $platform, 'arch' => $arch]];
+        $platformArg = $key;
     }
 
     if ($platformArg === 'all') {
@@ -376,10 +371,6 @@ function resolveTargets(string $platformArg): array
             }
         }
         return $allTargets;
-    }
-
-    if ($platformArg === 'macos-x86_64') {
-        rejectIntelMac();
     }
 
     if (isset($allTargets[$platformArg])) {
@@ -655,7 +646,7 @@ Platforms:
   ios-arm64          iOS / iPadOS device (needs Xcode + libphp.a embed build)
   ios-simulator-arm64   iOS Simulator (Apple Silicon)
   ios-simulator-x86_64  iOS Simulator (Intel)
-  macos              All macOS targets
+  macos              macOS Apple Silicon (macos-arm64 shorthand)
   linux              All Linux targets
   windows            All Windows targets
   ios                iOS device (ios-arm64 shorthand)

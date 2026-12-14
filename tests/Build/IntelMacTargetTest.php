@@ -6,15 +6,15 @@ namespace PHPolygon\Tests\Build;
 
 use PHPUnit\Framework\TestCase;
 
-/** There is no macos-x86_64 runtime: the CLI must refuse the target, not fail on a download. */
+/** There is no macos-x86_64 runtime: the CLI must not know the target. */
 final class IntelMacTargetTest extends TestCase
 {
-    public function testIntelMacTargetIsRefused(): void
+    public function testIntelMacIsNoTarget(): void
     {
         [$code, $output] = $this->dryRun('macos-x86_64');
 
         self::assertSame(1, $code, $output);
-        self::assertStringContainsString('Intel Macs (macos-x86_64) are no longer supported', $output);
+        self::assertStringContainsString('Unknown target: macos-x86_64', $output);
     }
 
     public function testMacosShorthandMeansAppleSiliconOnly(): void
