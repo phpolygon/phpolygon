@@ -14,11 +14,7 @@ use PHPUnit\Framework\TestCase;
  *
  * These exercise the renderer-side bookkeeping that backs the off-screen FBO
  * pipeline (render-scale, MSAA sample count, FXAA toggle). NullRenderer3D
- * mirrors the same math as OpenGLRenderer3D::beginOffscreenIfRequired() so
- * we can assert behaviour without a GL context.
- *
- * Pixel-level VRT for the OpenGL FBO path lives outside CI - it requires a
- * live GL context and is run locally during release validation.
+ * does the sizing math so it can be asserted without a GPU.
  */
 final class OffscreenTargetTest extends TestCase
 {

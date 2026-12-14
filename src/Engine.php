@@ -6,7 +6,6 @@ namespace PHPolygon;
 
 use PHPolygon\Activity\ActivityService;
 use PHPolygon\Audio\AudioManager;
-use PHPolygon\Audio\GLFWAudioBackend;
 use PHPolygon\Audio\VioAudioBackend;
 use PHPolygon\Branding\StudioSplashInterface;
 use PHPolygon\Runtime\Warmup\WarmupRunner;
@@ -26,8 +25,6 @@ use PHPolygon\Rendering\MaterialWarmStep;
 use PHPolygon\Rendering\NullRenderer2D;
 use PHPolygon\Rendering\TextAlign;
 use PHPolygon\Rendering\NullRenderer3D;
-use PHPolygon\Rendering\OpenGLRenderer3D;
-use PHPolygon\Rendering\VulkanRenderer3D;
 use PHPolygon\Rendering\VioRenderer2D;
 use PHPolygon\Rendering\VioRenderer3D;
 use PHPolygon\Rendering\VioTextureManager;
@@ -36,7 +33,6 @@ use PHPolygon\Rendering\Quality\QualityMode;
 use PHPolygon\Rendering\Quality\ThermalMonitor;
 use PHPolygon\Rendering\Quality\ThermalSourceFrametime;
 use PHPolygon\Rendering\Quality\ThermalSourceOs;
-use PHPolygon\Rendering\Renderer2D;
 use PHPolygon\Rendering\Renderer2DInterface;
 use PHPolygon\Rendering\RenderCommandList;
 use PHPolygon\Rendering\Renderer3DInterface;
@@ -138,7 +134,6 @@ class Engine
 
     private bool $running = false;
     private bool $headless;
-    private bool $useVio;
     private bool $fontsLoaded = false;
 
     /**
@@ -227,27 +222,25 @@ class Engine
             self::log($line);
         });
         $this->headless = $config->headless;
-        $this->useVio = !$config->headless && extension_loaded('vio');
 
-        self::log('Mode: ' . ($this->headless ? 'headless' : ($this->useVio ? 'vio' : 'glfw')));
-        self::log('Extensions: vio=' . (extension_loaded('vio') ? 'yes' : 'no') . ', glfw=' . (extension_loaded('glfw') ? 'yes' : 'no') . ', opengl=' . (extension_loaded('opengl') ? 'yes' : 'no'));
+        self::log('Mode: ' . ($this->headless ? 'headless' : 'vio'));
+        self::log('Extensions: vio=' . (extension_loaded('vio') ? 'yes' : 'no'));
+        // Before anything that would fail on a missing php-vio function or class.
+        self::assertWindowBackend($this->headless, extension_loaded('vio'));
+        foreach (self::ignoredRendererSettings($config) as $line) {
+            self::log($line);
+        }
 
         $this->world = new World();
         $this->visibility = VisibilityService::forWorld($this->world);
         $this->activity = new ActivityService();
-        $this->input = $config->input ?? ($this->useVio ? new VioInput() : new Input());
+        $this->input = $config->input ?? ($this->headless ? new Input() : new VioInput());
         $this->events = new EventDispatcher();
         $this->clock = new Clock();
         $this->camera2D = new Camera2D($config->width, $config->height);
 
-        // Vio TextureManager needs the VioContext — deferred to run()
-        if ($this->headless) {
-            $this->textures = new NullTextureManager($config->assetsPath);
-        } elseif ($this->useVio) {
-            $this->textures = new NullTextureManager($config->assetsPath);
-        } else {
-            $this->textures = new TextureManager($config->assetsPath);
-        }
+        // The vio TextureManager needs the VioContext: a windowed engine swaps it in in run().
+        $this->textures = new NullTextureManager($config->assetsPath);
 
         self::log('TextureManager: ' . get_class($this->textures));
 
@@ -260,7 +253,7 @@ class Engine
         $this->scenes = new SceneManager($this);
         $audioBackend = null;
         if (!$this->headless) {
-            $audioBackend = $this->useVio ? new VioAudioBackend() : new GLFWAudioBackend();
+            $audioBackend = new VioAudioBackend();
         }
         $this->audio = new AudioManager($audioBackend);
         self::log('Audio: ' . ($audioBackend !== null ? get_class($audioBackend) : 'none'));
@@ -356,7 +349,7 @@ class Engine
         if ($this->headless) {
             $this->window = new NullWindow($config->width, $config->height, $config->title);
             $this->renderer2D = new NullRenderer2D($config->width, $config->height);
-        } elseif ($this->useVio) {
+        } else {
             // DLSS project id / upscaler runtime directory: before the context.
             \PHPolygon\Rendering\NativeUpscalerIni::apply($config);
             $this->window = new VioMainWindow(
@@ -380,16 +373,6 @@ class Engine
                 // GPU choice of the graphics menu (GraphicsSettings::$gpu), like low latency at creation.
                 $this->graphics->settings()->gpu,
             );
-        } else {
-            $noApi = $config->is3D && in_array($config->renderBackend3D, ['vulkan', 'metal'], true);
-            $this->window = new Window(
-                $config->width,
-                $config->height,
-                $config->title,
-                $config->vsync,
-                $config->resizable,
-                $noApi,
-            );
         }
 
         self::log('Window: ' . get_class($this->window));
@@ -405,23 +388,59 @@ class Engine
     }
 
     /**
+     * A windowed engine runs on php-vio only.
+     *
+     * @internal public so both outcomes are testable on any PHP
+     * @throws \RuntimeException when a window is wanted and php-vio is not loaded
+     */
+    public static function assertWindowBackend(bool $headless, bool $vioLoaded): void
+    {
+        if ($headless || $vioLoaded) {
+            return;
+        }
+        $message = 'PHPolygon needs the php-vio extension ("vio") to open a window, and it is not loaded. '
+            . 'Install it (pie install phpolygon/php-vio, or a release binary) or, for a built game, '
+            . 'add "vio" to php.extensions in build.json. Tests and tools without a window use '
+            . 'new EngineConfig(headless: true).';
+        self::logError($message);
+        throw new \RuntimeException($message);
+    }
+
+    /**
+     * The log lines for renderer options that no longer select anything. Both stay accepted so
+     * existing games keep constructing their config.
+     *
+     * @internal
+     * @return list<string>
+     */
+    public static function ignoredRendererSettings(EngineConfig $config): array
+    {
+        $lines = [];
+        if ($config->useNative3D) {
+            $lines[] = 'EngineConfig::$useNative3D is ignored: there are no native renderers, 3D runs through php-vio';
+        }
+        if ($config->is3D && !in_array($config->renderBackend3D, ['opengl', 'null'], true)) {
+            $lines[] = "EngineConfig::\$renderBackend3D '{$config->renderBackend3D}' is ignored: "
+                . 'php-vio selects the graphics API (EngineConfig::$vioBackend)';
+        }
+        return $lines;
+    }
+
+    /**
      * Create a fully initialized Engine for visual regression testing.
-     * Initializes window, renderer, and fonts — backend-agnostic (VIO or GLFW).
+     * Initializes window, renderer and fonts. A headless config keeps the null renderer.
      */
     public static function initVrt(EngineConfig $config): self
     {
         $engine = new self($config);
 
-        if ($engine->useVio && $engine->window instanceof VioMainWindow) {
+        if ($engine->window instanceof VioMainWindow) {
             $engine->window->initialize($engine->input);
             $engine->renderer2D = new VioRenderer2D(
                 $engine->window->getContext(),
                 $config->textMeasureCacheCap,
                 $config->fontEmSize,
             );
-        } elseif ($engine->input instanceof Input) {
-            $engine->window->initialize($engine->input);
-            $engine->renderer2D = new Renderer2D($engine->window);
         }
 
         // Load engine fonts
@@ -492,10 +511,16 @@ class Engine
     }
 
     /**
-     * Capture the current framebuffer as a GdImage. Backend-agnostic.
+     * Capture the current framebuffer as a GdImage.
+     *
+     * @throws \RuntimeException on a headless engine, which has no framebuffer
      */
     public function captureFramebuffer(): \GdImage
     {
+        if (!$this->window instanceof VioMainWindow) {
+            throw new \RuntimeException('captureFramebuffer() needs a php-vio window; a headless engine has no framebuffer');
+        }
+
         $fbW = $this->window->getFramebufferWidth();
         $fbH = $this->window->getFramebufferHeight();
 
@@ -504,11 +529,7 @@ class Engine
         /** @var positive-int $safeFbH */
         $safeFbH = max(1, $fbH);
 
-        if ($this->useVio && $this->window instanceof VioMainWindow) {
-            $fullImg = self::captureVio($this->window, $safeFbW, $safeFbH);
-        } else {
-            $fullImg = self::captureGL($safeFbW, $safeFbH);
-        }
+        $fullImg = self::captureVio($this->window, $safeFbW, $safeFbH);
 
         $logicalW = max(1, $this->config->width);
         $logicalH = max(1, $this->config->height);
@@ -867,32 +888,6 @@ class Engine
     }
 
     /**
-     * Capture framebuffer via OpenGL glReadPixels.
-     * @param positive-int $fbW
-     * @param positive-int $fbH
-     */
-    private static function captureGL(int $fbW, int $fbH): \GdImage
-    {
-        $size = $fbW * $fbH * 4;
-        $buf = new \GL\Buffer\UByteBuffer(array_fill(0, $size, 0));
-        glReadPixels(0, 0, $fbW, $fbH, GL_RGBA, GL_UNSIGNED_BYTE, $buf);
-        $img = imagecreatetruecolor($fbW, $fbH);
-        for ($y = 0; $y < $fbH; $y++) {
-            for ($x = 0; $x < $fbW; $x++) {
-                $idx = ((($fbH - 1 - $y) * $fbW) + $x) * 4;
-                $r = max(0, min(255, $buf[$idx]));
-                $g = max(0, min(255, $buf[$idx + 1]));
-                $b = max(0, min(255, $buf[$idx + 2]));
-                $color = imagecolorallocate($img, $r, $g, $b);
-                if ($color !== false) {
-                    imagesetpixel($img, $x, $y, $color);
-                }
-            }
-        }
-        return $img;
-    }
-
-    /**
      * Register the game-init callback. The callback runs during the splash so
      * the player sees real progress (advanceSplashTask()) instead of a frozen
      * window.
@@ -1049,53 +1044,26 @@ class Engine
             self::log('VIO backend active: ' . vio_backend_name($this->window->getContext()));
         }
 
-        $nativeBackend = $this->config->is3D && in_array($this->config->renderBackend3D, ['vulkan', 'metal'], true);
-
-        // For native backends (Metal/Vulkan), pump the event loop once so AppKit
-        // completes window layout and sets proper NSView bounds before the renderer
-        // attaches its CAMetalLayer / Vulkan surface.
-        if (!$this->headless && $nativeBackend) {
+        // Games that ask for 'metal' / 'vulkan' get one event pump before the 3D renderer is
+        // built, so AppKit has completed the window layout.
+        if (!$this->headless && $this->config->is3D && in_array($this->config->renderBackend3D, ['vulkan', 'metal'], true)) {
             $this->window->pollEvents();
         }
 
         // Create GPU-backed renderers after window is initialized (need graphics context)
-        if (!$this->headless && $this->config->is3D) {
-            // 'metal' has no native renderer (php-vio's Metal backend replaced
-            // php-metal-gpu), so useNative3D cannot opt out of vio there.
-            $useVioRenderer3D = $this->useVio
-                && $this->window instanceof VioMainWindow
-                && (!$this->config->useNative3D || $this->config->renderBackend3D === 'metal');
-
-            if ($useVioRenderer3D) {
-                $this->renderer3D = new VioRenderer3D(
-                    $this->window->getContext(),
-                    $this->window->getFramebufferWidth(),
-                    $this->window->getFramebufferHeight(),
-                    upscalerProbeCachePath: $this->config->shaderCachePath !== ''
-                        ? $this->config->shaderCachePath . '/upscaler-probe.json'
-                        : '',
-                );
-                // The loop opens the frame after renderer3D->beginFrame(): bind in frameOpened().
-                $this->renderer3D->deferSceneTargetBind();
-                // The adaptive stack only lowers the shading rate where the backend can apply it.
-                \PHPolygon\Rendering\Quality\AdaptiveTierStack::setShadingRateAvailable($this->renderer3D->shadingRateAvailable());
-            } else {
-                // Native renderer path (Vulkan via php-vulkan, OpenGL via
-                // php-glfw). Metal has no standalone renderer any more: vio's
-                // Metal backend IS the macOS 3D path, so 'metal' here means
-                // "vio with the metal backend" and lands in VioRenderer3D above.
-                $this->renderer3D = match ($this->config->renderBackend3D) {
-                    'vulkan' => new VulkanRenderer3D(
-                        $this->window->getFramebufferWidth(),
-                        $this->window->getFramebufferHeight(),
-                        $this->window->getHandle(),
-                    ),
-                    default => new OpenGLRenderer3D(
-                        $this->window->getFramebufferWidth(),
-                        $this->window->getFramebufferHeight(),
-                    ),
-                };
-            }
+        if ($this->config->is3D && $this->window instanceof VioMainWindow) {
+            $this->renderer3D = new VioRenderer3D(
+                $this->window->getContext(),
+                $this->window->getFramebufferWidth(),
+                $this->window->getFramebufferHeight(),
+                upscalerProbeCachePath: $this->config->shaderCachePath !== ''
+                    ? $this->config->shaderCachePath . '/upscaler-probe.json'
+                    : '',
+            );
+            // The loop opens the frame after renderer3D->beginFrame(): bind in frameOpened().
+            $this->renderer3D->deferSceneTargetBind();
+            // The adaptive stack only lowers the shading rate where the backend can apply it.
+            \PHPolygon\Rendering\Quality\AdaptiveTierStack::setShadingRateAvailable($this->renderer3D->shadingRateAvailable());
         }
 
         if (!$this->headless && $this->config->is3D && $this->renderer3D !== null) {
@@ -1107,8 +1075,8 @@ class Engine
         // visible frame already reflects the player's stored preferences.
         $this->graphics->applyToRenderer();
         if ($this->graphics->settings()->vsync !== $this->config->vsync) {
-            // GLFW's swap interval was set with the config value; sync to
-            // the persisted preference now that the GL context exists.
+            // The swapchain was created with the config value; sync to
+            // the persisted preference.
             $this->window->setVsync($this->graphics->settings()->vsync);
         }
         $this->applyRenderFpsCap($this->graphics->settings());
@@ -1128,8 +1096,8 @@ class Engine
             $this->graphics->upscalerCutPoint();
         });
 
-        // Create Renderer2D after window is initialized (needs GL/vio context)
-        if (!$this->headless && $this->useVio && $this->window instanceof VioMainWindow) {
+        // Create Renderer2D after window is initialized (needs the vio context)
+        if ($this->window instanceof VioMainWindow) {
             $vioCtx = $this->window->getContext();
 
             $vioRenderer = new VioRenderer2D($vioCtx, $this->config->textMeasureCacheCap, $this->config->fontEmSize);
@@ -1145,12 +1113,6 @@ class Engine
             }
 
             $this->paintBootFrame();
-        } elseif (!$this->headless && !$nativeBackend) {
-            $this->renderer2D = new Renderer2D($this->window);
-
-            $this->paintBootFrame();
-        } elseif (!$this->headless && $nativeBackend) {
-            $this->renderer2D = new NullRenderer2D($this->config->width, $this->config->height);
         }
 
         self::log('Renderer2D: ' . get_class($this->renderer2D));
@@ -1293,7 +1255,7 @@ class Engine
                     $this->tickEditorSync($dt);
                     PerfProfiler::end();
                 },
-                render: function (float $interpolation) use ($nativeBackend) {
+                render: function (float $interpolation) {
                     $this->frameSpikes?->enter(FrameSpikeRecorder::RENDER);
                     PerfProfiler::begin('engine.render');
                     $this->renderInterpolation = $interpolation;
@@ -1310,7 +1272,7 @@ class Engine
                     }
 
                     // Sync viewport to framebuffer every frame — handles Retina HiDPI and window resize
-                    if ($this->renderer3D !== null && !$nativeBackend) {
+                    if ($this->renderer3D !== null) {
                         $fbW = $this->window->getFramebufferWidth();
                         $fbH = $this->window->getFramebufferHeight();
                         if ($fbW > 0 && $fbH > 0) {
@@ -1361,9 +1323,7 @@ class Engine
                     $this->frameSpikes?->enter(FrameSpikeRecorder::PRESENT);
                     $this->renderer2D->endFrame();
                     PerfProfiler::end();
-                    if (!$nativeBackend) {
-                        $this->window->swapBuffers();
-                    }
+                    $this->window->swapBuffers();
                     $this->frameSpikes?->enter(FrameSpikeRecorder::OTHER);
 
                     $this->input->endFrame();
@@ -1398,7 +1358,7 @@ class Engine
                     PerfProfiler::end();
                     $this->frameSpikes?->enter(FrameSpikeRecorder::OTHER);
                 },
-                render: function (float $interpolation) use ($nativeBackend) {
+                render: function (float $interpolation) {
                     $this->frameSpikes?->enter(FrameSpikeRecorder::RENDER);
                     PerfProfiler::begin('engine.render');
                     $this->renderInterpolation = $interpolation;
@@ -1415,7 +1375,7 @@ class Engine
                     }
 
                     // Sync viewport to framebuffer every frame — handles Retina HiDPI and window resize
-                    if ($this->renderer3D !== null && !$nativeBackend) {
+                    if ($this->renderer3D !== null) {
                         $fbW = $this->window->getFramebufferWidth();
                         $fbH = $this->window->getFramebufferHeight();
                         if ($fbW > 0 && $fbH > 0) {
@@ -1466,9 +1426,7 @@ class Engine
                     $this->frameSpikes?->enter(FrameSpikeRecorder::PRESENT);
                     $this->renderer2D->endFrame();
                     PerfProfiler::end();
-                    if (!$nativeBackend) {
-                        $this->window->swapBuffers();
-                    }
+                    $this->window->swapBuffers();
                     $this->frameSpikes?->enter(FrameSpikeRecorder::OTHER);
 
                     $this->input->endFrame();
@@ -1702,7 +1660,7 @@ class Engine
 
     /**
      * Resolve the engine font directory. When running inside a PHAR,
-     * fonts are extracted to the filesystem because NanoVG (C library)
+     * fonts are extracted to the filesystem because php-vio (C library)
      * cannot read phar:// stream paths.
      */
     private function resolveEngineFontDir(): ?string
@@ -1816,10 +1774,9 @@ class Engine
      *  - Safe to call from inside a generator-based `onInit` (the
      *    cooperative init pattern). The callback runs synchronously within
      *    the current chunk; no `yield` is required.
-     *  - On backends without offscreen support (NanoVG/GLFW fallback,
-     *    `NullRenderer2D`, GD test renderer) the callback still runs so glyph
-     *    paths are exercised, but the offscreen redirect is a no-op. Callers
-     *    on those backends accept a brief flash; vio is the shipping path.
+     *  - On renderers without offscreen support (`NullRenderer2D`, GD test
+     *    renderer) the callback still runs so glyph paths are exercised, but
+     *    the offscreen redirect is a no-op.
      *
      * @param callable $renderFn fn(): void — draws one or more frames using
      *                            `$engine->renderer2D->beginFrame()/endFrame()`.
@@ -1842,7 +1799,7 @@ class Engine
         // beginFrame()/endFrame() calls inside $renderFn route into a private
         // VioRenderTarget that is released in endOffscreenFrame(). On other
         // backends this is a no-op and the callback renders against the
-        // default surface (a brief flash on GLFW, no effect headless).
+        // default surface (no effect headless).
         $renderer = $this->renderer2D;
         $renderer->beginOffscreenFrame($fbW, $fbH);
 
@@ -2710,34 +2667,15 @@ class Engine
         $parts = [];
         $parts[] = match (true) {
             $this->renderer2D instanceof VioRenderer2D => 'Vio 2D (' . ucfirst($this->getVioBackendName()) . ')',
-            $this->renderer2D instanceof Renderer2D => 'OpenGL 2D',
             default => null,
         };
         if ($this->renderer3D !== null) {
             $parts[] = match (true) {
                 $this->renderer3D instanceof VioRenderer3D => 'Vio 3D (' . ucfirst($this->getVioBackendName()) . ')',
-                $this->renderer3D instanceof VulkanRenderer3D => 'Vulkan',
-                $this->renderer3D instanceof OpenGLRenderer3D => 'OpenGL 3D ('
-                    . $this->renderer3D->capabilities()->major . '.'
-                    . $this->renderer3D->capabilities()->minor . ')',
                 default => null,
             };
         }
         return implode(' · ', array_filter($parts));
-    }
-
-    /**
-     * Capabilities of the active standalone OpenGL context (version + feature
-     * tier), or null when the 3D backend is not the standalone GL renderer
-     * (Vio / Vulkan / Metal / headless). Games can use this to gate features
-     * that only exist on newer GL contexts.
-     */
-    public function glFeatureTier(): ?\PHPolygon\Rendering\GlCapabilities
-    {
-        if ($this->renderer3D instanceof OpenGLRenderer3D) {
-            return $this->renderer3D->capabilities();
-        }
-        return null;
     }
 
     private function getVioBackendName(): string

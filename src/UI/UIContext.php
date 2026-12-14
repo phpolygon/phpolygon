@@ -29,7 +29,7 @@ use PHPolygon\UI\TextEdit\TextEditModel;
  * Immediate-mode UI context.
  *
  * Provides widget methods that return interaction results immediately.
- * Renders via the engine's Renderer2D (NanoVG). Input is read from
+ * Renders via the engine's Renderer2D. Input is read from
  * the engine's Input class and suppressed while the UI is hovered.
  */
 class UIContext

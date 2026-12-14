@@ -71,8 +71,8 @@ Storage layout:
 
 The hardware fingerprint is intentionally coarse - it cannot capture
 the GPU itself before a GL context exists. Refine it after window
-initialisation by calling `updateHardwareFingerprintFromGl()` with the
-strings returned by `glGetString(GL_VENDOR)` / `GL_RENDERER`.
+initialisation by calling `updateHardwareFingerprintFromGl()` with the GPU's
+vendor and renderer strings (`vio_backend_info()`).
 
 ---
 
@@ -369,17 +369,14 @@ applied when the window opens, i.e. after a restart.
 
 ## Pitfalls
 
-- **Render scale is honoured by every backend.** MSAA is wired into
-  OpenGL and Vio (multisample target + resolve); on Vio
-  `capabilities()->msaa` reports whether the active php-vio backend has
-  multisampled render targets. The standalone Vulkan renderer owns its
-  own multisample image attachment and re-probes the supported sample
-  count per context. MSAA may silently fall back to single-sample on
+- **Render scale is honoured by every backend.** MSAA uses a multisample
+  target plus resolve; `capabilities()->msaa` reports whether the active
+  php-vio backend has multisampled render targets. MSAA may silently fall back to single-sample on
   backends / drivers that reject the requested sample count - a single
   STDERR diagnostic is logged once per process, but no error is raised.
 - **Hardware fingerprints are coarse.** Two machines with identical OS /
   arch will hash the same until you call `updateHardwareFingerprintFromGl()`
-  after the GL context is current. Most games can skip that refinement -
+  after the window exists. Most games can skip that refinement -
   the worst case is one missed "you upgraded your GPU, want to recalibrate?"
   prompt.
 - **Adaptive mode does not touch `TextureQuality` or `MeshLodTier`.** Those
@@ -562,11 +559,9 @@ roughness; flakes are jittered tangent-space normal perturbations.
 
 ### Camera-following shadow
 
-`ShadowMapRenderer::updateLightMatrix(direction, cameraTarget)` accepts
-an optional camera centre. When supplied the shadow frustum follows the
-camera and is texel-snapped to the shadow-map grid. Required for stable
-open-world shadows. The Vio renderer centres its three shadow cascades
-on the camera position of the frame.
+The renderer centres its three shadow cascades on the camera position of
+the frame and texel-snaps them to the shadow-map grid, which keeps open-world
+shadows stable.
 
 ### Area lights (`AreaLightHelper`)
 
@@ -599,37 +594,12 @@ atlases are deliberately out of the first cut.
 Quality enum with three tiers (`Off`, `Low`, `High`) bound to a
 `u_ssr_intensity` uniform consumed by every backend's mesh shader.
 
-On the **OpenGL backend** the engine ships a real composite pass
-(`OpenGLSsrPass`):
-
-- `OpenGLOffscreenTarget` exposes the resolved depth attachment as a
-  sampleable texture (`depthTextureId()`).
-- The pass reconstructs world position from the depth sample, world
-  normal from screen-space derivatives, and ray-marches the
-  reflection vector for 24 steps. A hit blends the sampled scene
-  colour into the output; a miss falls back to the standard wetness
-  IBL lobe.
-- SSR and FXAA are mutually exclusive in the present pipeline (FXAA
-  would need a temp render target to break the read/write cycle).
-
 On the **Vio renderer** the `Low` and `High` tiers run a ray-marched pass
 against the G-buffer and the HDR scene colour on Direct3D 11 / 12, Vulkan
 and Metal. With the tier `Off`, and on php-vio's OpenGL backend, the same
 `u_ssr_intensity` uniform amplifies the wetness IBL contribution instead.
 
 ### Temporal anti-aliasing (`AntiAliasing::Taa`)
-
-OpenGL ships a real TAA pass (`OpenGLTaaPass`):
-
-- `TaaJitter::offset()` produces Halton(2,3) sub-pixel offsets each
-  frame; `OpenGLRenderer3D::jitteredProjection()` adds the offset to
-  the projection matrix's NDC translation entries before upload.
-- The pass owns a private FBO + colour history texture, blends the
-  current jittered frame against history with neighbourhood clamping
-  (3x3 AABB) to suppress ghosting, then blits the composite into the
-  history target for the next frame.
-- TAA and SSR are mutually exclusive (TAA needs the resolved colour
-  as input, SSR writes directly to the backbuffer).
 
 The Vio renderer resolves TAA with `VioTaaPass` (jittered projection,
 motion vectors, reprojected and clipped history; the same pass upsamples

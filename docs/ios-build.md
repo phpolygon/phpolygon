@@ -8,7 +8,7 @@ UIKit/Metal wrapper and builds the bundle with Xcode.
 | | Desktop (macos/linux/windows) | iOS |
 |---|---|---|
 | PHP runtime | phpmicro `micro.sfx` + PHAR | `libphp.a` embed, statically linked |
-| Renderer surface | GLFW window | `CAMetalLayer` in a `UIView` |
+| Renderer surface | php-vio window | `CAMetalLayer` in a `UIView` |
 | Input | mouse/keyboard | `UITouch` → mouse emulation |
 | Resources | sidecar next to binary | folded into the read-only app bundle |
 | Toolchain | `phpolygon build` only | `phpolygon build` + Xcode + xcodegen |

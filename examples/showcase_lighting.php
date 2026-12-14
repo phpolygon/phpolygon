@@ -1,7 +1,7 @@
 <?php
 
 /**
- * PHPolygon — OpenGL lighting showcase
+ * PHPolygon — lighting showcase
  *
  * A single box lit by three coloured point lights that orbit around it at
  * different speeds and heights. Demonstrates AddPointLight and dynamic scenes.
@@ -10,7 +10,7 @@
  *   Green light — medium orbit, mid altitude
  *   Blue light  — slow orbit, high altitude
  *
- * Run: php examples/opengl_lighting.php
+ * Run: php examples/showcase_lighting.php
  */
 
 declare(strict_types=1);
@@ -36,11 +36,10 @@ use PHPolygon\System\Camera3DSystem;
 use PHPolygon\System\Renderer3DSystem;
 
 $engine = new Engine(new EngineConfig(
-    title:           'PHPolygon — OpenGL lighting',
+    title:           'PHPolygon — lighting',
     width:           1280,
     height:          720,
     is3D:            true,
-    renderBackend3D: 'opengl',
 ));
 
 $time = 0.0;

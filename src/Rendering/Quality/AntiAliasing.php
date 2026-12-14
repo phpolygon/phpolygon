@@ -36,8 +36,7 @@ enum AntiAliasing: string
      * Temporal AA: per-frame sub-pixel jitter on the projection, motion
      * vectors and a reprojected, neighbourhood-clipped history. The vio
      * renderer resolves it with {@see \PHPolygon\Rendering\PostProcess\VioTaaPass}
-     * (the same pass upsamples for {@see Upscaler::Taau}); the OpenGL
-     * renderer with {@see \PHPolygon\Rendering\PostProcess\OpenGLTaaPass}.
+     * (the same pass upsamples for {@see Upscaler::Taau}).
      * Where a renderer cannot run it ({@see GraphicsCapabilities::$temporalAntiAliasing})
      * it falls back to FXAA via {@see fallback()}.
      */

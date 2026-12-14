@@ -33,7 +33,7 @@ class NullWindow extends Window
 
     public function initialize(InputInterface $input): void
     {
-        // No GLFW, no GL context — just mark as ready
+        // No display, no graphics context: nothing to open
     }
 
     public function shouldClose(): bool

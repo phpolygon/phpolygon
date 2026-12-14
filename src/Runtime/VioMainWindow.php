@@ -401,9 +401,8 @@ class VioMainWindow extends Window
     }
 
     /**
-     * Toggle vsync. Vio exposes vio_set_vsync(); when not present we fall
-     * through to the GLFW-based parent implementation, which is a no-op
-     * for vio-managed windows.
+     * Toggle vsync. Vio exposes vio_set_vsync(); without it only the flag
+     * changes.
      */
     public function setVsync(bool $vsync): void
     {

@@ -1,6 +1,6 @@
 ---
 name: vrt
-description: PHPolygon Visual Regression Testing (VRT) & Test-Infrastruktur — 2D-Pixel-Snapshots (GdRenderer2D), Headless-3D-CommandList-Tests (NullRenderer3D), native 3D-Pixel-VRT (VioRenderer3D renderToImage), Docker-OpenGL-Versionsmatrix, GameTestCase fuer Spiele, Snapshot-Workflow. Nutze diesen Skill bei jeder Aenderung an Tests, Snapshots, VRT-Infrastruktur oder wenn Rendering visuell abgesichert werden soll.
+description: PHPolygon Visual Regression Testing (VRT) & Test-Infrastruktur — 2D-Pixel-Snapshots (GdRenderer2D), Headless-3D-CommandList-Tests (NullRenderer3D), native 3D-Pixel-VRT (VioRenderer3D renderToImage), GameTestCase fuer Spiele, Snapshot-Workflow. Nutze diesen Skill bei jeder Aenderung an Tests, Snapshots, VRT-Infrastruktur oder wenn Rendering visuell abgesichert werden soll.
 ---
 
 # Skill: Visual Regression Testing (VRT) & Test-Infrastruktur
@@ -117,20 +117,6 @@ Regeln & Grenzen:
   bevorzugt strukturelle Asserts (Ecke = Clear, Zentrum = Geometrie) wo moeglich.
 - Beispiel: `tests/Rendering/VioRenderToImageTest.php`.
 
-## Docker-OpenGL-Versionsmatrix (GL 3.0–4.6, GPU-frei)
-
-Der Standalone-php-glfw-Backend wird ueber Mesa `llvmpipe` + Xvfb gegen **jede**
-GL-Version geprueft (`MESA_GL_VERSION_OVERRIDE` erzwingt sie pro Stufe):
-
-```sh
-docker build -f .docker/gl.Dockerfile -t phpolygon-gl .
-docker run --rm -v "$(pwd)":/app -w /app phpolygon-gl .docker/gl-matrix.sh
-```
-
-Validiert Context-Erzeugung, `#version`-Injektion (150 core / 140 / 130),
-Shader-Compile und Instancing-Fallback auf 3.0/3.1/3.3/4.1/4.6. Mesas strenger
-GLSL-Compiler findet Portabilitaets-Bugs, die GPU-Treiber schlucken.
-
 ## Deterministische 2D-Snapshots im Alpine-Container
 
 FreeType/libgd sind pro OS unterschiedlich → committete Snapshots im gepinnten
@@ -149,8 +135,8 @@ docker run --rm -v "$(pwd)":/app -w /app phpolygon-vrt \
 | Job | Prueft |
 |-----|--------|
 | `tests` | PHPUnit (ohne `font-vrt`) auf ubuntu + macOS |
-| `tests-gpu` | php-glfw + xvfb, PHPUnit mit GPU |
-| `gl-matrix` | OpenGL-Versionsmatrix 3.0–4.6 (Mesa) |
+| `vio-shaders` | Shader-Bildtests auf vio (Mesa OpenGL + lavapipe) |
+| `vrt-vio` | volle Suite gegen php-vio (Mesa) |
 | `vrt` | Alpine-Container: `tests/Testing/` inkl. Fonts + Snapshot-Drift-Check |
 
 **Snapshot-Drift-Check faellt** wenn committete Snapshots veralten → im Alpine-

@@ -23,7 +23,6 @@ final class FoliageShaderConsistencyTest extends TestCase
         return [
             'vio mesh3d.vert' => (string) file_get_contents(self::DIR . 'vio/mesh3d.vert.glsl'),
             'vio gbuffer.vert' => (string) file_get_contents(self::DIR . 'vio/gbuffer.vert.glsl'),
-            'gl mesh3d.vert' => (string) file_get_contents(self::DIR . 'mesh3d.vert.glsl'),
         ];
     }
 
@@ -73,10 +72,6 @@ final class FoliageShaderConsistencyTest extends TestCase
         $vio = (string) file_get_contents(__DIR__ . '/../../src/Rendering/VioRenderer3D.php');
         foreach (["'u_two_sided'", "'u_foliage_wind'", "'u_wind_flutter'", "'u_foliage_tufts'", "'u_foliage_motion'", "'u_foliage_fade'"] as $u) {
             self::assertGreaterThanOrEqual(2, substr_count($vio, $u), "VioRenderer3D sets {$u} for forward and G-buffer");
-        }
-        $gl = (string) file_get_contents(__DIR__ . '/../../src/Rendering/OpenGLRenderer3D.php');
-        foreach (["'u_foliage_wind'", "'u_wind_flutter'", "'u_foliage_tufts'", "'u_foliage_motion'", "'u_foliage_fade'"] as $u) {
-            self::assertStringContainsString($u, $gl);
         }
     }
 }

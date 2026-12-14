@@ -506,7 +506,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
      * uploadShadowUniforms() for the binding logic.
      */
     private ?VioRenderTarget $dummyShadowTarget = null;
-    /** Per-cascade ortho-box half-extents (matches OpenGLRenderer3D). */
+    /** Per-cascade ortho-box half-extents. */
     private const CASCADE_ORTHO_SIZES = [15.0, 50.0, 150.0];
     private const SHADOW_MAP_RESOLUTION = 2048;
 

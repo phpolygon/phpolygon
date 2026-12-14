@@ -33,6 +33,11 @@ class BuildConfigTest extends TestCase
         $this->assertSame($this->tempDir, $config->projectRoot);
     }
 
+    public function testTheDefaultExtensionsNameTheGraphicsExtensionTheEngineNeeds(): void
+    {
+        $this->assertSame(['vio', 'mbstring', 'zip', 'phar'], BuildConfig::load($this->tempDir)->phpExtensions);
+    }
+
     public function testReadsNameFromComposerJson(): void
     {
         file_put_contents($this->tempDir . '/composer.json', json_encode([
@@ -69,12 +74,12 @@ class BuildConfigTest extends TestCase
     public function testBuildJsonPhpExtensions(): void
     {
         file_put_contents($this->tempDir . '/build.json', json_encode([
-            'php' => ['extensions' => ['glfw', 'mbstring', 'vulkan']],
+            'php' => ['extensions' => ['vio', 'mbstring', 'gd']],
         ]));
 
         $config = BuildConfig::load($this->tempDir);
 
-        $this->assertSame(['glfw', 'mbstring', 'vulkan'], $config->phpExtensions);
+        $this->assertSame(['vio', 'mbstring', 'gd'], $config->phpExtensions);
     }
 
     public function testBuildJsonPhpIni(): void

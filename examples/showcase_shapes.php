@@ -1,12 +1,12 @@
 <?php
 
 /**
- * PHPolygon — OpenGL shapes showcase
+ * PHPolygon — shapes showcase
  *
  * All built-in procedural geometry generators in one scene:
  *   Box · Sphere · Cylinder · Wedge · Plane (ground)
  *
- * Run: php examples/opengl_shapes.php
+ * Run: php examples/showcase_shapes.php
  */
 
 declare(strict_types=1);
@@ -35,11 +35,10 @@ use PHPolygon\System\Camera3DSystem;
 use PHPolygon\System\Renderer3DSystem;
 
 $engine = new Engine(new EngineConfig(
-    title:           'PHPolygon — OpenGL shapes',
+    title:           'PHPolygon — shapes',
     width:           1280,
     height:          720,
     is3D:            true,
-    renderBackend3D: 'opengl',
 ));
 
 $engine->onInit(function () use ($engine): void {

@@ -7,7 +7,7 @@ namespace PHPolygon\Rendering\Quality;
 /**
  * Shadow map resolution tier. Off disables the shadow pass entirely.
  *
- * The numeric resolution() value drives ShadowMapRenderer's depth-texture
+ * The numeric resolution() value drives the shadow map's depth-texture
  * size. Doubling resolution quadruples the shadow-pass cost, so this is
  * one of the most impactful settings for low-end hardware.
  */

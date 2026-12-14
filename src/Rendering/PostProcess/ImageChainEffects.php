@@ -14,7 +14,7 @@ use PHPolygon\Rendering\Effects\ReducedMotion;
 
 /**
  * Register entries of the image chain's parts ({@see ImageLook}). They work on the finished
- * image, so ShaderQuality::Unlit shows them the same; the GL family has none. The tier is the
+ * image, so ShaderQuality::Unlit shows them the same. The tier is the
  * lowest at which a game would normally switch the part on; the look decides, not the tier.
  * The Engine registers them at start-up; a game entry of the same name wins.
  */

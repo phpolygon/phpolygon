@@ -11,7 +11,7 @@ use PHPolygon\Rendering\Color;
  * The visible beam of a spot light (see {@see \PHPolygon\Component\LightCone}): light
  * the air scatters toward the viewer inside a cone, added over the opaque scene before
  * the transparent pass. Usually emitted by {@see \PHPolygon\System\LightConeSystem};
- * the vio renderer draws it, the GL family and native Vulkan ignore it.
+ * the vio renderer draws it.
  *
  * `$color * $intensity` is the scattered radiance per metre at the apex: the light's
  * colour and intensity times the cone's density (and its distance fade).

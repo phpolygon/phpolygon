@@ -13,24 +13,15 @@ no external 3D modelling tools (Blender, Maya, etc.) and no imported model files
 (.fbx, .obj, .gltf) are part of the workflow. Geometry is generated procedurally
 from PHP code.
 
-Render backends:
-- **2D:** php-vio (primary) or OpenGL via php-glfw / NanoVG (fallback)
-- **3D:** php-vio, Vulkan via php-vulkan, Metal via MoltenVK, or OpenGL via
-  php-glfw — all behind a unified `Renderer3DInterface` / `RenderCommandList`
+Render backend: php-vio, for window, input, audio, 2D, 3D and textures, behind `Renderer2DInterface` and
+`Renderer3DInterface` / `RenderCommandList`. A windowed engine needs the extension; without it the constructor
+throws a `RuntimeException` that names it (`Engine::assertWindowBackend()`). A headless engine runs without it.
 
-The OpenGL (php-glfw) backend is not pinned to a single GL version. The window
-probes a context ladder from 4.6 down to a **GL 3.0 floor** (see
-`GlCapabilities` + `Window::createOpenGLWindow()`); GLSL is authored at
-`150 core` and the `#version` directive is rewritten per detected context
-(150 core / 140 / 130). Features above the obtained tier degrade automatically:
-GPU instancing (core since GL 3.3) falls back to per-instance CPU draws, and the
-off-screen post-process chain (render-scale, MSAA resolve, FXAA/TAA/SSR) is
-disabled below GL 3.3.
-
-The engine auto-detects php-vio at startup. When available, it provides the window,
-input, audio, 2D renderer, 3D renderer, and texture manager through a single
-unified backend. When php-vio is not loaded, the engine falls back to php-glfw
-(2D/3D) or php-vulkan (3D).
+The legacy paths are gone (breaking change): the standalone OpenGL renderer and its passes, the NanoVG `Renderer2D`,
+`VulkanRenderer3D`, both php-glfw audio backends, `GlCapabilities` / `Engine::glFeatureTier()` and every use of
+php-glfw and php-vulkan. `EngineConfig::$useNative3D` and `$renderBackend3D` stay accepted for existing games:
+`useNative3D: true` and any `renderBackend3D` other than `'opengl'` / `'null'` write one log line and select nothing
+(`Engine::ignoredRendererSettings()`). The graphics API is `$vioBackend`.
 
 Games are built in separate repositories and require `phpolygon/phpolygon`
 via Composer.
@@ -148,8 +139,8 @@ peak +434.8 -> +331.6 MB, heap during `onLoad` +433.4 -> +327.6 MB (3 runs each,
 ### Render interface: Layered
 - `RenderContextInterface` — base: `beginFrame()`, `endFrame()`, `clear()`,
   `setViewport()`
-- `Renderer2DInterface extends RenderContextInterface` — 2D backend (VioRenderer2D or NanoVG Renderer2D)
-- `Renderer3DInterface extends RenderContextInterface` — 3D backend (Vio, Vulkan, Metal, or OpenGL)
+- `Renderer2DInterface extends RenderContextInterface` — 2D backend (VioRenderer2D, NullRenderer2D, GD for tests)
+- `Renderer3DInterface extends RenderContextInterface` — 3D backend (VioRenderer3D or NullRenderer3D)
 
 `Renderer3DInterface` is driven by a **RenderCommandList** from day one. PHP builds
 the command list; the backend executes it. This keeps game code fully backend-agnostic:
@@ -160,13 +151,12 @@ Game Code / Scene
 RenderCommandList        ← pure PHP data, no GPU calls
       ↓  (executed by)
 ┌───────────────┬──────────────────┬──────────────────┬──────────────────┬──────────────────┐
-VioRenderer3D   OpenGLRenderer3D   VulkanRenderer3D   NullRenderer3D
-(primary)       (fallback)         (native Vulkan)    (headless/tests)
+VioRenderer3D                      NullRenderer3D
+(windowed)                         (headless/tests)
 ```
 
 **Do not design `Renderer3DInterface` around the OpenGL state-machine model.**
-The OpenGL 3D backend *emulates* command buffers — it iterates the command list
-and issues the necessary GL calls internally. Vulkan natively maps to this model.
+A backend consumes the command list; it never exposes GPU state to the game.
 
 ### RenderCommandList — available commands
 
@@ -192,7 +182,7 @@ Commands are appended to `RenderCommandList` during the scene tick. The
 
 **Shader animation time (`u_time`)** follows the simulated time, not the frame
 count: the engine sums every update step and passes it to renderers that
-implement `AnimationClockInterface` (Vio, OpenGL, Null) before `beginFrame()`.
+implement `AnimationClockInterface` (Vio, Null) before `beginFrame()`.
 Never advance animation time by a constant per rendered frame - water and
 vertex animation would run 2.4x too fast at 144 fps. Screenshot tests pin it with
 `Engine::setAnimationTime()`; an undriven renderer falls back to 1/60 s per frame.
@@ -272,30 +262,16 @@ shader does not declare are silently ignored — a minimal shader only needs
 `u_model`, `u_view`, `u_projection`, and `u_use_instancing`.
 
 ### GPU backends
-| Backend | Status | Target |
-|---|---|---|
-| php-vio (2D + 3D unified) | **Primary** | All platforms when php-vio is loaded. vio internally dispatches to Metal (macOS), D3D11/D3D12 (Windows), Vulkan, or OpenGL via `vio_create('auto', ...)` |
-| OpenGL via php-glfw (2D/NanoVG) | Fallback | 2D games when php-vio unavailable (GL 3.0–4.6 ladder) |
-| OpenGL via php-glfw (3D) | Fallback | 3D games when php-vio unavailable (GL 3.0–4.6 ladder, feature-tiered) |
-| Vulkan via php-vulkan | Standalone | 3D native Vulkan backend, used when vio is not loaded |
+php-vio is the only graphics backend. It dispatches to Metal (macOS), D3D11 / D3D12 (Windows), Vulkan or OpenGL via
+`vio_create('auto', ...)`. php-metal-gpu / `MetalRenderer3D`, `VulkanRenderer3D` and the php-glfw renderers were
+retired; native code belongs in php-vio.
 
-vio is the production path on every platform — on macOS vio's own Metal backend
-(php-metal-gpu / `MetalRenderer3D` were retired once it reached parity). The standalone
-Vulkan / OpenGL backends exist for environments where vio is unavailable (older PHP
-builds, CI without GPU, headless tooling) or when a game explicitly opts into a native
-backend via `EngineConfig::$useNative3D`. When extending the renderer (new
-features, post-effects, render-target work), prioritise VioRenderer3D first
-because it reaches all GPUs including D3D11 / D3D12.
-
-D3D11 and D3D12 are reached exclusively through vio - there is no standalone
-D3D backend class. vio's runtime backend can be inspected via `vio_backend_name($ctx)`,
+vio's runtime backend can be inspected via `vio_backend_name($ctx)`,
 which returns `'metal'`, `'d3d11'`, `'d3d12'`, `'vulkan'`, or `'opengl'`. Backend-specific
 quirks (like the Y-flipped render-target convention on D3D) live in VioRenderer3D
 behind a `vio_backend_name()` switch.
 
-The engine selects the backend automatically at startup:
-1. If `extension_loaded('vio')` → Vio backends for window, input, audio, 2D, 3D, textures
-2. Otherwise → GLFW window/input, NanoVG 2D, OpenGL/Vulkan/Metal 3D (per `renderBackend3D` config)
+The engine wires the backends at startup: headless = null window, renderers and input; otherwise the vio ones.
 
 ### VioRenderer3D scene passes — forward vs. MRT
 
@@ -319,7 +295,7 @@ Vulkan, Metal (`screenSpaceEffectsSupported()`). Up to v0.93.0 they were gated t
 drew the wetness surrogate and an LDR target. SSAO runs on the same backends since v0.96.3 (`VioRenderer3D::SSAO_BACKENDS`,
 `ssaoRunsOn()`, pinned by `VioSsaoBackendsTest`; up to v0.96.1 Direct3D only, `PHPOLYGON_SSAO=1` / `=0` forces it on / off).
 Their flips come from `BackendConventions`, their depth is linear view depth from the G-buffer, so the stored depth convention
-plays no part. The OpenGL backend keeps the surrogates. `PHPOLYGON_VIO_PARITY=0` restores the Direct3D-only gate for A/B images.
+plays no part. php-vio's OpenGL backend keeps the surrogates. `PHPOLYGON_VIO_PARITY=0` restores the Direct3D-only gate for A/B images.
 The parity test measures centre and size of each effect against D3D12 numbers written into the test.
 - **SSAO filters the G-buffer in the shader** on every SSAO backend (`ssaoFiltersInShader()`, `SSAO_SHADER_FILTER_BACKENDS`,
   `u_filter_in_shader` in `ssao.frag`: four `texelFetch`, float weights). Every tap of the pass lands between G-buffer texels
@@ -421,8 +397,7 @@ not the old one and not nowhere.
 **Transparency** (material `alpha < 1`; `VioRendererTransparencyTest`, `TransparentDrawSorterTest`):
 - Only the opaque pass writes depth. The transparent pipelines (`transparent`, `transparent_water`,
   forward and MRT) test against the opaque depth and never write it, so a pane drawn first does not
-  hide water, the far face of a glass box or a submerged pane drawn after it. The OpenGL backend
-  does the same (`glDepthMask(false)`).
+  hide water, the far face of a glass box or a submerged pane drawn after it.
 - Order is set once per frame by `Rendering\TransparentDrawSorter` (called by `Renderer3DSystem::render()`
   over the WHOLE list, so particles and instanced batches from other systems join): stable back to
   front by the view depth of the nearest point of each draw's world AABB, camera = the list's last
@@ -439,7 +414,7 @@ not the old one and not nowhere.
   over the near one). The transparent pass therefore draws every mesh that is not flat and one-sided
   twice, `VIO_CULL_FRONT` (far faces) then `VIO_CULL_BACK` (near faces); a flat one-sided mesh
   (`MeshData::facesOneWay()`, by winding, cached per registry version – panes, quads, particles,
-  water planes) keeps one unculled draw. The OpenGL backend does the same with `glCullFace`. Winding
+  water planes) keeps one unculled draw. Winding
   must be CCW-outward for transparent closed meshes; a mesh with flipped winding layers inside out
   (it never disappears).
 - Runs of identical panes: `Renderer3DSystem::$batchTransparentRuns = true` (default false) merges, AFTER the
@@ -634,7 +609,7 @@ pattern is flat on both backends; at ~1e4 it still works (measured, same scene).
 anisotropy, KTX2 container) — never decode the file a second time for 3D.
 
 **Albedo filter per material** (`Material::$mipBias`, `$anisotropy`, `withTextureFilter()`; `VioMaterialTextureFilterTest`). Vio mesh
-shader only (GL family: none). php-vio bakes a texture's sampler at creation (one anisotropy per texture, no per-bind state), so both
+shader only. php-vio bakes a texture's sampler at creation (one anisotropy per texture, no per-bind state), so both
 work in the shader: `mipBias` adds levels to the `textureGrad` gradients (with `u_mip_bias` of temporal upscaling), `anisotropy` above
 the player's setting takes `ceil(material / setting)` taps, at most 16, along the footprint's long axis in texels (`sampleAlbedoTexture()`),
 each with the hardware filter over its share. Default 0 / 0 is the one-tap path: frames byte for byte those of v0.96.1. Measured 2026-11-03,
@@ -651,7 +626,7 @@ correlation 0.73 -> 0.87; setting 4x 23.0 -> 24.1, 0.83 -> 0.86.
   follows the textured values; the forward-path `gbuffer.frag` (SSR reflectivity with MSAA or without MRT) and the
   ray-traced hit materials still read the constants.
 - Emission: RGB multiplies `$emission` (which stays the colour / strength factor). Where it cannot be sampled (map not
-  available, texture missing, a `SetShader` override such as `unlit`, the OpenGL renderer) the material emits nothing.
+  available, texture missing, a `SetShader` override such as `unlit`) the material emits nothing.
 - Detail normal: tiled `$detailNormalScale` times per UV unit, bent over the surface's normal including `$normalTexture`
   and normal patterns; not in the Lite tier. The texture has to repeat (file or KTX2; `loadRgba()` plates are clamped).
   All maps read the mesh UV (no triplanar, no flipbook cells).
@@ -683,7 +658,7 @@ php-vio >= 2.48 with `VIO_FEATURE_TEXTURE_SRGB`, probed per context by `VioTextu
   untouched. `$albedoSrgb` covers `$albedoTexture`, the per-instance `DrawMeshInstanced::$albedoTextures` drawn with the
   material (bound and bindless) and the skinned cut-out shadow; `$emissionSrgb` covers `$emissionTexture`. Normal, ORM,
   detail normal, VAT, ocean and snippet textures are data and always read as stored. Default off: the frames are those of
-  before, byte for byte. Without the feature, and in `OpenGLRenderer3D` (php-glfw) and `VulkanRenderer3D`, the flags change
+  before, byte for byte. Without the feature the flags change
   nothing.
 - **An sRGB upload is its own GPU texture**, cached apart from the linear one under the same id, so one file can be a
   colour map of one material and data of another. It is never registered with the 2D renderer (2D draws stored values into
@@ -757,8 +732,7 @@ alone is the cost: Intel UHD 630, D3D12, 1280x720, 1024 instanced draws / 65 536
 rotating order, 2026-11-27): Full 372.7, Lite 3.6, Unlit 3.5 (Lite with 8 lights 3.6); with MRT + SSAO Medium 379.9 / 12.7 / (Unlit never takes MRT) 3.6;
 Vulkan 254.2 / 11.2 / 4.8; Full with `PHPOLYGON_LIGHT_GRID=0` 3.4 (MRT + SSAO 35.3). RTX 2080 D3D12 is not fill-bound there: 0.49 / 0.49 / 0.50
 (MRT + SSAO 2.11 / 0.83 / 0.30; 4K: Full 2.71, without the grid 2.11, Lite 2.71, Unlit 2.07). The sun shadow pass (about 28 ms on the UHD in this
-scene) is the same in every tier. Only the vio renderers apply Lite (the GL family and native Vulkan draw Full, so the adaptive
-Full -> Lite step does nothing there); Metal is untested. `AdaptiveTierStack` steps Full -> Lite -> Unlit.
+scene) is the same in every tier. Metal is untested. `AdaptiveTierStack` steps Full -> Lite -> Unlit.
 
 **Light grid gate** (`Rendering\Lighting\LightGridGate`, `ProcModeShaderRegistry::NOGRID_VARIANT`, `VioLightGridGateTest`, `VioBindlessWithoutGridTest`).
 The Full mesh program declares the light grid's three storage buffers, and a fragment shader that touches a storage buffer (a UAV on Direct3D) loses
@@ -808,12 +782,10 @@ program and frame. No declaration, no upload.
   program has room for 1 (`samplerBudget()`), a program without `ShaderPath::ProbeGi` for 4; `declareSampler()` takes
   the programs that should have it, `assertSamplerBudget()` checks at `warmShaders()`. Slots 12..15 (`FIRST_SAMPLER_SLOT`).
 - A declared sampler is always bound: white without a texture, because an unbound one reads an empty SRV on D3D12. Only
-  `sampler2D`, resolved through the texture manager. The GL family gets the uniforms (set at the command, like `SetFog`)
-  but no samplers: a look that samples one registers a GL branch without it. Native Vulkan ignores both commands.
+  `sampler2D`, resolved through the texture manager.
 
 **Fullscreen pass chain** (`PostProcess\FullscreenPass`, `FullscreenPassRegistry`, `PostStage`; `FullscreenPassRegistryTest`,
-`VioFullscreenPassTest`). A game adds passes to the image chain without touching the renderer. Vio backend only: the GL and
-native Vulkan renderers do not run them, and a pass that is off, misses a feature, cannot compile or needs a depth the frame
+`VioFullscreenPassTest`). A game adds passes to the image chain without touching the renderer. A pass that is off, misses a feature, cannot compile or needs a depth the frame
 does not have leaves the frame as if it did not exist (same bytes, no target, `fullscreenPassAvailable($name)` for a settings UI).
 ```php
 FullscreenPassRegistry::register(new FullscreenPass('film_grain', PostStage::Final, $path, order: 10,
@@ -861,7 +833,7 @@ $list->add(new SetImageLook(new ImageLook(autoExposure: new AutoExposure(referen
   `sharpen` runs FSR 1's RCAS after FXAA / passthrough on the path without upscaler (FSR 1 and the temporal present sharpen already).
   Then the Final passes and the accessibility pass as before.
 - Bloom still needs `GraphicsSettings::$bloom`; exposure and tonemap only act on the HDR scene path (`$hdr`), an LDR scene comes
-  tonemapped from the mesh shader and gets bloom, LUT and the rest. The OpenGL family always renders the LDR scene, where nothing
+  tonemapped from the mesh shader and gets bloom, LUT and the rest. php-vio's OpenGL backend always renders the LDR scene, where nothing
   reaches the default bloom threshold (1.3 linear); `VioImageLookTest` skips its exposure, auto-exposure and bloom-chain cases there.
 - **Comfort options win**, enforced in `VioImageChain::finishUniforms()` (pure, tested): no saturation pulse while the player lowers world
   saturation or asks for reduced motion; no grain and no colour fringes while the contrast mode is on (its Sobel outlines would trace
@@ -915,7 +887,7 @@ $world->addSystem(new LightConeSystem($commandList));   // after the camera, bef
 - Effect register: `LightCones::EFFECT` = `light_cone` (tier Low, unlit fallback Same, GL fallback Off, reduced motion Static, flash class
   None; cost not measured yet), registered by the Engine at start-up, a game entry of the same name wins.
   `GraphicsSettings::$effects['light_cone'] = false` draws no beam: the frame is byte for byte the one without beams. Vio family only; the
-  php-glfw renderer and native Vulkan ignore `DrawLightCone`. Compiled at first use (forward and `_mrt` twin), pipelines per depth mode,
+  Compiled at first use (forward and `_mrt` twin), pipelines per depth mode,
   culled side and target format. GPU mark `light_cone`, CPU section `render3d.submit.light_cone`.
 - Tested on hardware (RTX 2080, php-vio 2.43.1, 2026-11-10): D3D12, D3D11 and Vulkan give the same numbers; OpenGL (vio)
   has no MRT, draws the forward LDR path and passes too; D3D12 WARP passes. Metal untested. In the test scene the added light 1 px above the floor contact is +1.3 of 255 with
@@ -923,9 +895,10 @@ $world->addSystem(new LightConeSystem($commandList));   // after the camera, bef
 
 **Helper libraries** (`ProcModeShaderRegistry::registerLibrary($name, $vio, $gl = null, $programs = null)`, `ShaderLibraryRegistryTest`).
 File-scope GLSL several modes call, emitted once per program at the helpers sentinel, before the modes' own helpers (the same
-function in two modes' helpers would be defined twice). Registration order is kept, a name registered again replaces it. `$gl`
-null leaves the library out of the native-GL family (it may sample snippet textures, which that renderer does not bind);
+function in two modes' helpers would be defined twice). Registration order is kept, a name registered again replaces it.
 `$programs` limits it like `declareSampler()`. Without a library the assembled source is byte for byte the old one.
+No renderer compiles the native-GL family any more: `$gl` and the other `$gl*` parameters of the registry are accepted for
+existing registrations only.
 
 **Water building blocks** (`Rendering\Water\WaterShading`, `Terrain\CoastTexture`, `Component\WaterDisturber`,
 `System\WaterDisturbanceSystem`; `CoastTextureTest`, `ShaderLibraryRegistryTest`, `WaterDisturbanceSystemTest`). The engine draws no
@@ -953,7 +926,7 @@ water; a game's proc-mode snippet calls these functions and decides colours and 
 **Parameters without new material ids** (`InstanceParamsTest`, `VioInstanceParamsRenderTest`).
 - Per material: `ProcModeShaderRegistry::declareMaterialParameter('u_fx_wear', 'float', 0.0)`, values in `Material::$params` by uniform
   name (`withParams()` merges; copies keep them). Uploaded with the material's other uniforms, so a material without a value
-  gets the default, never the last material's. The GL family gets these too.
+  gets the default, never the last material's.
 - Per draw or instance: `enableInstanceParams()` gives the fragment stage `v_instance_params`, a flat vec3, in every mesh program. From
   `DrawMesh::$params` (`u_draw_params`) or, for instances, the unused `m[0..2].w` of the matrix: `InstanceParams::matrix()` /
   `write()` for flat buffers. No new vertex layout, works with storage-buffer instances, a batch that changes stays one draw. Every
@@ -970,7 +943,7 @@ water; a game's proc-mode snippet calls these functions and decides colours and 
   tessellation (`TessellationShaderSource` reads the instance attributes unchanged), the skinned / palette draws (`VioSkinnedDraws`
   read their own matrix records; their programs derived from mesh3d / shadow compile the block but never get `u_instance_motion`, so
   no extrapolation), the storage-buffer and mesh-shader instance readers (they feed the mesh3d vertex body, so w is restored there, but
-  they are untested with it), the OpenGL / Vulkan renderers, and the minimap / depth-view programs (w restored, no extrapolation).
+  they are untested with it), and the minimap / depth-view programs (w restored, no extrapolation).
 - **Velocity extrapolation** (`InstanceParams::packVelocity($vx, $vz, $range = 8.0)`, `VioRenderer3D::setInstanceMotion($secondsSinceTick,
   $range)`): a simulation that ticks slower than the display (a crowd at 20 Hz) packs a planar velocity into the 4th float (12 bits per
   axis over +-range m/s, an exact float32 integer in 1 .. 2^24; 4 mm/s steps at 8 m/s) and tells the renderer once per frame how long ago
@@ -997,7 +970,7 @@ shadow, so a game hides the caster (`MeshRenderer::$castShadows`) while it matte
 
 **Effect register** (`Rendering\Effects\EffectRegistry`, `EffectRegistryTest`). Plain data, nothing here touches a frame. A game registers one
 `EffectDefinition` per effect: name (that of its pass or variant), lowest `EffectTier`, `EffectCost` (measured GPU ms with adapter, backend,
-resolution, date; null until measured), `EffectFallback` for `ShaderQuality::Unlit` and for the GL family, `ReducedMotion`,
+resolution, date; null until measured), `EffectFallback` for `ShaderQuality::Unlit` and for the GL family (read by no renderer), `ReducedMotion`,
 `FlashClass`. `assertComplete()` in a game's test fails for a fullscreen pass, shader variant or 2D effect without an entry, `budget($tier)` sums
 what is measured and names what is not, `flashing()` lists what has to go through the flash limit. The engine registers only the entries of
 its own accessibility options (`Accessibility\AccessibilityEffects`, names `a11y_*`, at `Engine` start-up; a game entry of the same name wins).
@@ -1029,8 +1002,8 @@ $list->add(new SetComfortVignette(0.5));                               // a lift
   Sprites and 2D effect output are not: correcting texels would take a pass per sprite. `setColorVisionScope(false)` leaves the UI
   to a game that corrects it itself, a closure `fn (Color $c): bool` narrows it (only the state colours); `colorVisionFilter()` is the
   filter for colours that leave the renderer (effect parameters, markers). Off: one null test per draw, frames byte for byte those
-  of v0.96.1. The NanoVG, GD and Null renderers have none. Status red / green as a deuteranope sees them: dE76 5.9 -> 53.2 (WARP). Order: night boost, contrast (encoded), saturation, colour vision,
-  focus dim, comfort vignette, flash gain (linear). Vio family only; the GL family and native Vulkan have none, `renderToImage()` runs none.
+  of v0.96.1. The GD and Null renderers have none. Status red / green as a deuteranope sees them: dE76 5.9 -> 53.2 (WARP). Order: night boost, contrast (encoded), saturation, colour vision,
+  focus dim, comfort vignette, flash gain (linear). `renderToImage()` runs none.
   `accessibilityAvailable()` for a settings screen. GPU mark `post.a11y` (it also holds the present draw before it), CPU section
   `render3d.post.a11y`.
 - `colorVision` (+ `colorVisionStrength`, `colorVisionSimulate` = developer view): Machado 2009 simulation, correction by error
@@ -1053,10 +1026,8 @@ $list->add(new SetComfortVignette(0.5));                               // a lift
 
 ### Shaders
 - Authoring language: **GLSL** (human- and AI-readable plaintext)
-- 2D: used directly by NanoVG / OpenGL at runtime
-- 3D OpenGL: GLSL loaded and compiled at runtime via `glCreateShader`
-- 3D Vulkan: GLSL compiled to **SPIR-V** at build time via `glslangValidator` or
-  `shaderc`; SPIR-V binaries committed to `resources/shaders/compiled/`
+- Runtime: php-vio takes the GLSL of `resources/shaders/source/vio/` and transpiles it per backend (SPIR-V, HLSL,
+  MSL); `resources/shaders/compiled/` holds SPIR-V of compute samples
 - Claude Code writes GLSL. Never write SPIR-V by hand.
 - Shader naming: `name.vert.glsl` / `name.frag.glsl` → `name.vert.spv` / `name.frag.spv`
 
@@ -1731,7 +1702,7 @@ seed, materials, which stage uses which colour), the engine names nothing.
 `vio/mesh3d.frag` and `vio/gbuffer.frag`, a normal that faces away from the camera is mirrored through
 the triangle plane (screen-space derivative normal) - so leaf and frond backs are lit, the in-plane
 part of a smooth normal survives, and authored normals that disagree with the winding are handled
-too. (The OpenGL fallback and native Vulkan shaders always flip back faces.) `Material::$foliageWind`
+too. `Material::$foliageWind`
 + `$windFlutter`: `foliageSway()` in `vio/mesh3d.vert`, `vio/gbuffer.vert` and the GL `mesh3d.vert`
 (kept identical, `FoliageShaderConsistencyTest`) bends the mesh by `0.0009 * h²` m per unit wind
 (h = world height above the foot, so bark and foliage of one plant stay joined), adds flutter toward
@@ -1816,7 +1787,6 @@ carries the look. Game-agnostic: bounds, ground, mask, colours and density come 
   per-blade + field noise variation, root shade, transmission strongest at the tip (vio). The
   fragment flag is `u_grass_shade`, not `u_grass`: a uniform declared in both stages is not set in
   both on D3D11 / D3D12 / Vulkan / Metal - give every stage its own name (see "One uniform name per stage"). Grass materials never resolve to a proc mode.
-  Native Vulkan (per-instance CPU draws) skips grass batches.
 - Measured (RTX 2080, D3D12, eye level over a meadow, SSAO medium; GPU = frame delta to the same scene
   without grass at 1280x720 / 1920x1080): Low +0.07 / +0.11 ms (6k tufts, 0.06 M tris, 4 draws), Medium
   +0.42 / +0.56 ms (23k, 0.73 M, 6), High +0.87 / +1.11 ms (46k, 2.1 M, 6), Ultra +2.2 / +2.6 ms (108k,
@@ -1873,8 +1843,7 @@ TextPlate::place($builder, 'Exit_Sign', $faceCentre, $faceNormal, new SurfaceTex
   material's emission, so a system that dims or zeroes the emission of the id (`withEmission()` keeps the flag)
   dims or switches the letters; the baker registers an id once and leaves later changes alone, but ids that
   appear later (another language, `_glow_<hash>` per colour) start at `inkEmission`. The plain plate
-  (`plainMaterial()`) has no ink and no glow. The php-glfw OpenGL renderer samples no albedo texture and emits
-  nothing for such a material; the native Vulkan renderer has no emission. Default off: frames byte for byte
+  (`plainMaterial()`) has no ink and no glow. Default off: frames byte for byte
   those of v0.102.0 on D3D12, D3D11, Vulkan and OpenGL (RTX 2080 hardware adapter, php-vio 2.43.1, 2026-11-10, a
   plate with a backdrop lit and in the dark, 320x160). The mask is applied inside a uniform branch on purpose: as a
   plain multiply by 1 it moved 949 channels of an untextured backdrop by 1 on NVIDIA D3D12 (driver codegen; WARP,
@@ -1916,7 +1885,7 @@ TextPlate::place($builder, 'Exit_Sign', $faceCentre, $faceNormal, new SurfaceTex
   Texture edges are multiples of 4 (block encoders), at most 2048; a surface that would pass that
   lowers the resolution on both edges, so the text keeps its proportions. Source order: `SurfaceTextStoreInterface`
   (`path(id)`, `store(id, rgba, w, h)`), then the rasterizer, then the plain plate in the background
-  colour (php-vio without `vio_text_bitmap`, the php-glfw renderer: `TextureManager::loadRgba()` returns
+  colour (php-vio without `vio_text_bitmap`: `TextureManager::loadRgba()` returns
   null there). `prebake(surfaces, locales, store)` runs on a headless world; every distinct texture once.
   `SurfaceTextDirectoryStore` is the default store (`<id>.ktx2`, RGBA8 with a finished mip chain, zlib); a
   game with a BC7 encoder implements the interface itself.
@@ -2654,8 +2623,7 @@ unlike older generators, to stay free of shared state).
 - Transparent panes: batched after the sort by `Renderer3DSystem::$batchTransparentRuns` (see Transparency); there
   is no per-component pre-sort batching.
 - Not done: per-vertex colour/attribute in `MeshData` (design note: the mesh upload is a
-  fixed 8-float interleave of position/normal/uv, stride 32 bytes: `OpenGLRenderer3D.php:949`,
-  `VulkanRenderer3D.php:1124`, vio layouts in `VioRenderer3D.php` (`interleaveMeshData`, layout
+  fixed 8-float interleave of position/normal/uv, stride 32 bytes: vio layouts in `VioRenderer3D.php` (`interleaveMeshData`, layout
   location 0/1/2); there is no colour slot, so a baked-dirt channel needs a vertex layout and
   shader change on every backend, i.e. a separate backend feature gated per capability);
   single-facet hard chamfer on a full box (chamfer a `Profile` and extrude instead); bevel
@@ -3067,7 +3035,7 @@ editable source; layouts: `raw` arrays, top-level arrays from `MeshSerializer`, 
 - The Game Loop runs **on demand** inside the editor's play mode. It is not
   continuously running.
 - The editor is a **data editor**, not a real-time viewport. The game renders in a
-  separate native OpenGL/Vulkan window when play mode is active.
+  separate native window when play mode is active.
 - The transpiler is called directly by the editor process — no network boundary.
 
 ---
@@ -3099,7 +3067,7 @@ editable source; layouts: `raw` arrays, top-level arrays from `MeshSerializer`, 
   game code builds a `RenderCommandList`; backends execute it.
 - **Do not** import 3D model files (.fbx, .obj, .gltf, .blend) — generate geometry
   in PHP via the `ProceduralMesh` system.
-- **Do not** add D3D, Metal, or Vulkan stubs inside `OpenGLRenderer3D`.
+- **Do not** add a graphics backend to the engine — a new API or platform belongs in php-vio.
 - **Do not** start a built-in HTTP server for editor communication — the editor has
   direct filesystem access.
 - **Do not** modify `game.phar` or compiled SPIR-V by hand.
@@ -3117,8 +3085,6 @@ editable source; layouts: `raw` arrays, top-level arrays from `MeshSerializer`, 
 | Extension | Purpose | Status |
 |---|---|---|
 | php-vio | Unified backend: window, input, audio, 2D/3D rendering, textures | **Primary** |
-| php-glfw | OpenGL (3.0–4.6 ladder) + NanoVG (2D and 3D rendering) | Fallback when php-vio unavailable |
-| php-vulkan | Vulkan (3D native backend) | Active |
 | php-steamworks | Steamworks SDK integration | Published on Packagist |
 
 When writing engine code that touches GPU, Steam, or audio — use the extension.
@@ -3126,22 +3092,22 @@ Do not wrap extension calls in FFI unless there is an explicit reason.
 
 ### Vio backend classes
 
-When php-vio is loaded, the engine uses these implementations:
+A windowed engine uses these implementations:
 
-| Standard class | Vio replacement | Notes |
+| Base class / interface | Vio implementation | Notes |
 |---|---|---|
-| `Window` (GLFW) | `VioMainWindow` | `vio_create('auto', ...)` — auto-selects best backend per platform |
-| `Input` (GLFW callbacks) | `VioInput` | Unified input from Vio context |
-| `Renderer2D` (NanoVG) | `VioRenderer2D` | `vio_rect()`, `vio_text()`, `vio_sprite()` etc. |
-| `Renderer3D` (OpenGL) | `VioRenderer3D` | 3D rendering through Vio context |
-| `TextureManager` (GL) | `VioTextureManager` | `vio_texture()`, registers with VioRenderer2D |
+| `Window` | `VioMainWindow` | `vio_create('auto', ...)` — auto-selects best backend per platform |
+| `InputInterface` | `VioInput` | Unified input from Vio context |
+| `Renderer2DInterface` | `VioRenderer2D` | `vio_rect()`, `vio_text()`, `vio_sprite()` etc. |
+| `Renderer3DInterface` | `VioRenderer3D` | 3D rendering through Vio context |
+| `TextureManager` | `VioTextureManager` | `vio_texture()`, registers with VioRenderer2D |
+| `AudioBackendInterface` | `VioAudioBackend` | Audio through Vio context |
 
 `VioMainWindow` was called `VioWindow` until 0.97. php-vio 2.41 added a global `\VioWindow`
 class (a further window of a context, `vio_window()`), so the engine adapter was renamed to tell
 the two apart. `PHPolygon\Runtime\VioWindow` is a deprecated `class_alias` that keeps old game code
 loading; it goes away before 1.0.0. New code names `VioMainWindow`; `\VioWindow` (with the leading
 backslash) always means php-vio's class.
-| `GLFWAudioBackend` | `VioAudioBackend` | Audio through Vio context |
 
 ---
 
@@ -3234,15 +3200,9 @@ $engine->graphics->update(fn(GraphicsSettings $s) => $s->with(
 ));
 ```
 
-All four 3D backends (`OpenGL`, `Vio`, `Metal`, `Vulkan`) implement
-`applySettings()` with off-screen render-scale + MSAA + FXAA. Fast path:
+`VioRenderer3D` implements `applySettings()` with off-screen render-scale + MSAA + FXAA. Fast path:
 `renderScale == 1.0 && AA == Off` bypasses the off-screen pipeline so
-default-settings games render byte-identically. Standalone Vulkan FXAA falls
-back to a plain blit on older ext-vulkan builds without `Vk\Sampler`.
-
-**One-row presets**: `Rendering\Quality\QualityPreset` (`Low | Medium | High`) `applyTo($settings)` /
-`matching($settings)` (null = custom). Quality tiers only (Medium = defaults); field table in
-`docs/graphics-settings.md`. Design values, not measured. Test: `QualityPresetTest`.
+default-settings games render byte-identically.
 
 ### Visual quality additions
 
@@ -3274,8 +3234,8 @@ uploads, no extra passes. All are documented in
 | `AreaLightHelper` | Forward-pipeline rectangular area light = grid of point-light samples summing to total radiance. |
 | `ParticleEmitter` + `ParticleSystem` | Three tiers, best the context supports: (1) GPU simulation — spawn ring (`GpuParticleLedger`), `GpuParticleBaker::inject()` + `stepIndirect()` compaction, one `vio_draw_indirect` per emitter, only new rows cross the bus (needs php-vio >= `GpuParticleBaker::MIN_VIO_VERSION`, compute + vertex storage + indirect draws, an indexed mesh, `ParticleSimulation::Auto`). All emitters share one kernel per shader, dispatches are recorded into the open frame (`['async' => true]`), and CPU-written upload buffers rotate (`GpuParticleState::UPLOAD_ROTATION`) so no frame in flight reads the next frame's rows; `ParticleSystem::render()` writes the spawns of ALL GPU emitters with one buffer upload (`GpuParticleBaker::injectAll()`, each spawn dispatch reads its own range) - a buffer update is a staging copy per call on D3D12; (2) CPU simulation with GPU billboards; (3) CPU storage + flat `DrawMeshInstanced`. All tiers spawn through `spawnRows()`, so the `mt_rand` order is identical. `ParticleSystem(..., gpuSimulation: false)` or `simulation: Cpu` opts out. **Off screen** (`Frustum::sphereOutside()` on a generous reach sphere – spawn offset, lifetime travel with gravity, particle size and trail – after the emitter stood still for a lifetime): a GPU emitter pauses (no upload, no dispatch, no draw; `update()` keeps spawning into the ledger) and the first frame back integrates the whole pause in ONE step whose kernel parameter `hstep` (= the last regular frame step) reproduces semi-implicit Euler of that step size – `GpuParticleLedger::takePending(..., $catchUpStep)` solves the start rows for it; a CPU emitter only skips its draw, and only when its material is below the shadow alpha (0.9). `PHPOLYGON_NO_CULL=1` disables it. |
 | Particle render modes and shapes | `ParticleEmitter::$renderMode` (`ParticleRenderMode`): `Billboard` (default, camera-facing), `Stretched` (velocity-aligned streak: local +Y along the velocity, `size + speed × $stretch` long, turned about that axis towards the camera, head at the particle, trail behind; billboard at rest or along the view ray – rain, sparks, water jets) and `WorldAligned` (world axes × size – a flat ring mesh with normal +Y as an expanding ripple). Flat particle meshes for Billboard/Stretched lie in local XY facing +Z; closed meshes work everywhere. One matrix source: `ParticleOrientation::write()` (CPU) and `GpuParticleBaker::MATRIX_GLSL`, spliced into the step and billboard kernels (step params 64 bytes, billboard input 8 floats/particle) – `GpuParticleBakerTest` compares both per mode. Spawn shapes: `$radialSpeed` (horizontal outward speed in a random azimuth about world Y – umbrellas, crowns; `$radialSpokes` > 0 snaps that azimuth to N evenly spaced spokes, the first along +X – separate fountain arcs, starburst rays, same single draw), `$spawnRadius` ± `$spawnRadiusJitter` (start on a horizontal circle/band, same azimuth); they draw one `mt_rand` (azimuth) plus one for the radius jitter after x, y, z, only when set – default emitters keep the RNG order. `$activeDistance` > 0: no spawning while the last rendered camera is further away (live particles run out, no burst on return; before the first frame the emitter spawns). Colour and alpha over lifetime: `colorOverLife` packs RGBA6 into one float per particle (`ParticleColor::pack()`), the instance carries it as `particleTint`; unpack with `floor(v + 0.25)` (never `+ 0.5`: from 2^23 up a float has no fraction bits and the half would round odd values up into the next channel). |
-| `ScreenSpaceReflections` | Quality enum (Off/Low/High). On OpenGL the `OpenGLSsrPass` runs a 24-step world-space ray-march from the resolved depth buffer (via `OpenGLOffscreenTarget::depthTextureId()`); on Vio the ray-marched pass runs on D3D, Vulkan and Metal; without it (tier Off, OpenGL) `u_ssr_intensity` scales the wetness IBL lobe. |
-| `AntiAliasing::Taa` | Temporal AA. OpenGL ships a real `OpenGLTaaPass` with per-frame Halton jitter on the projection matrix, neighbourhood-clamped composite, and a private history color target. Vio/Metal still fall back to FXAA via `AntiAliasing::fallback()` until their post-process chains are migrated. |
+| `ScreenSpaceReflections` | Quality enum (Off/Low/High). The ray-marched pass runs on D3D, Vulkan and Metal; without it (tier Off, php-vio's OpenGL backend) `u_ssr_intensity` scales the wetness IBL lobe. |
+| `AntiAliasing::Taa` | Temporal AA, resolved by `VioTaaPass` (see [docs/graphics-settings.md](docs/graphics-settings.md)); where it cannot run, `AntiAliasing::fallback()` maps it to FXAA. |
 
 ### Shadowed point lights (`GraphicsSettings::$pointShadowLights`)
 
@@ -3348,16 +3308,11 @@ artificial light (room lamps that switch on when it gets dark enough) independen
   frame-time gain.
 - **Do not** add `applySettings()` paths that bypass `GraphicsSettings::with()`
   - the immutable round-trip is what makes change events deterministic.
-- **Do not** add new procedural normal/surface patterns to one shader
-  copy only. The three parallel copies must stay in sync:
-  `resources/shaders/source/mesh3d.frag.glsl` (OpenGL),
-  `resources/shaders/source/vio/mesh3d.frag.glsl` (Vio - all backends),
-  and `resources/shaders/source/mesh3d.metal` (standalone Metal).
-  Bump `NormalPattern::codeFor()` / `SurfacePattern::codeFor()` and
-  patch all three shader copies in the same change.
+- **Do not** add new procedural normal/surface patterns to the forward mesh shader only:
+  `resources/shaders/source/vio/mesh3d.frag.glsl` and whatever mirrors it (G-buffer pass) change together, and
+  `NormalPattern::codeFor()` / `SurfacePattern::codeFor()` with them.
 - **Do not** ship gamma-only output paths in mesh-shader exits. Every
-  exit must call `finalize()` (GLSL) / `outputColor()` (Vio) /
-  `finalizeColor()` (Metal) so colour grading + tone-map + vignette
+  exit must call `outputColor()` so colour grading + tone-map + vignette
   stay consistent across paths.
 - **Do not** sidestep `AreaLightHelper` by emitting many `AddPointLight`
   commands from game code "to look like an area light". The helper
@@ -3433,7 +3388,7 @@ classic per-target build.
   "version": "1.0.0",
   "entry": "game.php",
   "run": "\\App\\Game::start();",
-  "php": { "extensions": ["glfw", "mbstring", "zip", "phar"] },
+  "php": { "extensions": ["vio", "mbstring", "zip", "phar"] },
   "phar": { "exclude": ["**/tests", "**/docs"] },
   "resources": {
     "external": ["assets/audio", "resources/video"],
@@ -3525,7 +3480,7 @@ target gets its icon on any build host, Docker included.
 - **Window:** the build stages `resources/phpolygon-window-icon.bin` (`Icon\WindowIconSet`: 16-256 px RGBA,
   zlib; measured 2026-11-06 on a flat-coloured 1024 px icon: 18.8 KB, read in 6 ms) into the PHAR; `Engine::run()` applies it right after the window opens
   (`Runtime\WindowIcon`, `Window::setIcon()`). `VioMainWindow` uses php-vio >= 2.41 `vio_set_window_icon`
-  (gated by `function_exists`; older php-vio and the GLFW window keep the default icon; Wayland has none).
+  (gated by `function_exists`; older php-vio keeps the default icon; Wayland has none).
   Needed on Windows: php-vio's window class uses the system's default icon, not the exe's. The php 8.5
   Windows runtime of the release (checked 2026-11-06) still carries php-vio 2.40.3: a built game logs
   "Window icon: not supported" and keeps the default window icon until the runtime has php-vio 2.41.
@@ -4138,7 +4093,7 @@ Effect2DRegistry::draw($renderer, 'panel_glow', $x, $y, $w, $h, ['u_glow_color' 
 - **Size.** The target follows the pixels the rectangle covers: framebuffer / window ratio times the scale of the current
   transform; `ScaledRenderer2D` hands rectangle and padding on in physical pixels. Targets grow in 64 px steps (a rectangle
   that changes size keeps its target), one per effect draw and frame, at most 4096; a size no frame used for 120 frames goes.
-- **When it does not run** the fallback closure draws in its place (or nothing): renderers without effects (php-glfw/NanoVG,
+- **When it does not run** the fallback closure draws in its place (or nothing): renderers without effects (
   GD, Null), a setting that is off (`GraphicsSettings::$effects` by name, `$default`), a feature of `$features` missing, a
   shader that does not compile (logged once), `ShaderQuality::Unlit` with an entry whose `unlitFallback` is not `Same`, and
   reduced motion with `ReducedMotion::Off`. Reduced motion with `Frozen` holds `u_time` at 0, with `Reduced` sets `u_motion`
@@ -4432,27 +4387,11 @@ technology, `sentIds($i)`) and `PHPolygon\Testing\ScriptedInput` (non-final `Inp
 
 ---
 
-## Window — mode switching (macOS notes)
+## Window — mode switching
 
-`Window` (`src/Runtime/Window.php`) wraps GLFW and provides:
-- `setFullscreen()` — exclusive fullscreen via `glfwSetWindowMonitor(monitor, ...)`
-- `setBorderless()` — decorations removed + `glfwMaximizeWindow()` (macOS-safe)
-- `setWindowed()` — restore saved windowed geometry; calls `glfwRestoreWindow()` first when coming from borderless
-- `toggleFullscreen()` — convenience
-
-**macOS-specific**: `glfwSetWindowMonitor()` (exclusive fullscreen) and
-`glfwSetWindowAttrib(DECORATED, false)` can trigger a deferred AppKit
-"window will close" notification. `Window` arms a `suppressCloseUntil` timer
-before each mode switch; `shouldClose()` resets the close flag and returns `false`
-for 2 seconds after any transition.
-
-**Never use `glfwSetWindowPos` + `glfwSetWindowSize` to fill the screen for
-borderless mode.** This triggers AppKit's automatic Spaces-fullscreen entry and
-fires a deferred close event that terminates the game loop.
-Use `glfwMaximizeWindow()` instead.
-
-**Never pass `false` (bool) to `glfwSetWindowShouldClose()`** — the binding
-requires `int`. Use `glfwSetWindowShouldClose($handle, 0)`.
+`Window` (`src/Runtime/Window.php`) is the base class: it keeps the state and opens nothing. `VioMainWindow`
+overrides `setFullscreen()`, `setBorderless()`, `setWindowed()`, `toggleFullscreen()` and `setSize()` with the php-vio
+calls; the platform specifics of a mode switch live in php-vio.
 
 ---
 
@@ -4468,14 +4407,14 @@ $engine = new Engine(new EngineConfig(headless: true));
 
 ### How it works
 
-| Normal mode (Vio) | Normal mode (GLFW) | Headless mode |
-|---|---|---|
-| `VioMainWindow` | `Window` (GLFW) | `NullWindow` (no-op) |
-| `VioRenderer2D` | `Renderer2D` (NanoVG) | `NullRenderer2D` (no-op) |
-| `VioRenderer3D` | `OpenGLRenderer3D` / `VulkanRenderer3D` | `NullRenderer3D` (no-op) |
-| `VioTextureManager` | `TextureManager` (GL) | `NullTextureManager` (dummy) |
-| `VioAudioBackend` | `GLFWAudioBackend` | `null` (no audio) |
-| `VioInput` | `Input` (GLFW callbacks) | `Input` (no-op) |
+| Windowed (vio) | Headless mode |
+|---|---|
+| `VioMainWindow` | `NullWindow` (no-op) |
+| `VioRenderer2D` | `NullRenderer2D` (no-op) |
+| `VioRenderer3D` | `NullRenderer3D` (no-op) |
+| `VioTextureManager` | `NullTextureManager` (dummy) |
+| `VioAudioBackend` | `null` (no audio) |
+| `VioInput` | `Input` (fed by the test or tool) |
 
 The `headless` flag in `EngineConfig` switches all backends automatically.
 
@@ -5032,7 +4971,7 @@ Two paths, chosen once per `AudioManager` (`hasNativeSpatial()`):
   2D voices play with `spatial => false`, so the moving listener never touches
   them. Pitch and pan change live. Volume: `voice × channel × master × ducks`
   (× 0 out of range).
-- **Fallback** – older php-vio, php-glfw, `NullAudioBackend`, a game's own
+- **Fallback** – older php-vio, `NullAudioBackend`, a game's own
   backend: unchanged behaviour of v0.77 – the manager computes distance (and
   now cone) gain itself and passes a listener-space unit direction; volume
   `voice × channel × master × ducks × distance gain × cone gain`. Pitch/pan
@@ -5097,7 +5036,7 @@ $audio->resumeAll();                               // own pause() survives
   and `SimulatedAudioBackend`. `NativeSpatialAudioBackendInterface` extends it
   (`hasNativeSpatial`, `playSource`, `updateSource`, `setListenerPose`,
   `setSpeedOfSound`, `setPitch`, `setPan`) – `VioAudioBackend` and
-  `SimulatedAudioBackend`. Other backends (php-glfw, a game's own) still
+  `SimulatedAudioBackend`. Other backends (a game's own) still
   get distance attenuation through `setVolume()`; pitch/pan are dropped and
   pause is emulated by muting (the voice runs on).
 - `SimulatedAudioBackend` is the test backend: voices stay alive, `voice($id)`
@@ -5212,7 +5151,7 @@ deterministic: same input, same bytes.
 | `Dsp\Voice\VoiceChain` | trim the tail breath → match → shape → crush → vocode → −16 LUFS (peak ≤ −1 dBFS); `render(..., trimTailBreath: false)` keeps the tail, `render(..., tailCutSeconds: s)` cuts there instead of searching (`TailBreathTrimmer::cutAt()`, same fade; a position checked per line outside the engine, e.g. against a transcription; the prebake's cache key must then hold it too) |
 
 Compressed formats (Opus/Vorbis):
-- php-vio decodes and encodes them from the release that has `vio_audio_formats()`; `AudioFormats::detect()` is the feature test. Older php-vio or php-glfw audio: WAV/FLAC/MP3 only.
+- php-vio decodes and encodes them from the release that has `vio_audio_formats()`; `AudioFormats::detect()` is the feature test. Older php-vio: WAV/FLAC/MP3 only.
 - A build step picks with `new AudioEncoder(preferred, settings)`; when the process cannot encode the codec, or the `player` formats it is given cannot decode it, it writes FLAC. A hook that runs on the shipped runtime needs no `player`.
 - `VioAudioBackend::load()` resolves the path through `AudioFormats::resolve()`, so a game may ship `x.opus` next to an `x.flac` fallback and keep asking for either name.
 - Recommended starting points (a game's choice, not engine presets): speech Opus 24 kHz mono 24–48 kbit/s `voip`; music Vorbis q0.5 or Opus 48 kHz 96–128 kbit/s. Both loop gaplessly.
@@ -5414,7 +5353,7 @@ z, yaw, pitch)` + `commands(?$staticKey, $castShadows, ?$bounds)` collects flat 
 The engine displays a branded splash screen before `onInit` runs. It shows
 "Developed with" above the PHPolygon logo on a black background with fade-in/out.
 The active renderer backends are displayed below the logo in grey text
-(e.g. "Metal 2D · Metal 3D", "OpenGL 2D · Vulkan").
+(e.g. "Vio 2D (Metal) · Vio 3D (Metal)").
 
 ### Configuration
 
@@ -5805,8 +5744,6 @@ Contract:
 - Backend behaviour:
   - **vio (primary):** redirects via `vio_bind_render_target`. Genuinely
     off-screen, no flash.
-  - **NanoVG / GLFW fallback:** falls back to the swapchain. Brief flash
-    possible; acceptable because vio is the shipping path.
   - **NullRenderer2D / GdRenderer2D:** no-op redirect; the callback still
     runs so glyph and texture book-keeping paths execute.
 
@@ -6114,7 +6051,7 @@ ew DrawMeshInstanced(...) named arguments), and static cache or multiview togeth
 ### Sun shadow cascades (branch `feat/shadow-cascades`, 2026-11-14): layout, per-cascade culling, caster flags, VAT, static cache, multiview
 
 `GraphicsSettings::$shadowCascades` (`Quality\ShadowCascades`, one value object, saved in `graphics.json` only when it differs from the default).
-`VioRenderer3D` only; OpenGL/NanoVG/GD ignore it. Defaults render exactly as before: 6 frames (Low and Medium, WARP D3D12) hash-identical to the
+`VioRenderer3D` only; GD ignores it. Defaults render exactly as before: 6 frames (Low and Medium, WARP D3D12) hash-identical to the
 commit before the branch (`ddeb302`). A change rebuilds the targets at the next frame boundary, never mid-frame.
 
 - **Layout:** `halfExtents` (default `[15, 50, 150]`, normalised: positive, ascending, at most **3** - the mesh and froxel shaders sample three
@@ -6437,7 +6374,7 @@ $engine->frameSpikes?->suspend(); /* load */ $engine->frameSpikes?->resume();   
   thermal and adaptive ticks, the recorder itself, including last frame's line).
 - `cause`: GC or the largest timed note when it explains at least half of the excess over the
   median, else the largest section. A count-only note appears in the line, never as the cause.
-- Engine notes: `shader` (`VioRenderer3D`, `OpenGLRenderer3D`), `pipeline` (lazy PSO in `VioRenderer3D`, every
+- Engine notes: `shader` (`VioRenderer3D`), `pipeline` (lazy PSO in `VioRenderer3D`, every
   opaque/transparent pipeline goes through `createPipeline()`; the post-process passes create theirs outside it
   and are not counted), `upload` (a lazy mesh or texture upload in `VioRenderer3D`, also the CPU interleave),
   `audio` (`vio_audio_load` in `VioAudioBackend`), `grass` (cells built in `GrassSystem`). `gpu_ms` trails by 1-2 frames.
@@ -6575,8 +6512,7 @@ the same function in the shading pass and the `#pzf` twin of the fade prepass).
   distances, so inside a hand-over single pixels can be drawn by both levels or by none (the same as for the pair of
   single-range fades).
 - The game still decides which levels it submits: each level has to be drawn over its whole range, `a..d` for a band.
-- **Not covered**, as for the single-range fades: shadow and G-buffer passes ignore the fade, and the non-vio renderers
-  (OpenGL, standalone Vulkan) have none.
+- **Not covered**, as for the single-range fades: shadow and G-buffer passes ignore the fade.
 - Tests: `MaterialFadeBandTest` (data), `VioFadeBandTest` (three levels share out the pixels of a floor: forward, MRT, Lite,
   instanced, overlapping ranges, fade prepass).
 
