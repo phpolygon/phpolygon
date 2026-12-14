@@ -1,12 +1,12 @@
 <?php
 
 /**
- * PHPolygon — OpenGL instancing showcase
+ * PHPolygon — instancing showcase
  *
  * Renders a 10×10 grid of 100 boxes via DrawMeshInstanced (single GPU draw call).
  * isStatic: true — the instance buffer is uploaded once and reused every frame.
  *
- * Run: php examples/opengl_instancing.php
+ * Run: php examples/showcase_instancing.php
  */
 
 declare(strict_types=1);
@@ -33,11 +33,10 @@ use PHPolygon\System\Camera3DSystem;
 use PHPolygon\System\Renderer3DSystem;
 
 $engine = new Engine(new EngineConfig(
-    title:           'PHPolygon — OpenGL instancing (100 boxes)',
+    title:           'PHPolygon — instancing (100 boxes)',
     width:           1280,
     height:          720,
     is3D:            true,
-    renderBackend3D: 'opengl',
 ));
 
 /** @var Mat4[] $instanceMatrices */

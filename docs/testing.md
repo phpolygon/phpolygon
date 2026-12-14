@@ -36,12 +36,12 @@ $engine = Engine::initVrt(new EngineConfig(
     title: 'VRT', width: 1280, height: 720, vsync: false,
 ));
 // ... load fonts, render ...
-$img = $engine->captureFramebuffer();  // GdImage, works with VIO and GLFW
+$img = $engine->captureFramebuffer();  // GdImage, needs php-vio
 ```
 
 `initVrt()` creates a fully initialised Engine with window, renderer, and
 engine fonts. `captureFramebuffer()` returns a `GdImage` using
-`vio_read_pixels` (vio) or `glReadPixels` (GLFW). Games should expose a shared
+`vio_read_pixels`; a headless engine has no framebuffer and throws. Games should expose a shared
 `renderScene()` method so VRT tests exercise the exact same code path as the
 live game.
 
@@ -91,28 +91,10 @@ Pixel tests of the 3D shaders run against a real php-vio context through
 `HeadlessShaderHarness` (`tests/Rendering/Shader`); they skip where no context
 can be opened. CI runs them on Mesa's software OpenGL and Vulkan, see below.
 
-### OpenGL version matrix (Docker + Mesa)
-
-The standalone php-glfw OpenGL backend is exercised across every GL version
-(3.0 → 4.6) without a GPU using Mesa's `llvmpipe` software rasteriser under
-Xvfb, with `MESA_GL_VERSION_OVERRIDE` forcing the reported version per rung.
-This validates context creation, GLSL `#version` injection (150 core / 140 /
-130), shader compilation and rendering (plain + instanced) at each version —
-the CI-friendly substitute for real old-hardware testing. See
-`.docker/README.md` (`gl.Dockerfile` + `gl-matrix.sh` + `gl-harness.php`):
-
-```sh
-docker build -f .docker/gl.Dockerfile -t phpolygon-gl .
-docker run --rm -v "$(pwd)":/app -w /app phpolygon-gl .docker/gl-matrix.sh
-```
-
-Mesa's stricter GLSL compiler also catches shader portability bugs that lenient
-GPU drivers silently accept (e.g. call-before-definition).
-
 ### VRT with the real php-vio backend (Docker)
 
 vio is the engine's primary backend, so the suite should run against it — not
-only the GD rasteriser or standalone php-glfw. `.docker/vrt-vio.Dockerfile`
+only the GD rasteriser. `.docker/vrt-vio.Dockerfile`
 builds php-vio (Vulkan + OpenGL backends) and runs the suite headlessly on Mesa
 `lavapipe` (Vulkan) + `llvmpipe` (OpenGL) under Xvfb — GPU-free. On Linux
 `vio_create('auto')` selects Vulkan → lavapipe.
@@ -232,7 +214,7 @@ $renderer->setFont('inter');
 $renderer->drawText('Score: 42,000', 20, 20, 24, Color::white());
 ```
 
-Works identically for `Renderer2D` (NanoVG) and `GdRenderer2D` (GD/FreeType).
+Works identically for `VioRenderer2D` and `GdRenderer2D` (GD/FreeType).
 Font rendering may differ between platforms — use `usePlatformSuffix() → true`
 for font-dependent VRT tests.
 

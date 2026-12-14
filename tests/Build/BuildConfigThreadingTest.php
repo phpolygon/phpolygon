@@ -37,7 +37,7 @@ class BuildConfigThreadingTest extends TestCase
     {
         $config = BuildConfig::load(__DIR__ . '/../../');
         $config->enableThreading = true;
-        $config->phpExtensions = ['glfw', 'parallel', 'mbstring'];
+        $config->phpExtensions = ['vio', 'parallel', 'mbstring'];
 
         $extensions = $config->getResolvedExtensions();
         $count = array_count_values($extensions)['parallel'] ?? 0;

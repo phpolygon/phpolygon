@@ -22,11 +22,9 @@ PHPolygon is a standalone game engine written entirely in PHP. It uses
 [php-vio](https://github.com/phpolygon/php-vio) as its unified backend for
 window management, input, audio, and 2D/3D rendering; php-vio in turn renders
 through Direct3D 11/12, Vulkan, Metal or OpenGL, whichever fits the machine.
-Standalone renderers on [php-glfw](https://github.com/mario-deluna/php-glfw)
-(OpenGL / NanoVG) and [php-vulkan](https://github.com/hmennen90/php-vulkan)
-remain in the tree as legacy backends. The primary authoring tool is Claude
-Code — scenes, components, geometry and game logic are generated and iterated
-on through AI-assisted workflows.
+A windowed game needs php-vio; headless tests and tools run without it. The
+primary authoring tool is Claude Code — scenes, components, geometry and game
+logic are generated and iterated on through AI-assisted workflows.
 
 ## Features
 
@@ -95,10 +93,8 @@ PHPolygon\
 ├── Component\        Transform2D/3D, SpriteRenderer, MeshRenderer, RigidBody2D, lights, ...
 ├── System\           Physics2DSystem/Physics3DSystem, Renderer2DSystem/Renderer3DSystem, ...
 ├── Rendering\        VioRenderer2D, VioRenderer3D, RenderCommandList, Material, Quality\,
-│                     PostProcess\, NullRenderer2D/3D, Camera2D, VioTextureManager, Color;
-│                     legacy: Renderer2D (NanoVG), OpenGLRenderer3D, VulkanRenderer3D
-├── Runtime\          VioMainWindow, VioInput, GameLoop, Clock, NullWindow, PerfProfiler;
-│                     legacy: Window / Input (GLFW)
+│                     PostProcess\, NullRenderer2D/3D, Camera2D, VioTextureManager, Color
+├── Runtime\          VioMainWindow, VioInput, GameLoop, Clock, NullWindow, PerfProfiler
 ├── Geometry\         BoxMesh, SphereMesh, CylinderMesh, MeshRegistry, MeshData, ...
 ├── Vegetation\       Plant generator (trees, palms, bushes, hedges)
 ├── Terrain\          Heightmaps, terrain chunks, scatter
@@ -149,8 +145,7 @@ repository, [phpolygon/editor](https://github.com/phpolygon/editor).
 - Composer
 
 Optional extensions (see `suggest` in `composer.json`): `ext-gd` for visual
-regression tests, `ext-parallel` (ZTS) for multithreading, `ext-glfw` and
-`ext-vulkan` for the legacy standalone renderers.
+regression tests, `ext-parallel` (ZTS) for multithreading.
 
 ### Installation
 
@@ -229,13 +224,11 @@ Composer. The `examples/` directory of this repository holds runnable demos
 | `quality_showcase.php` | The visual-quality features with live toggles |
 | `fieldtracing_bake.php`, `fieldtracing_sdf.php`, `fieldtracing_volume.php` | SDF authoring and baking on the CPU, sphere-traced on the GPU |
 | `vegetation_catalog.php`, `grass_catalog.php`, `conforming_surfaces.php` | Headless catalogues rendered to PNG: plants, grass, paths and plazas on terrain |
-| `opengl_*.php`, `vulkan_*.php` | Shapes, materials, lighting, instancing and a spinning box for the legacy renderers |
+| `showcase_*.php` | 3D shapes, materials, lighting and instancing |
 
 The `fieldtracing_bake.php` example prints to the
 console and needs no GPU. The catalogues and `--screenshot=out.png` on the
-fieldtracing demos render without showing a window. The `opengl_*` and
-`vulkan_*` examples select `renderBackend3D`; with php-vio loaded the engine
-still renders through `VioRenderer3D` unless `useNative3D: true` is set.
+fieldtracing demos render without showing a window.
 
 ## Build System
 
@@ -346,7 +339,7 @@ the GPU-backed image tests.
 | 4 | Editor infrastructure — inspector, registry, commands, NativePHP desktop app (now [phpolygon/editor](https://github.com/phpolygon/editor)) | Done |
 | 5 | Engine services — localization, save system, audio manager, UI system | Done |
 | 6 | Build & test — build pipeline, headless mode, visual regression testing | Done |
-| 7 | 3D pipeline — OpenGL and Vulkan backends, RenderCommandList, shadows, instancing | Done |
+| 7 | 3D pipeline — RenderCommandList, shadows, instancing | Done |
 | 8 | php-vio — unified backend for window, input, audio, 2D/3D rendering (Direct3D 11/12, Vulkan, Metal, OpenGL) | Done |
 | 9 | First game — engine validation through real-world usage | Done (shipped on Steam) |
 

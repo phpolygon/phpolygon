@@ -23,7 +23,6 @@ final class GrassShaderConsistencyTest extends TestCase
         return [
             'vio mesh3d.vert' => self::read('vio/mesh3d.vert.glsl'),
             'vio gbuffer.vert' => self::read('vio/gbuffer.vert.glsl'),
-            'gl mesh3d.vert' => self::read('mesh3d.vert.glsl'),
         ];
     }
 
@@ -88,31 +87,24 @@ final class GrassShaderConsistencyTest extends TestCase
         self::assertStringContainsString('vec3 grassBlade(', $out);
     }
 
-    public function testBothFragmentSourcesColourTheBladesIdentically(): void
+    public function testTheFragmentSourceColoursTheBlades(): void
     {
-        $vio = self::read('vio/mesh3d.frag.glsl');
-        $gl = self::read('mesh3d.frag.glsl');
-        $blocks = [];
-        foreach (['vio' => $vio, 'gl' => $gl] as $name => $src) {
-            self::assertStringContainsString('uniform int   u_grass_shade;', $src, $name);
-            self::assertStringContainsString('uniform vec3  u_grass_tip;', $src, $name);
-            self::assertStringContainsString('uniform vec4  u_grass_look;', $src, $name);
-            self::assertStringContainsString('uniform vec2  u_grass_far_fade;', $src, $name);
-            self::assertStringNotContainsString('uniform int   u_grass;', $src, "{$name}: the fragment flag has a stage-local name");
-            $blocks[$name] = self::block($src, '    if (u_grass_shade == 1) {', "        albedo = gc;\n    }");
-        }
-        self::assertSame($blocks['vio'], $blocks['gl']);
-        // translucency toward the tips (vio)
-        self::assertStringContainsString('sssStrength *= mix(0.25, 1.0, clamp(v_uv.y, 0.0, 1.0));', $vio);
+        $src = self::read('vio/mesh3d.frag.glsl');
+        self::assertStringContainsString('uniform int   u_grass_shade;', $src);
+        self::assertStringContainsString('uniform vec3  u_grass_tip;', $src);
+        self::assertStringContainsString('uniform vec4  u_grass_look;', $src);
+        self::assertStringContainsString('uniform vec2  u_grass_far_fade;', $src);
+        self::assertStringNotContainsString('uniform int   u_grass;', $src, 'the fragment flag has a stage-local name');
+        self::assertStringContainsString('if (u_grass_shade == 1) {', $src);
+        // translucency toward the tips
+        self::assertStringContainsString('sssStrength *= mix(0.25, 1.0, clamp(v_uv.y, 0.0, 1.0));', $src);
     }
 
     public function testRenderersUploadTheGrassUniforms(): void
     {
         $vio = (string) file_get_contents(__DIR__ . '/../../src/Rendering/VioRenderer3D.php');
-        $gl = (string) file_get_contents(__DIR__ . '/../../src/Rendering/OpenGLRenderer3D.php');
         foreach (["'u_grass'", "'u_grass_shade'", "'u_grass_far_fade'", "'u_grass_bend'", "'u_grass_tip'", "'u_grass_look'", "'u_grass_range'", 'u_grass_push['] as $u) {
             self::assertStringContainsString($u, $vio, "VioRenderer3D sets {$u}");
-            self::assertStringContainsString($u, $gl, "OpenGLRenderer3D sets {$u}");
         }
         // forward pass and G-buffer
         self::assertGreaterThanOrEqual(2, substr_count($vio, "'u_grass'"));

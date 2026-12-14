@@ -41,6 +41,13 @@ class EngineConfig
          */
         public readonly bool $offscreen = false,
         public readonly bool $is3D = false,
+        /**
+         * 'null' gives a headless engine the null renderer (as headless does anyway).
+         * No other value selects anything: php-vio picks the graphics API, see
+         * $vioBackend. Values other than 'opengl' and 'null' are accepted and logged
+         * as ignored. One side effect remains: 'metal' and 'vulkan' make a windowed 3D
+         * engine pump the window events once before it builds the renderer.
+         */
         public readonly string $renderBackend3D = 'opengl',
         public readonly ?ThreadingMode $threadingMode = null,
         public readonly ?InputInterface $input = null,
@@ -68,12 +75,8 @@ class EngineConfig
         public readonly float $splashDuration = 2.5,
         public readonly string $vioBackend = 'auto',
         /**
-         * When true and ext-vio is loaded, the 3D pipeline still runs through
-         * a native renderer (VulkanRenderer3D / OpenGLRenderer3D) keyed by
-         * $renderBackend3D, while vio continues to own the window and 2D
-         * pipeline. 'metal' has no native renderer any more — vio's Metal
-         * backend is the macOS 3D path (php-metal-gpu was retired) — so the
-         * flag is ignored there.
+         * Ignored, kept so existing configs still construct: there are no native
+         * renderers next to php-vio any more. True only writes a log line.
          */
         public readonly bool $useNative3D = false,
         /**

@@ -6,10 +6,9 @@ namespace PHPolygon\Tests\Audio;
 
 use PHPUnit\Framework\TestCase;
 use PHPolygon\Audio\AudioManager;
-use PHPolygon\Audio\GLFWAudioBackend;
 use PHPolygon\Audio\NullAudioBackend;
 
-class GLFWAudioBackendTest extends TestCase
+class NullAudioBackendTest extends TestCase
 {
     public function testNullBackendPlayReturnsIncrementingIds(): void
     {
@@ -53,28 +52,5 @@ class GLFWAudioBackendTest extends TestCase
         $manager = new AudioManager();
         $manager->setMasterVolume(0.5);
         $this->assertEqualsWithDelta(0.5, $manager->getMasterVolume(), 0.001);
-    }
-
-    public function testGLFWAudioBackendClassExists(): void
-    {
-        $this->assertTrue(class_exists(GLFWAudioBackend::class));
-    }
-
-    /**
-     * @requires extension glfw
-     */
-    public function testGLFWAudioBackendCanInstantiate(): void
-    {
-        if (!class_exists(\GL\Audio\Engine::class)) {
-            $this->markTestSkipped('GL\Audio\Engine not available');
-        }
-
-        $backend = new GLFWAudioBackend();
-        $this->assertEqualsWithDelta(1.0, $backend->getMasterVolume(), 0.001);
-
-        $backend->setMasterVolume(0.7);
-        $this->assertEqualsWithDelta(0.7, $backend->getMasterVolume(), 0.001);
-
-        $backend->dispose();
     }
 }

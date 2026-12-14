@@ -11,7 +11,7 @@ namespace PHPolygon\Audio\Codec;
  *
  * Format names are codec names: `wav`, `flac`, `mp3`, `vorbis` (`.ogg`) and
  * `opus` (`.opus`). php-vio reports its own list through `vio_audio_formats()`;
- * a php-vio without that function (or no php-vio, e.g. php-glfw audio) decodes
+ * a php-vio without that function (or no php-vio at all) decodes
  * WAV, FLAC and MP3. WAV and FLAC are always encodable – {@see WavWriter} and
  * {@see FlacWriter} are plain PHP – so FLAC is the universal fallback.
  */

@@ -17,8 +17,7 @@ namespace PHPolygon\Rendering\Quality;
  * local lights, fog, emission; no specular lobes, IBL, clearcoat, relief, normal or
  * surface patterns, weathering, rain, decals, volumetrics, cloud shadows). It is a
  * variant of the base program, not a shader override: instancing, the proc-mode
- * branches, the surface hook and the MRT path keep working. Only the vio renderers
- * apply it; the GL family and native Vulkan draw it as Full.
+ * branches, the surface hook and the MRT path keep working.
  */
 enum ShaderQuality: string
 {

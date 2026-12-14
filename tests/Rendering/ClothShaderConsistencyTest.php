@@ -7,18 +7,14 @@ namespace PHPolygon\Tests\Rendering;
 use PHPUnit\Framework\TestCase;
 
 /**
- * Locks the procedural-cloth sway formula across the three shader sources
- * so the GLSL (OpenGL) and Vio GLSL backends can't silently
- * drift apart. Each "magic constant" is verified to appear in every shader
- * source - the literals are deliberately not extracted into a shared header
- * because each backend lives in its own language.
+ * Locks the procedural-cloth sway formula of the mesh vertex shader. Each
+ * "magic constant" is verified to appear in the source.
  *
  * If you intentionally re-tune the cloth feel, update the constant here
- * AND the three shader sources in lock-step.
+ * AND the shader source.
  */
 final class ClothShaderConsistencyTest extends TestCase
 {
-    private const GLSL_PATH  = __DIR__ . '/../../resources/shaders/source/mesh3d.vert.glsl';
     private const VIO_PATH   = __DIR__ . '/../../resources/shaders/source/vio/mesh3d.vert.glsl';
 
     /**
@@ -27,7 +23,6 @@ final class ClothShaderConsistencyTest extends TestCase
     private function shaderSources(): array
     {
         return [
-            'glsl'  => (string) file_get_contents(self::GLSL_PATH),
             'vio'   => (string) file_get_contents(self::VIO_PATH),
         ];
     }

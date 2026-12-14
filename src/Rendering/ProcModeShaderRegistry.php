@@ -35,7 +35,11 @@ namespace PHPolygon\Rendering;
  * in one dialect may be absent in another). A mode absent from a dialect simply
  * registers no snippet there.
  *
- * PROGRAM VARIANTS (vio family only; the native-GL renderer has one program and
+ * The engine ships no native-GL mesh shader and no renderer splices that family any
+ * more: the `$gl*` parameters are accepted so existing registrations keep working,
+ * and nothing compiles what they hold.
+ *
+ * PROGRAM VARIANTS (vio family only; the native-GL family has one program and
  * always takes every mode): the übershader must not grow with every look. A game
  * moves modes out of the base program with {@see defineVariant()}: those modes
  * compile into a program of their own, which can also leave out engine paths it

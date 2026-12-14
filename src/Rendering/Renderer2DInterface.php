@@ -60,7 +60,7 @@ interface Renderer2DInterface extends RenderContextInterface
      * a few frames later. Intended for large CJK fallback fonts whose
      * synchronous load otherwise stalls startup for many seconds.
      *
-     * Backends without async support (NanoVG/GLFW fallback, GD test renderer,
+     * Backends without async support (GD test renderer,
      * null renderer) may treat this as a synchronous alias for {@see loadFont()}
      * — the call is always safe and the font ends up registered either way.
      */
@@ -77,8 +77,8 @@ interface Renderer2DInterface extends RenderContextInterface
      * makes such backends rasterize the atlas at size*scale physical pixels
      * while keeping every metric in logical units, so text stays crisp.
      *
-     * Backends that already rasterize per device-pixel (NanoVG/GLFW via
-     * devicePixelRatio, the GD test renderer, the null renderer) may treat this
+     * Backends that already rasterize per device-pixel (the GD test
+     * renderer, the null renderer) may treat this
      * as a no-op — the call is always safe. Values below 1.0 are clamped.
      */
     public function setFontRenderScale(float $scale): void;
@@ -175,8 +175,8 @@ interface Renderer2DInterface extends RenderContextInterface
      * pre-rasterise glyph atlases and warm sprite uploads during splash without
      * ever presenting the pixels.
      *
-     * Implementations that cannot redirect rendering (NanoVG/GLFW fallback,
-     * `NullRenderer2D`, GD test renderer) may treat this as a no-op alias for
+     * Implementations that cannot redirect rendering
+     * (`NullRenderer2D`, GD test renderer) may treat this as a no-op alias for
      * `beginFrame()` — the warm callback still exercises glyph paths against
      * the default surface; we accept the minor flash on those backends because
      * vio is the shipping path.

@@ -22,8 +22,8 @@ use PHPolygon\Rendering\Renderer2DInterface;
  * parameters of the draw call, textures for the names in `$samplers` from its textures.
  *
  * An effect runs where its setting is on, every feature in `$features` is there and the
- * shader compiles; otherwise, and on renderers without effects (the php-glfw renderer,
- * GD, headless), `$fallback` draws instead. Nothing at all happens when there is none.
+ * shader compiles; otherwise, and on renderers without effects (GD,
+ * headless), `$fallback` draws instead. Nothing at all happens when there is none.
  */
 final class Effect2D
 {

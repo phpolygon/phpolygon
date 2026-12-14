@@ -8,8 +8,6 @@
         "ext-vio": "*"
     },
     "suggest": {
-        "ext-glfw": "OpenGL backend (legacy) - required when using Renderer2D/OpenGLRenderer3D/Window/Input",
-        "ext-vulkan": "Vulkan 3D backend (renderBackend3D: 'vulkan') - install via PIE: pie install hmennen90/php-vulkan",
         "ext-gd": "Required for visual regression testing (GdRenderer2D) and logo/image generation",
         "ext-ffi": "Alternative GPU binding mechanism (not used for frame-critical calls)",
         "ext-parallel": "Required for multithreading support (ZTS build)",

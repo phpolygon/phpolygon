@@ -15,8 +15,8 @@ use PHPolygon\Rendering\Effects\ReducedMotion;
 /**
  * Register entries of the engine's own accessibility options. Unlike a game's
  * effects they run at every tier (a player who needs one needs it on any machine),
- * draw the same under ShaderQuality::Unlit (they work on the finished image) and
- * do not exist on the GL family. The Engine registers them at start-up.
+ * and draw the same under ShaderQuality::Unlit (they work on the finished image).
+ * The Engine registers them at start-up.
  */
 final class AccessibilityEffects
 {

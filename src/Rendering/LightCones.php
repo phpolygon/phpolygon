@@ -128,8 +128,8 @@ final class LightCones
     }
 
     /**
-     * The register entry. Additive and unlit, so ShaderQuality::Unlit shows it as it is;
-     * the php-glfw renderer draws no beams. It does not move by itself, and changes its
+     * The register entry. Additive and unlit, so ShaderQuality::Unlit shows it as it is.
+     * It does not move by itself, and changes its
      * brightness only with its light, which is where a flicker would have to be limited.
      * Cost: null until measured.
      */

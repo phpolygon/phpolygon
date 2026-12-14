@@ -92,9 +92,8 @@ class NullRenderer3D implements Renderer3DInterface, AnimationClockInterface
         $this->lastAppliedSettings = $settings;
         $this->applySettingsCallCount++;
 
-        // Mirror the OpenGL backend's offscreen-target sizing logic so tests
-        // can verify Phase 1.5 wiring without a real GPU. The math here matches
-        // OpenGLRenderer3D::beginOffscreenIfRequired().
+        // Offscreen-target sizing, so tests can verify the render-scale and
+        // anti-aliasing wiring without a real GPU.
         $needsOffscreen = $settings->renderScale !== 1.0
             || $settings->antiAliasing !== \PHPolygon\Rendering\Quality\AntiAliasing::Off;
 

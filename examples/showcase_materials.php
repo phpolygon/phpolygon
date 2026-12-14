@@ -1,7 +1,7 @@
 <?php
 
 /**
- * PHPolygon — OpenGL materials showcase
+ * PHPolygon — materials showcase
  *
  * Five spheres demonstrating the PBR material parameter space:
  *   [0] Matte plastic — low metallic, high roughness
@@ -10,7 +10,7 @@
  *   [3] Polished chrome — high metallic, low roughness
  *   [4] Emissive      — glowing surface
  *
- * Run: php examples/opengl_materials.php
+ * Run: php examples/showcase_materials.php
  */
 
 declare(strict_types=1);
@@ -35,11 +35,10 @@ use PHPolygon\System\Camera3DSystem;
 use PHPolygon\System\Renderer3DSystem;
 
 $engine = new Engine(new EngineConfig(
-    title:           'PHPolygon — OpenGL materials',
+    title:           'PHPolygon — materials',
     width:           1280,
     height:          720,
     is3D:            true,
-    renderBackend3D: 'opengl',
 ));
 
 $engine->onInit(function () use ($engine): void {

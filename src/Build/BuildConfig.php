@@ -18,7 +18,7 @@ class BuildConfig
     public string $run = '';
 
     /** @var array<string> */
-    public array $phpExtensions = ['glfw', 'mbstring', 'zip', 'phar'];
+    public array $phpExtensions = ['vio', 'mbstring', 'zip', 'phar'];
 
     /**
      * build.json `php.ini`: settings embedded into the combined executable (see

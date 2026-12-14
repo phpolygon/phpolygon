@@ -12,7 +12,7 @@ use VioTexture;
  * Off-screen render target backing the Phase 1.5 render-scale + AA pipeline
  * on the vio backend.
  *
- * Mirrors `OpenGLOffscreenTarget` semantically. The target is allocated
+ * The target is allocated
  * lazily and rebuilt whenever the requested size or sample count changes.
  * vio is responsible for the underlying GPU lifecycle - the previous
  * VioRenderTarget object is dropped (PHP GC releases it) before a new one

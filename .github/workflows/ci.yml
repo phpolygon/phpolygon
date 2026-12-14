@@ -39,52 +39,6 @@ jobs:
       - name: Run PHPUnit (exclude font VRT)
         run: vendor/bin/phpunit --exclude-group font-vrt
 
-  tests-gpu:
-    name: PHP ${{ matrix.php }} — GPU (xvfb)
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        php: ['8.5']
-
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Setup PHP
-        uses: shivammathur/setup-php@v2
-        with:
-          php-version: ${{ matrix.php }}
-          extensions: gd, mbstring, dom, xml
-          coverage: none
-
-      - name: Install system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            build-essential cmake \
-            libglfw3-dev xvfb \
-            libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
-
-      - name: Build php-glfw
-        run: |
-          git clone https://github.com/mario-deluna/php-glfw
-          cd php-glfw
-          sudo phpize
-          ./configure --enable-glfw
-          # php-glfw has C++ sources but PHP's link line only carries GLFW_SHARED_LIBADD (-lglfw), no libstdc++:
-          # on the ubuntu-26.04 runner the extension then fails to load ('undefined symbol: __gxx_personality_v0').
-          make -j"$(nproc)" GLFW_SHARED_LIBADD="-lglfw -lstdc++"
-          sudo make install
-          cd ..
-          echo 'extension=glfw.so' | sudo tee -a "$(php -r 'echo php_ini_loaded_file();')"
-          php -m 2>/dev/null | grep -qix glfw || { echo "glfw did not load" >&2; php -m >&2; exit 1; }
-
-      - name: Install Composer dependencies
-        run: composer install --no-interaction --ignore-platform-reqs
-
-      - name: Run PHPUnit with GPU (exclude font VRT)
-        run: xvfb-run --auto-servernum vendor/bin/phpunit --exclude-group font-vrt
-
   vio-shaders:
     name: Shader image tests on vio (OpenGL + Vulkan/lavapipe)
     runs-on: ubuntu-24.04
@@ -144,52 +98,6 @@ jobs:
           PHPOLYGON_SHADER_HARNESS_BACKEND: vulkan
         run: xvfb-run --auto-servernum vendor/bin/phpunit --fail-on-skipped tests/Rendering/Shader
 
-  gl-matrix:
-    name: OpenGL version matrix (Mesa 3.0-4.6)
-    runs-on: ubuntu-latest
-
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Setup PHP
-        uses: shivammathur/setup-php@v2
-        with:
-          php-version: '8.5'
-          extensions: gd, mbstring, dom, xml
-          coverage: none
-
-      - name: Install system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            build-essential cmake \
-            libglfw3-dev xvfb xauth \
-            libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev \
-            libgl1-mesa-dri mesa-utils
-
-      - name: Build php-glfw
-        run: |
-          git clone https://github.com/mario-deluna/php-glfw
-          cd php-glfw
-          sudo phpize
-          ./configure --enable-glfw
-          # php-glfw has C++ sources but PHP's link line only carries GLFW_SHARED_LIBADD (-lglfw), no libstdc++:
-          # on the ubuntu-26.04 runner the extension then fails to load ('undefined symbol: __gxx_personality_v0').
-          make -j"$(nproc)" GLFW_SHARED_LIBADD="-lglfw -lstdc++"
-          sudo make install
-          cd ..
-          echo 'extension=glfw.so' | sudo tee -a "$(php -r 'echo php_ini_loaded_file();')"
-          php -m 2>/dev/null | grep -qix glfw || { echo "glfw did not load" >&2; php -m >&2; exit 1; }
-
-      - name: Install Composer dependencies
-        run: composer install --no-interaction --ignore-platform-reqs
-
-      - name: Run OpenGL version matrix (forced GL 3.0/3.1/3.3/4.1/4.6 via Mesa)
-        env:
-          LIBGL_ALWAYS_SOFTWARE: '1'
-          GALLIUM_DRIVER: llvmpipe
-        run: sh .docker/gl-matrix.sh
-
   shaders:
     name: Shader validation
     runs-on: ubuntu-latest
@@ -223,28 +131,6 @@ jobs:
           php-version: '8.5'
           extensions: gd, mbstring, dom, xml
           coverage: none
-
-      - name: Install system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            build-essential cmake \
-            libglfw3-dev \
-            libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
-
-      - name: Build php-glfw
-        run: |
-          git clone https://github.com/mario-deluna/php-glfw
-          cd php-glfw
-          sudo phpize
-          ./configure --enable-glfw
-          # php-glfw has C++ sources but PHP's link line only carries GLFW_SHARED_LIBADD (-lglfw), no libstdc++:
-          # on the ubuntu-26.04 runner the extension then fails to load ('undefined symbol: __gxx_personality_v0').
-          make -j"$(nproc)" GLFW_SHARED_LIBADD="-lglfw -lstdc++"
-          sudo make install
-          cd ..
-          echo 'extension=glfw.so' | sudo tee -a "$(php -r 'echo php_ini_loaded_file();')"
-          php -m 2>/dev/null | grep -qix glfw || { echo "glfw did not load" >&2; php -m >&2; exit 1; }
 
       - name: Install Composer dependencies
         run: composer install --no-interaction --ignore-platform-reqs

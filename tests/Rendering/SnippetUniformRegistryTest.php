@@ -51,11 +51,10 @@ final class SnippetUniformRegistryTest extends TestCase
         );
     }
 
-    public function testBothMeshFragmentCopiesHoldTheSentinel(): void
+    public function testTheMeshFragmentShaderHoldsTheSentinel(): void
     {
         $root = dirname(__DIR__, 2) . self::SHADERS;
         self::assertStringContainsString(ProcModeShaderRegistry::UNIFORMS_SENTINEL, (string) file_get_contents($root . 'vio/mesh3d.frag.glsl'));
-        self::assertStringContainsString(ProcModeShaderRegistry::UNIFORMS_SENTINEL, (string) file_get_contents($root . 'mesh3d.frag.glsl'));
     }
 
     /**

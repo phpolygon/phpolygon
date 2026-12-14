@@ -18,7 +18,7 @@ use PHPUnit\Framework\TestCase;
  * The warm-render path lets games pre-rasterise glyph atlases and warm up
  * sprite textures during the splash phase without ever presenting the pixels
  * on the swapchain. On vio it routes draws into a private off-screen target;
- * on `NullRenderer2D` / GLFW fallback / GD it falls back to the default
+ * on `NullRenderer2D` / GD it falls back to the default
  * surface but still executes the callback exactly once so glyph paths run.
  *
  * These tests exercise the contract on the `NullRenderer2D` backend (headless

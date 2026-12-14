@@ -1,8 +1,7 @@
 # PHPolygon VRT with the real php-vio backend, GPU-free.
 #
-# vio is the engine's primary backend, so the VRT suite should exercise it — not
-# just the GD software rasteriser (.docker/vrt.Dockerfile) or the standalone
-# php-glfw GL matrix (.docker/gl.Dockerfile). This image builds php-vio with its
+# vio is the engine's backend, so the VRT suite should exercise it — not just
+# the GD software rasteriser (.docker/vrt.Dockerfile). This image builds php-vio with its
 # Vulkan + OpenGL backends and runs headlessly under Xvfb on Mesa's software
 # implementations: lavapipe (Vulkan) and llvmpipe (OpenGL). No GPU required.
 #

@@ -16,7 +16,7 @@ final class EffectDefinition
      * @param EffectTier     $tier          lowest graphics tier the effect runs at
      * @param EffectCost|null $cost         last measurement; null = not measured yet
      * @param EffectFallback $unlitFallback what ShaderQuality::Unlit shows instead
-     * @param EffectFallback $glFallback    what the php-glfw renderer shows instead
+     * @param EffectFallback $glFallback    not read by any renderer; kept so existing definitions construct
      */
     public function __construct(
         public readonly string $name,
