@@ -624,17 +624,26 @@ class PhpCodeGenerator
         }
 
         $ref = new ReflectionClass($componentClass);
-        $constructor = $ref->getConstructor();
-        if ($constructor === null) {
-            return;
+
+        // Constructor parameters, and the public properties assigned after construction.
+        $typed = [];
+        foreach ($ref->getProperties(ReflectionProperty::IS_PUBLIC) as $property) {
+            $typed[$property->getName()] = $property;
+        }
+        foreach ($ref->getConstructor()?->getParameters() ?? [] as $param) {
+            $typed[$param->getName()] = $param;
         }
 
-        foreach ($constructor->getParameters() as $param) {
-            if (!array_key_exists($param->getName(), $data)) {
+        foreach ($typed as $name => $member) {
+            if (!array_key_exists($name, $data)) {
+                continue;
+            }
+            // An assignment that is left out for equalling the default needs no import.
+            if ($member instanceof ReflectionProperty && $member->hasDefaultValue() && $member->getDefaultValue() == $data[$name]) {
                 continue;
             }
 
-            $type = $param->getType();
+            $type = $member->getType();
             if (!$type instanceof ReflectionNamedType) {
                 continue;
             }

@@ -1088,6 +1088,7 @@ Components follow the same ECS discipline as 2D. 3D-specific components:
 | `PointLight` | `color: Color`, `intensity: float`, `radius: float`, `castsShadow`, `shadowPriority`, `shadowResolution` (see "Shadowed point lights") |
 | `CharacterController3D` | Capsule collision, gravity, slope detection, `stepHeight` (on every collider, see "Character collision"); `groundEntityId` names what it stands on (see "Physics queries") |
 | `Outline` | `enabled`, `color`, `widthPx`, `includeChildren` — outline this entity's mesh (and its children's) |
+| `RollerShutter` / `GateActivator` | Curtain of a roller shutter gate / a body such gates notice (see "Roller shutter gates") |
 | `SurfaceText` | Text fixed on a surface in world space, by literal or translation key (see "Text on surfaces") |
 | `LightCone` | Visible beam of the `SpotLight` on the same entity: `density`, `length`, `edgeSoftness`, `axisFade`, `maxDistance`, `enabled` (see "Light cones") |
 
@@ -1099,6 +1100,7 @@ components on the same entity.
 | System | Purpose |
 |---|---|
 | `Renderer3DSystem` | Collects `MeshRenderer` + `Transform3D`, builds `RenderCommandList`, flushes |
+| `RollerShutterSystem` | Opens and closes `RollerShutter` gates, curtain mesh and collider follow; after whatever moves bodies, BEFORE `Physics3DSystem` |
 | `SkinnedMeshRendererSystem` | Emits `DrawSkinnedMesh` for `SkinnedMeshRenderer` figures (palettes, culling, LODs); before `Renderer3DSystem` |
 
 `Renderer3DSystem` culling and selection (`Renderer3DSystemCullingTest`): the camera position is the
@@ -2085,6 +2087,66 @@ $builder->entity('Hall_Stage')->with(new StagedDemonstration('hall.bridge', anch
   0.024 / 0.007 ms, one demonstration running 0.08-0.11 / 0.030 ms. One index rebuild with the full
   pass after it: 6.7-7.4 / 3.2-6.1 ms. The attach observers make attaching 20,000 unstaged entities
   with three observed components each slower by 9-32 / 8-18 ms (on 144-174 / 102-117 ms).
+
+### Roller shutter gates (`RollerShutter` + `RollerShutterSystem`)
+
+A curtain that rolls up into a drum above an opening (`tests/System/RollerShutterSystemTest.php`,
+`tests/Prefab/Door/RollerShutterBuilderTest.php`, headless). Per gate two entities and two draws:
+`<prefix>_Shutter` (`RollerShutter`, curtain `MeshRenderer`, `BoxCollider3D`, `Signals`) and
+`<prefix>_ShutterHousing` (drum, rails after `withFrame()`; no collider - the surrounding wall has
+that). Gates turn about Y only.
+
+```php
+DoorBuilder::rollerShutter(width: 4.0, height: 4.0, openSpeed: 1.2, closeSpeed: 0.8, approachRadius: 3.0)
+    ->withPrefix('Dock_A')->withFrame(0.1, 0.16)
+    ->configure(fn (RollerShutter $s) => $s->closeDelay = 3.0)      // every other property
+    ->buildAt($builder, $opening, new DoorMaterials(panel: 'slats', frame: 'casing'));
+// or ->build($builder, $openingCentre, $yawQuaternion, $materials), like every door builder
+
+$world->addSystem(new RollerShutterSystem($engine->events, $opensFor, $blocksFor));  // before Physics3DSystem
+
+$gate = $world->getComponent($curtainId, RollerShutter::class);
+$gate->hold('carrier-7'); $gate->release('carrier-7');               // or Signals channel 'open'
+$gate->press(); $gate->close(); $gate->lock(); $gate->unlock();
+```
+
+- **Triggers**, each its own flag, combinable, all off = stays shut: `$proximity` (default on;
+  `$approachRadius`, `$sides` Both/Front/Back with Front = local +Z, `$openForCharacters`,
+  `$openForGroups`, `GateActivator::$opens`, the system's `$opensFor` closure), `$manual` (`press()`,
+  default off - the engine has no interaction system, the game calls it from its own use action),
+  `$command` (`hold()` per reason, `$holdChannel` through `SignalSource`; default on). `$locked`
+  ignores them all. `$openDelay` (closed gate only), `$closeDelay`, `$autoClose` (off = stays open
+  until `close()` / `press()` / `lock()`), `$openSpeed` / `$closeSpeed`, `$restOpen`.
+- **Something in the way** (`$obstruction`): `Reverse` (default) goes up again, `Stop` holds its
+  place (state `Blocked`), `Crush` keeps closing. Which bodies count: `$blockForCharacters`,
+  `$blockForGroups`, `GateActivator::$blocks`, `$blockForRigidBodies`, the `$blocksFor` closure. A
+  body that does not count meets the curtain as any solid and is pushed by physics.
+- **Crush:** a body is caught when the bottom edge passes its top: once per closing a
+  `RollerShutterCrushed(gateId, bodyId, damage)` event, plus `$crushDamage` through
+  `DamageSystem::damage()` if it has `Health` (i-frames and `ShooterGameState` lives apply). The
+  collider's bottom stays just above a caught body until it has left the curtain (the mesh comes down
+  all the way): no launch, nobody inside geometry, both sides stay reachable. A dead body that stays in
+  the world keeps the collider raised; remove it. Approaching bodies still open a crush gate - a trap
+  sets `$openForCharacters = false` or `$proximity = false`. Limits: without a `ShooterGameState`,
+  `DamageSystem` refills a `Team::Player` body instead of killing it, and `Health` takes `ceil()` of the
+  amount; a body that code without physics moves under the edge after it has passed its top is not
+  caught, so the collider overlaps it.
+- **Locking in:** the defaults lock nobody in (approach from both sides, never closes onto a body).
+  That is a property of the defaults, not enforced against a game's settings.
+- Bodies are `CharacterController3D`, `GateActivator` (a box turned with its entity: carriers,
+  vehicles) and dynamic `RigidBody3D` with a box collider (obstruct only). A `GateActivator` replaces
+  the character rules for that entity. Group strings tell player, NPC and vehicle apart.
+- The curtain is never scaled: it draws `ceil(closed height / slatHeight)` slats
+  (`Geometry\RollerShutterMesh`, lazy meshes keyed on the dimensions, shared between equal gates) and
+  is lifted; the overshoot is inside the drum. UVs are metres.
+- The curtain entity is top-level with its own yaw, because a collider turned through a parent
+  collides as its world AABB. The system writes its position height, mesh, visibility and collider only
+  when they change and clears the collider's cached matrix when the size does.
+- Saved with the component: every setting, `$lift`, `$latched`. Holds, delays and the caught bodies are
+  run-time state; the game holds again after a load.
+- Measured 2026-12-14 (PHP 8.5.12 CLI, i9-9900K with other test runs on the machine, no GPU, median of 5 x 3000 updates through a plain
+  loop over `benchmarks/micro/System/RollerShutterSystemBench.php`: 30 gates, 40 characters), without
+  OPcache / with tracing JIT: all at rest 0.385 / 0.129 ms, all moving 0.561 / 0.212 ms per update.
 
 ### Navigation agents — NavMesh paths and authored waypoints (`NavMeshAgent` + `NavigationSystem`)
 

@@ -65,6 +65,19 @@ class DoorBuilder
         return new TrapdoorBuilder($width, $depth, $thickness, $openAngle, $hingeSide, $damping, $mass);
     }
 
+    /** Rolltor — a curtain that rolls up into a drum, moved by RollerShutterSystem */
+    public static function rollerShutter(
+        float $width = 4.0,
+        float $height = 4.0,
+        float $thickness = 0.06,
+        float $openSpeed = 1.0,
+        ?float $closeSpeed = null,
+        bool $restOpen = false,
+        float $approachRadius = 2.5,
+    ): RollerShutterBuilder {
+        return new RollerShutterBuilder($width, $height, $thickness, $openSpeed, $closeSpeed, $restOpen, $approachRadius);
+    }
+
     /** Drehtuer — rotates around center, no angle limits */
     public static function revolving(
         float $width = 0.8,
