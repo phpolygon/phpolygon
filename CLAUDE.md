@@ -21,7 +21,8 @@ The legacy paths are gone (breaking change): the standalone OpenGL renderer and 
 `VulkanRenderer3D`, both php-glfw audio backends, `GlCapabilities` / `Engine::glFeatureTier()` and every use of
 php-glfw and php-vulkan. `EngineConfig::$useNative3D` and `$renderBackend3D` stay accepted for existing games:
 `useNative3D: true` and any `renderBackend3D` other than `'opengl'` / `'null'` write one log line and select nothing
-(`Engine::ignoredRendererSettings()`). The graphics API is `$vioBackend`.
+(`Engine::ignoredRendererSettings()`). The graphics API is `$vioBackend`. `'metal'` / `'vulkan'` additionally keep
+one event pump before the 3D renderer is built.
 
 Games are built in separate repositories and require `phpolygon/phpolygon`
 via Composer.

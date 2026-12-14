@@ -45,7 +45,8 @@ class EngineConfig
          * 'null' gives a headless engine the null renderer (as headless does anyway).
          * No other value selects anything: php-vio picks the graphics API, see
          * $vioBackend. Values other than 'opengl' and 'null' are accepted and logged
-         * as ignored.
+         * as ignored. One side effect remains: 'metal' and 'vulkan' make a windowed 3D
+         * engine pump the window events once before it builds the renderer.
          */
         public readonly string $renderBackend3D = 'opengl',
         public readonly ?ThreadingMode $threadingMode = null,
