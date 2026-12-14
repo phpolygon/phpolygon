@@ -240,7 +240,7 @@ MaterialRegistry::register('debug_flat', new Material(
 
 Priority: `SetShader` override > `Material::$shader` > `'default'`
 
-Built-in shaders (registered automatically by the renderer):
+Built-in shaders (compiled by `VioRenderer3D` from `resources/shaders/source/vio/`):
 
 | Shader ID | Purpose | Source files |
 |---|---|---|
@@ -250,11 +250,10 @@ Built-in shaders (registered automatically by the renderer):
 | `depth` | Debug: visualize depth buffer (white=near, black=far) | `depth.vert/frag.glsl` |
 | `shadow` | Depth-only pass for shadow maps (used internally by renderer) | `shadow.vert/frag.glsl` |
 | `skybox` | Cubemap skybox (used internally by SetSkybox command) | `skybox.vert/frag.glsl` |
-| `fxaa` | Fullscreen post-process AA (used internally when AntiAliasing::FXAA is selected; fullscreen-triangle vertex stage, no VBO) | `fxaa.vert/frag.glsl` |
+| `fxaa` | Fullscreen post-process AA (used internally when AntiAliasing::FXAA is selected) | `fxaa.vert/frag.glsl` |
 
-All built-in shaders can be overridden by registering a shader with the same ID
-before the renderer is constructed. Custom shaders are compiled lazily on first
-use and cached. Unknown shader IDs fall back to `'default'`.
+A custom shader is registered in `ShaderRegistry` under an ID of its own, compiled lazily on first use and cached;
+a built-in ID cannot be replaced that way. Unknown shader IDs fall back to `'default'`.
 
 Custom shaders must use the same vertex attribute layout as built-in shaders
 (location 0–2: position/normal/uv, 3–6: instance matrix). Uniforms that the
@@ -3230,7 +3229,7 @@ uploads, no extra passes. All are documented in
 | `GraphicsSettings::$vignetteIntensity` | Radial darkening evaluated against `gl_FragCoord / u_viewport_size`. |
 | `GraphicsSettings::$volumetricFog` | 8-step in-shader ray-march with sun-aligned phase function, shadowed per step (one CSM tap, jittered start - no glow through walls). `DirectionalLight::$volumetricScale` scales the primary light's share (the day/night cycle sets `DayNightCycle::$moonScattering` for the moon). Independent from `SetFog`. |
 | ACES tone mapping | Every mesh-shader exit path runs `toneMapACES()` before gamma. Vio's HDR tonemap pass uses the same curve. |
-| Camera-following shadow + texel-snap | `ShadowMapRenderer::updateLightMatrix($dir, $cameraTarget)` and the equivalent on Vio centre the shadow frustum on the camera and snap to the shadow-map grid. |
+| Camera-following shadow + texel-snap | The shadow cascades of `VioRenderer3D` centre the shadow frustum on the camera and snap to the shadow-map grid. |
 | `AreaLightHelper` | Forward-pipeline rectangular area light = grid of point-light samples summing to total radiance. |
 | `ParticleEmitter` + `ParticleSystem` | Three tiers, best the context supports: (1) GPU simulation — spawn ring (`GpuParticleLedger`), `GpuParticleBaker::inject()` + `stepIndirect()` compaction, one `vio_draw_indirect` per emitter, only new rows cross the bus (needs php-vio >= `GpuParticleBaker::MIN_VIO_VERSION`, compute + vertex storage + indirect draws, an indexed mesh, `ParticleSimulation::Auto`). All emitters share one kernel per shader, dispatches are recorded into the open frame (`['async' => true]`), and CPU-written upload buffers rotate (`GpuParticleState::UPLOAD_ROTATION`) so no frame in flight reads the next frame's rows; `ParticleSystem::render()` writes the spawns of ALL GPU emitters with one buffer upload (`GpuParticleBaker::injectAll()`, each spawn dispatch reads its own range) - a buffer update is a staging copy per call on D3D12; (2) CPU simulation with GPU billboards; (3) CPU storage + flat `DrawMeshInstanced`. All tiers spawn through `spawnRows()`, so the `mt_rand` order is identical. `ParticleSystem(..., gpuSimulation: false)` or `simulation: Cpu` opts out. **Off screen** (`Frustum::sphereOutside()` on a generous reach sphere – spawn offset, lifetime travel with gravity, particle size and trail – after the emitter stood still for a lifetime): a GPU emitter pauses (no upload, no dispatch, no draw; `update()` keeps spawning into the ledger) and the first frame back integrates the whole pause in ONE step whose kernel parameter `hstep` (= the last regular frame step) reproduces semi-implicit Euler of that step size – `GpuParticleLedger::takePending(..., $catchUpStep)` solves the start rows for it; a CPU emitter only skips its draw, and only when its material is below the shadow alpha (0.9). `PHPOLYGON_NO_CULL=1` disables it. |
 | Particle render modes and shapes | `ParticleEmitter::$renderMode` (`ParticleRenderMode`): `Billboard` (default, camera-facing), `Stretched` (velocity-aligned streak: local +Y along the velocity, `size + speed × $stretch` long, turned about that axis towards the camera, head at the particle, trail behind; billboard at rest or along the view ray – rain, sparks, water jets) and `WorldAligned` (world axes × size – a flat ring mesh with normal +Y as an expanding ripple). Flat particle meshes for Billboard/Stretched lie in local XY facing +Z; closed meshes work everywhere. One matrix source: `ParticleOrientation::write()` (CPU) and `GpuParticleBaker::MATRIX_GLSL`, spliced into the step and billboard kernels (step params 64 bytes, billboard input 8 floats/particle) – `GpuParticleBakerTest` compares both per mode. Spawn shapes: `$radialSpeed` (horizontal outward speed in a random azimuth about world Y – umbrellas, crowns; `$radialSpokes` > 0 snaps that azimuth to N evenly spaced spokes, the first along +X – separate fountain arcs, starburst rays, same single draw), `$spawnRadius` ± `$spawnRadiusJitter` (start on a horizontal circle/band, same azimuth); they draw one `mt_rand` (azimuth) plus one for the radius jitter after x, y, z, only when set – default emitters keep the RNG order. `$activeDistance` > 0: no spawning while the last rendered camera is further away (live particles run out, no burst on return; before the first frame the emitter spawns). Colour and alpha over lifetime: `colorOverLife` packs RGBA6 into one float per particle (`ParticleColor::pack()`), the instance carries it as `particleTint`; unpack with `floor(v + 0.25)` (never `+ 0.5`: from 2^23 up a float has no fraction bits and the half would round odd values up into the next channel). |
