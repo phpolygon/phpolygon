@@ -139,6 +139,21 @@ final class RollerShutterBuilderTest extends TestCase
         self::assertSame(15, RollerShutterMesh::slatCount(3.0, 0.2), 'no sliver slat from rounding');
     }
 
+    public function testSlatsShadeAsRoundedOnes(): void
+    {
+        $mesh = RollerShutterMesh::curtain(6.0, 0.2, 0.06, 2);
+        $leaning = [];
+        for ($i = 0, $n = count($mesh->normals); $i < $n; $i += 3) {
+            if (abs($mesh->normals[$i + 1]) > 0.1 && abs($mesh->normals[$i + 2]) > 0.1) {
+                $leaning[] = $mesh->normals[$i + 1] <=> 0.0;
+                self::assertEqualsWithDelta(1.0, hypot($mesh->normals[$i + 1], $mesh->normals[$i + 2]), 1e-9);
+            }
+        }
+
+        // One slat above the bottom bar: two faces across the passage, two corners down and two up each.
+        self::assertSame([-1 => 4, 1 => 4], array_count_values($leaning));
+    }
+
     private function assertWoundOutwards(MeshData $mesh): void
     {
         $v = $mesh->vertices;
