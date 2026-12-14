@@ -31,6 +31,8 @@ enum ShaderPath: string
     case Splat = 'SPLAT';
     /** Triplanar albedo (Material::$triplanar). */
     case Triplanar = 'TRIPLANAR';
+    /** Patterns laid out in world metres (Material::$patternWorldScale). */
+    case PatternWorld = 'PATTERN_WORLD';
     /** Flipbook frames and streak fade (Material::$flipbook, $streakFade). */
     case Flipbook = 'FLIPBOOK';
     /** Fur shells (Material::$furLength). */
@@ -76,6 +78,7 @@ enum ShaderPath: string
             self::Snow, self::Volumetric, self::CloudShadow, self::ProbeGi => false,
             self::Splat => $material->splatLayers !== [],
             self::Triplanar => $material->triplanar > 0.0,
+            self::PatternWorld => $material->patternWorldScale[0] > 0.0,
             self::Flipbook => ($material->flipbook[0] > 0 && $material->flipbook[1] > 0) || $material->streakFade,
             self::Fur => $material->furLength > 0.0,
             self::Hair => $material->hair,

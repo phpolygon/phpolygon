@@ -83,6 +83,8 @@ out vec4 v_lightSpacePos;
 out vec3 v_localPos;
 out vec3 v_localNormal;
 out vec3 v_objectScale;
+// The world position along the object's own axes, in metres (Material::$patternWorldScale).
+out vec3 v_patternPos;
 
 #ifdef PHPOLYGON_INSTANCE_PARAMS
 // Three free floats for the fragment stage. A single draw takes them from u_draw_params,
@@ -474,6 +476,8 @@ void main() {
     v_localPos = pos;
     v_localNormal = localNormal;
     v_objectScale = vec3(length(model[0].xyz), length(model[1].xyz), length(model[2].xyz));
+    vec3 axisLength = max(v_objectScale, vec3(1e-6));
+    v_patternPos = vec3(dot(worldPos.xyz, model[0].xyz), dot(worldPos.xyz, model[1].xyz), dot(worldPos.xyz, model[2].xyz)) / axisLength;
 
     if (u_use_instancing == 1) {
         // Per-instance model: always compute normal matrix from instance transform

@@ -137,6 +137,7 @@ final class VioAutomaticOmissionTest extends TestCase
             ShaderPath::Clearcoat => new Material(albedo: $c, clearcoat: 0.6),
             ShaderPath::Splat => new Material(albedo: $c, splatLayers: [new SplatLayer(new Color(0.3, 0.5, 0.2))]),
             ShaderPath::Triplanar => new Material(albedo: $c, triplanar: 1.0),
+            ShaderPath::PatternWorld => new Material(albedo: $c, patternWorldScale: [1.0, 1.0]),
             ShaderPath::Flipbook => new Material(albedo: $c, flipbook: [2, 2]),
             ShaderPath::Fur => new Material(albedo: $c, furLength: 0.05),
             ShaderPath::Hair => new Material(albedo: $c, hair: true),

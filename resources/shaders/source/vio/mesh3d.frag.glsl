@@ -7,6 +7,7 @@ in vec4 v_lightSpacePos;
 in vec3 v_localPos;
 in vec3 v_localNormal;
 in vec3 v_objectScale;
+in vec3 v_patternPos;     // world position along the object's axes (Material::$patternWorldScale)
 #ifdef PHPOLYGON_INSTANCE_PARAMS
 // Three free floats per draw or instance (ProcModeShaderRegistry::enableInstanceParams).
 flat in vec3 v_instance_params;
@@ -243,6 +244,7 @@ uniform int  u_fog_volume_count;
 uniform vec4 u_fog_volumes[12];   // per volume: (centre, yaw), (half extents, density), (colour, edge)
 uniform float u_soft_particle;    // Material::$softParticle: soft puff, depth fade distance
 uniform float u_triplanar;        // Material::$triplanar: tiles per metre, 0 = mesh UVs
+uniform vec2  u_pattern_world;    // Material::$patternWorldScale: pattern UV units per metre along and up, x 0 = mesh UVs
 uniform float u_alpha_hash;       // Material::$alphaHash: dither the cut-out threshold
 uniform float u_alpha_cutoff;     // Material::$alphaCutoff: cut out below this albedo alpha, 0 = off
 uniform float u_hair;             // Material::$hair: v_normal is the strand direction
@@ -2421,8 +2423,20 @@ void main() {
     // gradients so its mip level does not jump at relief edges.
     vec3 posDx = dFdx(v_worldPos);
     vec3 posDy = dFdy(v_worldPos);
-    vec2 uvDx = dFdx(v_uv);
-    vec2 uvDy = dFdy(v_uv);
+    // Where the procedural patterns are read: the mesh UV, or for Material::$patternWorldScale the position in metres
+    // along the object's axes, so a scaled unit mesh does not stretch them. The face is picked by the object-space
+    // normal, which on a rounded edge only switches sides instead of bending the pattern.
+    vec2 baseUv = v_uv;
+#ifndef PHPOLYGON_OMIT_PATTERN_WORLD
+    if (u_pattern_world.x > 0.0) {
+        vec3 face = abs(v_localNormal / max(v_objectScale, vec3(1e-6)));
+        baseUv = (face.y > max(face.x, face.z)
+            ? v_patternPos.xz
+            : (face.x > face.z ? v_patternPos.zy : v_patternPos.xy)) * u_pattern_world;
+    }
+#endif // PHPOLYGON_OMIT_PATTERN_WORLD
+    vec2 uvDx = dFdx(baseUv);
+    vec2 uvDy = dFdy(baseUv);
     // Splatted ground: the albedo texture holds the layer weights over u_splat_area; each
     // layer's pattern height lifts it in the blend (height blend), and the dominant layer
     // lends its pattern to the relief below.
@@ -2446,7 +2460,7 @@ void main() {
             float h = 0.5;
 #ifndef PHPOLYGON_OMIT_NORMAL_PATTERNS
             int code = int(u_splat_pattern[si].x + 0.5);
-            if (code != 0) h = dispatchProceduralHeight(code, v_uv * u_splat_pattern[si].y);
+            if (code != 0) h = dispatchProceduralHeight(code, baseUv * u_splat_pattern[si].y);
 #endif // PHPOLYGON_OMIT_NORMAL_PATTERNS
             lifted[si] = float(si) < u_splat_count ? weights[si] + h * u_splat_pattern[si].z : -1.0e9;
             top = max(top, lifted[si]);
@@ -2471,10 +2485,10 @@ void main() {
         roughness = splatRough;
     }
 #endif // PHPOLYGON_OMIT_SPLAT
-    vec2 patternUv = v_uv;
+    vec2 patternUv = baseUv;
 #ifndef PHPOLYGON_OMIT_NORMAL_PATTERNS
     if (nPattern != 0 && u_parallax_depth > 0.0) {
-        patternUv = parallaxProceduralUv(Nv, V, v_uv, posDx, posDy, uvDx, uvDy,
+        patternUv = parallaxProceduralUv(Nv, V, baseUv, posDx, posDy, uvDx, uvDy,
                                          nPattern, nScale, u_parallax_depth);
     }
 #endif // PHPOLYGON_OMIT_NORMAL_PATTERNS
@@ -2633,12 +2647,12 @@ void main() {
     // this only affects standard, sand, rock, palm, wood, thatch, carpaint.
 #ifdef PHPOLYGON_NORMAL_MAP
     if (u_has_normal_texture == 1) {
-        N = perturbNormalMap(N, v_worldPos, v_uv, patternUv, u_normal_intensity);
+        N = perturbNormalMap(N, v_worldPos, baseUv, patternUv, u_normal_intensity);
     }
 #endif
 #ifndef PHPOLYGON_OMIT_NORMAL_PATTERNS
     vec3 Nplain = N;
-    N = perturbNormalProcedural(N, v_worldPos, v_uv, patternUv,
+    N = perturbNormalProcedural(N, v_worldPos, baseUv, patternUv,
                                 nPattern, nScale,
                                 u_normal_intensity);
     if (u_pattern_filter > 0.5 && nPattern > 0) {
@@ -2648,7 +2662,7 @@ void main() {
 #ifdef PHPOLYGON_DETAIL_NORMAL_MAP
 #ifndef PHPOLYGON_LITE
     if (u_detail_normal.x > 0.5) {
-        N = perturbDetailNormal(N, v_worldPos, v_uv, patternUv, uvDx * mapMip, uvDy * mapMip,
+        N = perturbDetailNormal(N, v_worldPos, baseUv, patternUv, uvDx * mapMip, uvDy * mapMip,
                                 u_detail_normal.y, u_detail_normal.z);
     }
 #endif // PHPOLYGON_LITE

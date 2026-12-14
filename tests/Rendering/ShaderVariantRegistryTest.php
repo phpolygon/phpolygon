@@ -53,7 +53,7 @@ final class ShaderVariantRegistryTest extends TestCase
      * Changed for the band fade (Material::withFadeBand): the dithered distance fade moved into
      * distanceFadeKeeps(), with a second range that is off by default (u_fade_far).
      */
-    private const VIO_FRAG_RELEASE = 'd5370b7e0a7aa803e9054309fd3af7ed531f28324b6a9f89ef1b6a56c60cb049';
+    private const VIO_FRAG_RELEASE = 'a5f9170b11037731fd31d455eac53b7c6a304247e3e7f34643f75bafa927e045';
 
     protected function setUp(): void
     {

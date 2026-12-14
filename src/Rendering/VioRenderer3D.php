@@ -13449,6 +13449,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             'u_wetness'             => $material->wetness,
             'u_soft_particle'       => $material->softParticle,
             'u_triplanar'           => $material->triplanar,
+            'u_pattern_world'       => $material->patternWorldScale,
             'u_weathering'          => $material->weathering,
             'u_glass'               => [$material->glass, $material->glassDirt],
             'u_emissive_look'       => [$material->windowLights, $material->neonTube ? 1.0 : 0.0, $material->windowUv ? 1.0 : 0.0],

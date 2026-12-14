@@ -614,7 +614,28 @@ class Material
          * @var array{0: float, 1: float}
          */
         public readonly array $fadeFarDistance = [0.0, 0.0],
+        /**
+         * > 0: the procedural patterns ($normalPattern with $cavity and $parallaxDepth, $surfacePattern) are laid out in
+         * metres instead of on the mesh UV. The pair is pattern UV units per metre along a face and up it (on the faces
+         * that look up or down: along the object's x and z); different values change the aspect of a pattern's cells.
+         * A pattern then keeps its size on scaled unit meshes, whose UVs run 0..1 whatever their size. It is measured
+         * from the world origin along the object's axes, so it runs on across neighbouring parts of the same rotation.
+         * Meant for static, box-like parts: a moving object slides through its pattern, and a round mesh shows seams
+         * where the projection changes sides. 0 = mesh UVs.
+         *
+         * @var array{0: float, 1: float}
+         */
+        public readonly array $patternWorldScale = [0.0, 0.0],
     ) {}
+
+    /**
+     * This material with its patterns laid out in world metres (see {@see $patternWorldScale}); `$up` null uses `$along`
+     * for both directions, 0 reads the mesh UVs.
+     */
+    public function withPatternWorldScale(float $along, ?float $up = null): self
+    {
+        return $this->derive(['patternWorldScale' => [max(0.0, $along), max(0.0, $up ?? $along)]]);
+    }
 
     /** This material with its colour textures read as sRGB (see {@see $albedoSrgb}, {@see $emissionSrgb}). */
     public function withSrgbTextures(bool $albedo = true, bool $emission = true): self
@@ -1045,6 +1066,7 @@ class Material
             bodyWave: $clearBodyWave ? null : ($bodyWave ?? $this->bodyWave),
             softParticle: $this->softParticle,
             triplanar: $this->triplanar,
+            patternWorldScale: $this->patternWorldScale,
             weathering: $this->weathering,
             glass: $this->glass,
             glassDirt: $this->glassDirt,
