@@ -55,6 +55,21 @@ class MeshShaderHeadlessTest extends TestCase
         $this->h = null;
     }
 
+    /**
+     * A harness of its own for one render. php-vio >= 2.51 refuses a second live
+     * context, so the one setUp() opened goes first. The caller closes it.
+     */
+    private function freshHarness(): HeadlessShaderHarness
+    {
+        $this->h?->close();
+        $this->h = null;
+
+        $h = HeadlessShaderHarness::open(64, 64);
+        $this->assertNotNull($h);
+
+        return $h;
+    }
+
     // ── Smoke ──────────────────────────────────────────────────────────
 
     /**
@@ -185,8 +200,7 @@ class MeshShaderHeadlessTest extends TestCase
      */
     public function testSkinSurfacePatternVariesAcrossPixels(): void
     {
-        $h = HeadlessShaderHarness::open(64, 64);
-        $this->assertNotNull($h);
+        $h = $this->freshHarness();
         try {
             $shader   = $h->compileShaderFromFiles('vio/mesh3d.vert.glsl', 'vio/mesh3d.frag.glsl');
             $pipeline = $h->createPipeline($shader);
@@ -277,8 +291,7 @@ class MeshShaderHeadlessTest extends TestCase
      */
     private function renderWithDirLight(array $lightDirection, float $subsurfaceStrength): array
     {
-        $h = HeadlessShaderHarness::open(64, 64);
-        $this->assertNotNull($h);
+        $h = $this->freshHarness();
         try {
             $shader   = $h->compileShaderFromFiles('vio/mesh3d.vert.glsl', 'vio/mesh3d.frag.glsl');
             $pipeline = $h->createPipeline($shader);
@@ -342,8 +355,7 @@ class MeshShaderHeadlessTest extends TestCase
      */
     private function renderRow(array $uniforms): array
     {
-        $h = HeadlessShaderHarness::open(64, 64);
-        $this->assertNotNull($h);
+        $h = $this->freshHarness();
         try {
             $shader   = $h->compileShaderFromFiles('vio/mesh3d.vert.glsl', 'vio/mesh3d.frag.glsl');
             $pipeline = $h->createPipeline($shader);
@@ -395,8 +407,7 @@ class MeshShaderHeadlessTest extends TestCase
      */
     private function renderQuadSum(array $normal, bool $reversedWinding, float $alpha): float
     {
-        $h = HeadlessShaderHarness::open(64, 64);
-        $this->assertNotNull($h);
+        $h = $this->freshHarness();
         try {
             $shader   = $h->compileShaderFromFiles('vio/mesh3d.vert.glsl', 'vio/mesh3d.frag.glsl');
             $pipeline = $h->createPipeline($shader);
@@ -429,8 +440,7 @@ class MeshShaderHeadlessTest extends TestCase
      */
     private function renderAlbedoSum(array $albedo): float
     {
-        $h = HeadlessShaderHarness::open(64, 64);
-        $this->assertNotNull($h);
+        $h = $this->freshHarness();
         try {
             $shader   = $h->compileShaderFromFiles('vio/mesh3d.vert.glsl', 'vio/mesh3d.frag.glsl');
             $pipeline = $h->createPipeline($shader);
@@ -503,8 +513,7 @@ class MeshShaderHeadlessTest extends TestCase
      */
     private function renderVolumetricSum(bool $volumetric, bool $occluded, float $dim = 0.0): float
     {
-        $h = HeadlessShaderHarness::open(64, 64);
-        $this->assertNotNull($h);
+        $h = $this->freshHarness();
         try {
             $h->fillDummyShadowDepth($occluded ? 0.0 : null);
             $shader   = $h->compileShaderFromFiles('vio/mesh3d.vert.glsl', 'vio/mesh3d.frag.glsl');
