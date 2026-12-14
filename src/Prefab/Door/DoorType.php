@@ -11,4 +11,5 @@ enum DoorType: string
     case Sliding = 'sliding';     // Schiebetuer
     case Trapdoor = 'trapdoor';   // Falltuer / Klappe
     case Revolving = 'revolving'; // Drehtuer
+    case RollerShutter = 'roller_shutter'; // Rolltor
 }

@@ -172,6 +172,7 @@ jobs:
             "src/Animation:System"
             "src/Component/Signal:System"
             "src/Motion:System"
+            "src/System/RollerShutterSystem:System"
             "src/Vegetation/Grass:Vegetation"
             "src/Component/BoxCollider3D:System"
             "src/Component/MeshCollider3D:System"
