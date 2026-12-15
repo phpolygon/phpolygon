@@ -8,7 +8,7 @@ namespace PHPolygon\Transport;
  * Load, drive out, unload, drive back - as plain data over one clock. A trip is a
  * {@see RouteTimetable} there and back with the loading time as the dwell at the start and
  * the unloading time as the dwell at the end; the last trip of a finite load carries the
- * rest. Items are handled one after another.
+ * rest. Items are handled one after another, in the order of {@see CargoOrder}.
  */
 final class TransportCycle implements MotionPlan
 {
@@ -34,6 +34,7 @@ final class TransportCycle implements MotionPlan
         float $length,
         public readonly TransportEquipment $equipment,
         ?int $items = null,
+        public readonly CargoOrder $order = CargoOrder::Stack,
     ) {
         $this->length = max(0.0, $length);
         $this->items = $items === null ? null : max(0, $items);
@@ -145,12 +146,14 @@ final class TransportCycle implements MotionPlan
             $done = $sample->dwellProgress * $cargo;
             $count = min($cargo - 1, (int) floor($done + self::EPSILON));
             $progress = max(0.0, min(1.0, $done - $count));
-            $handling = $count;
             if ($sample->stopIndex === 0) {
                 $phase = TransportPhase::Load;
+                $handling = $count;
                 $onCarrier = $count;
             } else {
                 $phase = TransportPhase::Unload;
+                // $count items are down already; which slot goes next depends on the order.
+                $handling = $this->order === CargoOrder::Stack ? $cargo - 1 - $count : $count;
                 $unloaded = $count;
                 $onCarrier = $cargo - $count - 1;
             }
@@ -167,7 +170,7 @@ final class TransportCycle implements MotionPlan
             ? null
             : $this->items - $delivered - $onCarrier - ($handling === null ? 0 : 1);
 
-        return new TransportState($phase, $trip, $cargo, $onCarrier, $unloaded, $delivered, $atSource, $handling, $progress);
+        return new TransportState($phase, $trip, $cargo, $onCarrier, $unloaded, $delivered, $atSource, $handling, $progress, $this->order);
     }
 
     private function timetableOf(int $trip): ?RouteTimetable

@@ -123,6 +123,14 @@ class RouteFollower extends AbstractComponent
     #[Property]
     public float $drive = 1.0;
 
+    /** @var list<int> entities that are never in this follower's way, see addCrew() */
+    #[Property]
+    public array $crew = [];
+
+    /** @var array<int, Transform3D> crew id => the transform it was seen with, to notice a reused id */
+    #[Hidden]
+    public array $crewSeen = [];
+
     /** @var list<int> entities whose mesh was hidden because the follower is far */
     #[Property]
     public array $hiddenMeshes = [];
@@ -207,6 +215,30 @@ class RouteFollower extends AbstractComponent
         }
 
         return $this->timetable;
+    }
+
+    /**
+     * Never wait for this entity or its children: whoever pulls or pushes the follower, rides
+     * on it or walks beside it as part of it. The follower may then drive into it - keeping the
+     * two together is the game's business. Add the entity once it exists: a member that is gone
+     * at an update is dropped from the crew.
+     */
+    public function addCrew(int $entityId): void
+    {
+        if (!in_array($entityId, $this->crew, true)) {
+            $this->crew[] = $entityId;
+        }
+    }
+
+    public function removeCrew(int $entityId): void
+    {
+        $this->crew = array_values(array_filter($this->crew, static fn (int $id): bool => $id !== $entityId));
+        unset($this->crewSeen[$entityId]);
+    }
+
+    public function isCrew(int $entityId): bool
+    {
+        return in_array($entityId, $this->crew, true);
     }
 
     /** Metres along the route as of the last update. */

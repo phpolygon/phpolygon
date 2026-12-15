@@ -11,6 +11,7 @@ use PHPolygon\ECS\Attribute\Property;
 use PHPolygon\ECS\Attribute\Serializable;
 use PHPolygon\Math\Polyline;
 use PHPolygon\Math\Vec3;
+use PHPolygon\Transport\CargoOrder;
 use PHPolygon\Transport\TransportCycle;
 use PHPolygon\Transport\TransportEquipment;
 use PHPolygon\Transport\TransportState;
@@ -29,6 +30,9 @@ use PHPolygon\Transport\TransportTier;
  * slots are world space, carrier slots local to the carrier. The pool shows the items of
  * the current trip; the stock left at the source and the growing pile at the destination
  * are the game's to show, from {@see state()}. The carrier must have unit scale.
+ *
+ * Slots are listed bottom up. With the default {@see CargoOrder::Stack} nothing is ever taken
+ * from under another item.
  */
 #[Serializable]
 #[Category('Motion')]
@@ -49,6 +53,10 @@ class TransportRun extends AbstractComponent
     /** Equipment to change to when the running trip is over. */
     #[Property]
     public ?TransportTier $requestedTier = null;
+
+    /** Order of loading and unloading. */
+    #[Property]
+    public CargoOrder $cargoOrder = CargoOrder::Stack;
 
     /** The whole load; null = endless supply. */
     #[Property]
@@ -101,7 +109,9 @@ class TransportRun extends AbstractComponent
         ?TransportEquipment $machine = null,
         TransportTier $tier = TransportTier::Manual,
         ?int $totalItems = null,
+        CargoOrder $cargoOrder = CargoOrder::Stack,
     ) {
+        $this->cargoOrder = $cargoOrder;
         $this->manual = $manual === null ? [] : $manual->toList();
         $this->machine = $machine === null ? [] : $machine->toList();
         $this->tier = $tier;
@@ -136,9 +146,9 @@ class TransportRun extends AbstractComponent
     {
         $equipment = $this->equipment($this->tier);
         $left = $this->totalItems === null ? null : max(0, $this->totalItems - $this->deliveredBefore);
-        $key = implode(',', [$length, $left ?? 'endless', ...$equipment->toList()]);
+        $key = implode(',', [$length, $left ?? 'endless', $this->cargoOrder->value, ...$equipment->toList()]);
         if ($this->cycle === null || $key !== $this->cycleKey) {
-            $this->cycle = new TransportCycle($length, $equipment, $left);
+            $this->cycle = new TransportCycle($length, $equipment, $left, $this->cargoOrder);
             $this->cycleKey = $key;
         }
 

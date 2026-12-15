@@ -179,6 +179,36 @@ final class TransportRunTest extends TestCase
         self::assertSame(1, $this->arrived);
     }
 
+    public function testTheTopItemLeavesTheCarrierFirstAlsoAfterALoad(): void
+    {
+        $world = $this->world(3);
+        $this->runOf($world)->tier = TransportTier::Machine;
+        // 1.5 s loading, 2 s driving, then the first third of the unloading.
+        $this->elapse($world, 3.75);
+
+        $serializer = new AttributeSerializer();
+        $copy = $this->world(3);
+        foreach ([RouteFollower::class, TransportRun::class] as $class) {
+            $json = json_encode($serializer->toArray($world->getComponent(1, $class)), JSON_THROW_ON_ERROR);
+            $copy->detachComponent(1, $class);
+            $copy->attachComponent(1, $serializer->fromArray(json_decode($json, true, 16, JSON_THROW_ON_ERROR), $class));
+        }
+        $copy->update(0.0);
+
+        foreach ([$world, $copy] as $each) {
+            self::assertSame(2, $this->runOf($each)->state()?->handling);
+            // Items 2 and 3 (slots 0 and 1) still ride, item 4 (slot 2) is on its way down.
+            $carrier = $each->getComponent(1, Transform3D::class)->position;
+            $rotation = $each->getComponent(1, Transform3D::class)->rotation;
+            $this->assertVec($carrier->add($rotation->rotateVec3(new Vec3(0.0, 1.0, 0.3))), $this->itemAt($each, 2));
+            $this->assertVec($carrier->add($rotation->rotateVec3(new Vec3(0.0, 1.0, 0.0))), $this->itemAt($each, 3));
+        }
+        $this->elapse($copy, 1.5);
+        // All down: the carrier's top item is at the bottom of the destination stack.
+        $this->assertVec(new Vec3(2.0, 0.0, 6.0), $this->itemAt($copy, 4));
+        $this->assertVec(new Vec3(2.0, 1.0, 6.0), $this->itemAt($copy, 2));
+    }
+
     public function testALoadedSaveRestoresCarrierCargoAndCountsExactly(): void
     {
         $world = $this->world();
