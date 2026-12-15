@@ -22,6 +22,7 @@ use PHPolygon\Event\EventDispatcher;
 use PHPolygon\Event\RouteBlocked;
 use PHPolygon\Event\RouteCleared;
 use PHPolygon\Event\RouteStopReached;
+use PHPolygon\Math\Mat4;
 use PHPolygon\Math\Quaternion;
 use PHPolygon\Math\Vec3;
 use PHPolygon\Prefab\Door\DoorBuilder;
@@ -142,6 +143,8 @@ final class RouteFollowerSystemTest extends TestCase
         $this->world->addSystem(new Physics3DSystem());
         $follower = $this->carrier();
         $id = 2;
+        // A solid carrier: had it moved into the person, physics would have pushed them out.
+        $this->world->entity($id)->attach(new BoxCollider3D(new Vec3(1.0, 1.5, self::LENGTH), new Vec3(0.0, 0.75, 0.0)));
         $person = $this->person(8.0, 0.2);
         $blocked = [];
         $cleared = 0;
@@ -358,11 +361,11 @@ final class RouteFollowerSystemTest extends TestCase
         $this->scene($copy);
 
         $leave = static function (World $world, int $tick) use ($person): void {
-            if ($tick === 500) {
+            if ($tick === 900) {
                 $world->destroyEntity($person);
             }
         };
-        // Saved while it is standing in front of the person, restarting ramp included later.
+        // Saved while it drives, while it stands in front of the person and in the middle of getting going again.
         $loaded = null;
         $serializer = new AttributeSerializer();
         for ($i = 0; $i < 1500; $i++) {
@@ -377,13 +380,22 @@ final class RouteFollowerSystemTest extends TestCase
                 $loaded->update(self::DT);
                 self::assertSame($this->position(1, $whole)->toArray(), $this->position(1, $loaded)->toArray(), "loaded, tick $i");
             }
-            if ($i === 300 || $i === 520) {
+            $follower = $whole->getComponent(1, RouteFollower::class);
+            if ($i === 800) {
+                self::assertTrue($follower->isBlocked());
+                self::assertSame(0.0, $follower->drive);
+            }
+            if ($i === 920) {
+                self::assertGreaterThan(0.0, $follower->drive);
+                self::assertLessThan(1.0, $follower->drive);
+            }
+            if ($i === 100 || $i === 800 || $i === 920) {
                 $json = json_encode($serializer->toArray($whole->getComponent(1, RouteFollower::class)), JSON_THROW_ON_ERROR);
                 $loaded = new World();
                 $this->scene($loaded);
                 $loaded->detachComponent(1, RouteFollower::class);
                 $loaded->attachComponent(1, $serializer->fromArray(json_decode($json, true, 16, JSON_THROW_ON_ERROR), RouteFollower::class));
-                if ($i >= 500) {
+                if ($i >= 900) {
                     $loaded->destroyEntity($person);
                 }
             }
@@ -395,10 +407,9 @@ final class RouteFollowerSystemTest extends TestCase
     {
         $near = new World();
         $near->addSystem(new RouteFollowerSystem());
-        $this->carrier(world: $near)->cullRadius = 2.0;
+        $this->carrier(world: $near);
 
         $follower = $this->carrier();
-        $follower->cullRadius = 2.0;
         $follower->maxDistance = 30.0;
         $mesh = $this->world->getComponent(1, MeshRenderer::class);
         $this->system->view()->setEye(new Vec3(500.0, 0.0, 0.0));
@@ -415,6 +426,19 @@ final class RouteFollowerSystemTest extends TestCase
         $this->world->update(self::DT);
         self::assertFalse($follower->far);
         self::assertTrue($mesh->visible);
+    }
+
+    public function testBeingOutOfTheFrustumAloneDoesNotHideIt(): void
+    {
+        $this->carrier()->maxDistance = 30.0;
+        // A camera close by, looking away.
+        $this->system->view()->set(
+            Mat4::lookAt(new Vec3(0.0, 2.0, 5.0), new Vec3(0.0, 2.0, 50.0), new Vec3(0.0, 1.0, 0.0)),
+            Mat4::perspective(deg2rad(60.0), 1.5, 0.1, 500.0),
+        );
+        $this->world->update(self::DT);
+
+        self::assertTrue($this->world->getComponent(1, MeshRenderer::class)->visible);
     }
 
     public function testADestroyedFollowerLetsGoOfItsGate(): void

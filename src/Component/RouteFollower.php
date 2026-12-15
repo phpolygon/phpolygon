@@ -77,7 +77,7 @@ class RouteFollower extends AbstractComponent
     #[Property]
     public float $slowDistance = 2.0;
 
-    /** Seconds to get going again after it was blocked (design value). */
+    /** Seconds to get from standing back to full speed (design value). */
     #[Property]
     public float $restartRamp = 0.8;
 
@@ -105,13 +105,9 @@ class RouteFollower extends AbstractComponent
     public bool $holdGates = true;
 
     /**
-     * Above 0: while the sphere of this radius around the follower is outside the last
-     * rendered frustum or beyond {@see $maxDistance} it is simulated but not drawn.
+     * Above 0: further than this from the camera the follower is simulated but not drawn.
      * An entity in the Far activity tier is treated the same way.
      */
-    #[Property]
-    public float $cullRadius = 0.0;
-
     #[Property]
     public float $maxDistance = 0.0;
 
@@ -123,7 +119,7 @@ class RouteFollower extends AbstractComponent
     #[Property]
     public float $clock = 0.0;
 
-    /** Restart level 0..1 after a block. */
+    /** Share of the planned speed it is getting; climbs back to 1 over {@see $restartRamp}. */
     #[Property]
     public float $drive = 1.0;
 

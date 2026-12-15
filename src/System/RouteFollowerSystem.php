@@ -53,9 +53,10 @@ use PHPolygon\Transport\TransportState;
  * **Gates.** A shutter the footprint is about to reach is held open
  * ({@see RollerShutter::hold()}) until the follower is through its clearance.
  *
- * **Far.** A follower out of view (see {@see RouteFollower::$cullRadius}) or in the Far
- * tier runs exactly the same steps and keeps its position, but its meshes are hidden and
- * its cargo is not placed.
+ * **Far.** A follower beyond {@see RouteFollower::$maxDistance} from the camera or in the
+ * Far tier runs exactly the same steps and keeps its position, but its meshes are hidden
+ * and its cargo is not placed. It is the distance alone, never the frustum: a follower
+ * just off screen still casts its shadow.
  *
  * Followers are processed in entity id order: the same steps from the same state give the
  * same result.
@@ -176,27 +177,31 @@ class RouteFollowerSystem extends AbstractSystem
         $blockedBefore = $follower->blockedBy;
         $driving = !$sample->isDwelling() && !$sample->finished;
         $horizon = max($follower->slowDistance, $plan->maxSpeed() * $dt) + self::STEP;
-        $poses = $this->sweep($follower, $sample, $driving ? min($horizon, $sample->toNextStop) : 0.0);
+        $reach = $driving ? min($horizon, $sample->toNextStop) : 0.0;
+        [$nearBodies, $nearGates] = $this->nearby($follower, $sample, $reach, $bodies, $gates);
+        // Nothing in reach: no need to walk the route ahead.
+        $poses = $nearBodies === [] && $nearGates === [] ? [] : $this->sweep($follower, $sample, $reach);
 
         if ($follower->holdGates) {
-            $this->holdGates($world, $id, $this->gatesAhead($world, $id, $follower, $poses, $gates));
+            $this->holdGates($world, $id, $this->gatesAhead($world, $id, $follower, $poses, $nearGates));
         } elseif (isset($this->held[$id])) {
             $this->holdGates($world, $id, []);
         }
 
         if ($left > 0.0 && $driving) {
-            [$free, $blocker] = $this->clearRun($world, $id, $follower, $poses, $bodies, $gates);
+            [$free, $blocker] = $this->clearRun($world, $id, $follower, $poses, $nearBodies, $nearGates);
             if ($free <= 0.0) {
                 $follower->drive = 0.0;
                 $follower->blockedBy = $blocker;
             } else {
                 $follower->blockedBy = 0;
-                $follower->drive = MotionTime::drive($follower->drive, true, $follower->restartRamp, 0.0, $left);
-                $rate = MotionTime::ease($follower->drive);
+                $rate = MotionTime::drive($follower->drive, true, $follower->restartRamp, 0.0, $left);
                 // No need to slow down for something behind the next stop.
                 if ($free < $sample->toNextStop && $follower->slowDistance > 0.0) {
                     $rate = min($rate, $free / $follower->slowDistance);
                 }
+                // Speeding up again is ramped from wherever it had slowed to.
+                $follower->drive = $rate;
                 $step = min($left * $rate, $sample->secondsToLegEnd);
                 if ($free < INF && $plan->maxSpeed() > 0.0) {
                     $step = min($step, $free / $plan->maxSpeed());
@@ -266,6 +271,34 @@ class RouteFollowerSystem extends AbstractSystem
     }
 
     /**
+     * The bodies and gates a sweep of $reach metres could touch at all.
+     *
+     * @param array<int, array{x: float, z: float, bottom: float, top: float, radius: float, ux: float, uz: float, hu: float, hv: float}> $bodies
+     * @param array<int, array{x: float, z: float, floor: float, height: float, lift: float, ux: float, uz: float, halfWidth: float, halfDepth: float, clearance: float}> $gates
+     * @return array{0: array<int, array{x: float, z: float, bottom: float, top: float, radius: float, ux: float, uz: float, hu: float, hv: float}>, 1: array<int, array{x: float, z: float, floor: float, height: float, lift: float, ux: float, uz: float, halfWidth: float, halfDepth: float, clearance: float}>}
+     */
+    private function nearby(RouteFollower $follower, RouteSample $sample, float $reach, array $bodies, array $gates): array
+    {
+        [$point] = $follower->path()->sample($sample->distance);
+        // A straight line is never longer than the route, so nothing in reach is missed.
+        $reach += $follower->length + $follower->width + $follower->margin + $follower->sideMargin;
+        $nearBodies = [];
+        foreach ($follower->avoidObstacles ? $bodies : [] as $bodyId => $body) {
+            if (hypot($body['x'] - $point->x, $body['z'] - $point->z) <= $reach + max($body['radius'], hypot($body['hu'], $body['hv']))) {
+                $nearBodies[$bodyId] = $body;
+            }
+        }
+        $nearGates = [];
+        foreach ($gates as $gateId => $gate) {
+            if (hypot($gate['x'] - $point->x, $gate['z'] - $point->z) <= $reach + hypot($gate['halfWidth'], $gate['halfDepth'] + $gate['clearance'])) {
+                $nearGates[$gateId] = $gate;
+            }
+        }
+
+        return [$nearBodies, $nearGates];
+    }
+
+    /**
      * The places the follower passes through over the next $reach metres, the current one first.
      *
      * @return list<array{travel: float, x: float, y: float, z: float, ux: float, uz: float}> u = direction of travel
@@ -309,9 +342,7 @@ class RouteFollowerSystem extends AbstractSystem
             return [INF, 0];
         }
         $near = [];
-        $reach = $poses[count($poses) - 1]['travel'] + $follower->length + $follower->width
-            + $follower->margin + $follower->sideMargin;
-        $candidates = $follower->avoidObstacles ? $bodies : [];
+        $candidates = $bodies;
         if ($follower->holdGates) {
             foreach ($gates as $gateId => $gate) {
                 if ($gate['lift'] < $gate['height'] - 1e-4) {
@@ -325,9 +356,7 @@ class RouteFollowerSystem extends AbstractSystem
             }
         }
         foreach ($candidates as $bodyId => $body) {
-            $size = max($body['radius'], hypot($body['hu'], $body['hv']));
             if ($bodyId === $id
-                || hypot($body['x'] - $poses[0]['x'], $body['z'] - $poses[0]['z']) > $reach + $size
                 || $this->isCarriedBy($world, $bodyId, $id)
                 || ($this->blocksFor !== null && !($this->blocksFor)($bodyId, $id, $world))
             ) {
@@ -505,8 +534,10 @@ class RouteFollowerSystem extends AbstractSystem
     /** Hide the meshes of a follower that is far, bring them back when it is near again. */
     private function show(World $world, int $id, RouteFollower $follower, ?TransportRun $run, Vec3 $point): void
     {
+        $eye = $this->view->eye();
         $far = $world->isFar($id)
-            || ($follower->cullRadius > 0.0 && !$this->view->sees($point, $follower->cullRadius, $follower->maxDistance));
+            || ($follower->maxDistance > 0.0 && $eye !== null
+                && $point->distanceSquaredTo($eye) > $follower->maxDistance * $follower->maxDistance);
         if ($far && !$follower->far && $follower->hideWhenFar) {
             $this->hide($world, $id, $follower);
         } elseif (!$far && $follower->hiddenMeshes !== []) {
