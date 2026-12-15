@@ -6,6 +6,7 @@ namespace PHPolygon\System;
 
 use PHPolygon\Component\Conversation;
 use PHPolygon\Component\IdleLook;
+use PHPolygon\Component\NavMeshAgent;
 use PHPolygon\Component\PosePlayer;
 use PHPolygon\Component\Transform3D;
 use PHPolygon\ECS\AbstractSystem;
@@ -57,19 +58,26 @@ class IdleSocialSystem extends AbstractSystem
     {
         if ($half->clock->tick !== $this->tick) {
             $half->clock->tick = $this->tick;
-            $half->clock->seconds += max(0.0, $dt);
+            $this->gather($world, $half, $dt);
+            if ($half->clock->ready) {
+                $half->clock->seconds += max(0.0, $dt);
+            }
         }
+        $ready = $half->clock->ready;
         $beat = $half->timeline->at($half->clock->seconds);
-        $half->speaking = $beat->isSpeaking($half->participant);
-        $half->gesture = $beat->gestureOf($half->participant);
+        $half->speaking = $ready && $beat->isSpeaking($half->participant);
+        $half->gesture = $ready ? $beat->gestureOf($half->participant) : '';
 
         $transform = $world->tryGetComponent($id, Transform3D::class);
-        $partner = $world->isAlive($half->partnerId) ? $world->tryGetComponent($half->partnerId, Transform3D::class) : null;
         if ($transform instanceof Transform3D) {
             $half->yaw ??= self::yawOf($transform);
-            if ($partner instanceof Transform3D) {
-                $dx = $partner->position->x - $transform->position->x;
-                $dz = $partner->position->z - $transform->position->z;
+            // Listeners (and everyone still walking up) look at the speaker; the speaker at the middle of the others.
+            $target = $half->speaking || !$ready
+                ? $this->centreOfOthers($world, $half)
+                : $this->positionOf($world, $half->members[$beat->speaker] ?? 0);
+            if ($target !== null) {
+                $dx = $target->x - $transform->position->x;
+                $dz = $target->z - $transform->position->z;
                 if (hypot($dx, $dz) > 0.05) {
                     $bearing = Angle::heading($dx, $dz);
                     $half->yaw = Angle::turn($half->yaw, $bearing, $half->turnSpeed * $dt);
@@ -77,7 +85,7 @@ class IdleSocialSystem extends AbstractSystem
                     $half->headYaw = Angle::turn($half->headYaw, $lead, 2.0 * $half->turnSpeed * $dt);
                 }
             }
-            if ($half->driveBody) {
+            if ($half->driveBody && !$half->walking) {
                 $transform->rotation = Quaternion::fromEuler(0.0, $half->yaw, 0.0);
             }
         }
@@ -88,6 +96,82 @@ class IdleSocialSystem extends AbstractSystem
         }
     }
 
+    /**
+     * Once per tick for the whole conversation: figures with a gather distance walk up to the others; the course runs
+     * when nobody is still walking.
+     */
+    private function gather(World $world, Conversation $any, float $dt): void
+    {
+        $any->clock->ready = true;
+        foreach ($any->members as $member) {
+            $half = $world->isAlive($member) ? $world->tryGetComponent($member, Conversation::class) : null;
+            $transform = $half instanceof Conversation ? $world->tryGetComponent($member, Transform3D::class) : null;
+            if (!$half instanceof Conversation || !$transform instanceof Transform3D || $half->gatherDistance <= 0.0) {
+                continue;
+            }
+            $near = null;
+            foreach ($any->members as $other) {
+                $at = $other === $member ? null : $this->positionOf($world, $other);
+                if ($at !== null) {
+                    $d = hypot($at->x - $transform->position->x, $at->z - $transform->position->z);
+                    $near = $near === null ? $d : min($near, $d);
+                }
+            }
+            $centre = $this->centreOfOthers($world, $half);
+            $limit = $half->gatherDistance + ($half->walking ? 0.0 : ($half->clock->seconds > 0.0 ? 0.5 : 0.05));
+            $half->walking = $near !== null && $centre !== null && $near > $limit;
+            $agent = $world->tryGetComponent($member, NavMeshAgent::class);
+            if ($half->walking && $centre !== null && $near !== null) {
+                $dx = $centre->x - $transform->position->x;
+                $dz = $centre->z - $transform->position->z;
+                $length = hypot($dx, $dz);
+                $step = min($half->walkSpeed * $dt, max(0.0, $near - $half->gatherDistance));
+                if ($length > 1e-6 && $dt > 0.0) {
+                    $transform->position = new Vec3(
+                        $transform->position->x + $dx / $length * $step,
+                        $transform->position->y,
+                        $transform->position->z + $dz / $length * $step,
+                    );
+                    $half->yaw = Angle::heading($dx, $dz);
+                    $transform->rotation = Quaternion::fromEuler(0.0, $half->yaw, 0.0);
+                    if ($agent instanceof NavMeshAgent) {
+                        $agent->currentVelocity = new Vec3($dx / $length * $step / $dt, 0.0, $dz / $length * $step / $dt);
+                    }
+                }
+                $any->clock->ready = false;
+            } elseif ($agent instanceof NavMeshAgent && $half->gatherDistance > 0.0) {
+                $agent->currentVelocity = Vec3::zero();
+            }
+        }
+    }
+
+    private function positionOf(World $world, int $id): ?Vec3
+    {
+        $transform = $world->isAlive($id) ? $world->tryGetComponent($id, Transform3D::class) : null;
+
+        return $transform instanceof Transform3D ? $transform->position : null;
+    }
+
+    /** Middle of the other participants' positions; null when there is nobody. */
+    private function centreOfOthers(World $world, Conversation $half): ?Vec3
+    {
+        $x = 0.0;
+        $z = 0.0;
+        $n = 0;
+        foreach ($half->members as $index => $member) {
+            if ($index === $half->participant) {
+                continue;
+            }
+            $at = $this->positionOf($world, $member);
+            if ($at !== null) {
+                $x += $at->x;
+                $z += $at->z;
+                $n++;
+            }
+        }
+
+        return $n === 0 ? null : new Vec3($x / $n, 0.0, $z / $n);
+    }
     private function play(PosePlayer $player, Conversation $half, ConversationBeat $beat): void
     {
         $clip = match ($half->gesture) {

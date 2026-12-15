@@ -27,6 +27,17 @@ class HumanoidWalker extends AbstractComponent
     #[Property]
     public float $walkSpeed;
 
+    /**
+     * Seconds a figure that has stopped takes to bring the stride amplitude from full to zero, i.e. to settle into its
+     * stand pose (the phase stays where it stopped while it settles). 0 = at once.
+     */
+    #[Property]
+    public float $settleSeconds = 0.25;
+
+    /** Stride amplitude of the last frame, 0..1 (runtime). */
+    #[Hidden]
+    public float $amplitude = 0.0;
+
     /** Stride phase accumulator (runtime). */
     #[Hidden]
     public float $phase = 0.0;
