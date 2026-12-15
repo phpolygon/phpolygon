@@ -2231,7 +2231,31 @@ $run->useTier(TransportTier::Machine);                                   // take
   'nod'). A figure with a `PosePlayer` also gets the clips named on its half (`gestureClips`, `nodClips` picked by the
   beat's variant, looping `speakClip` / `listenClip`; a one-shot starts once per slot). A figure in a conversation ignores
   its `IdleLook` until `stop()`. Register `IdleSocialSystem` after whatever moves the figures, before `Transform3DSystem` and
-  `PosePlayerSystem`. Not built: more than two speakers, walking up to a partner, mouth shapes.
+  `PosePlayerSystem`. Not built: mouth shapes.
+- **Groups and walking up** (`Conversation::startGroup($world, $ids, $seed)`, `new ConversationTimeline($seed, participants: n)`):
+  any number of figures (two or more, the halves come back in the order of `$ids`, `$members` / `$participant` say who is
+  who). The speaker of each turn is drawn from the seed among the others than the last (a pair still alternates, with the
+  same course as before for a seed), every listener nods on its own chance (`ConversationBeat::$nodders`,
+  `gestureOf($index)`), listeners face the speaker and the speaker the middle of the others. `$half->gatherDistance` > 0
+  (with `$walkSpeed`) makes that figure walk up to the others first, until it is that close to the nearest one: it moves its
+  `Transform3D` and sets its `NavMeshAgent::$currentVelocity` (so `HumanoidWalkSystem` animates the stride; register
+  `IdleSocialSystem` after `NavigationSystem`, which would reset the velocity), `$walking` tells; the course (clock, speakers,
+  gestures) starts when nobody is walking and stops again if someone is pushed more than half a metre beyond the distance.
+- **Rig without a `PosePlayer`** (`System\HumanoidSocialRigSystem($spec)`, `Character\SocialRig`): for humanoid figures
+  (flat parts "<figure>_<Part>") with a `Conversation` or an `IdleLook`: the head parts turn by `$headYaw` about their shared
+  origin, a `'nod'` beat nods them (about 0.3 rad at 2.2 Hz), a `'gesture'` beat raises the figure's right arm (part index 0)
+  to the front of the chest and moves the hand a little (`SocialRig::hand()`, `IdleLook`'s head turn needs no gesture). All
+  of it is eased (about a fifth of a second) and goes back to exactly the stand pose when the beat ends or the
+  conversation is stopped. Writes only the head parts and `Arm_0` / `Forearm_0` / `Hand_0`; a figure with a `PosePlayer` is
+  skipped (its clips do this). Register after `IdleSocialSystem` and `HumanoidWalkSystem`. Tests: `ConversationRigAndGroupTest`.
+- **Settling after a stride** (`HumanoidWalker::$settleSeconds`, default 0.25; `$amplitude` is the state): a figure whose
+  speed drops under 0.05 m/s no longer freezes mid-stride; the stride amplitude runs to 0 in that time (the phase stays
+  where it stopped) and the limbs end in exactly `HumanoidGait::pose(0, 0)`. 0 = at once. A game that crept at 0.055 m/s to
+  keep the legs moving can drop that.
+- **The pose as it is now** (`ECS\CurrentTransform::worldMatrix($world, $id)`, `position()`, `point($world, $id, $local)`):
+  parents' local matrices multiplied from the fields of every `Transform3D` up the chain, so a system that runs before
+  `Transform3DSystem` (and after a mover) sees where the entity is now instead of `getWorldMatrix()`'s last tick. One build
+  and multiply per level; use it for the few entities a system reads, not for every entity.
 - **World space:** route points and source / destination slots. In a group placed by a `SceneFrame` pass them
   through `$frame->point()`.
 - **Gates, details:** a `GateActivator` is centred on the entity's origin, which for a follower is the ground,

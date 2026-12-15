@@ -142,7 +142,9 @@ class HumanoidWalkSystem extends AbstractSystem
             $haul = $haul instanceof HumanoidHaul && $haul->weight > 0.0 ? $haul : null;
 
             $moving = $speed > 0.05;
-            if (!$moving && $this->ground === null && $haul === null && !isset($this->held[$root])) {
+            // A figure that has just stopped is still settling out of its stride.
+            $settling = !$moving && $walker->amplitude > 0.0;
+            if (!$moving && !$settling && $this->ground === null && $haul === null && !isset($this->held[$root])) {
                 continue; // leave the parts as they are
             }
 
@@ -151,7 +153,15 @@ class HumanoidWalkSystem extends AbstractSystem
             if ($moving) {
                 $root->rotation = Quaternion::fromEuler(0.0, atan2($vx, $vz), 0.0);
                 $walker->phase += $speed * $dt * ($this->gait->strideRate() ?? $walker->strideRate);
-                $poses = $this->gait->pose($walker->phase, min($speed / $walker->walkSpeed, 1.0));
+                $walker->amplitude = min($speed / $walker->walkSpeed, 1.0);
+                $poses = $this->gait->pose($walker->phase, $walker->amplitude);
+                $state->pose = $poses;
+            } elseif ($settling) {
+                // Stopped: the stride dies out instead of freezing mid-step, ending in the exact stand pose.
+                $walker->amplitude = $walker->settleSeconds > 0.0 ? max(0.0, $walker->amplitude - $dt / $walker->settleSeconds) : 0.0;
+                $poses = $walker->amplitude > 0.0
+                    ? $this->gait->pose($walker->phase, $walker->amplitude)
+                    : $this->gait->pose(0.0, 0.0);
                 $state->pose = $poses;
             }
 
