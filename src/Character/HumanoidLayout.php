@@ -22,6 +22,9 @@ final class HumanoidLayout
     /** Parts on the head: they turn with it, also when it leads the body. */
     public const array HEAD_PARTS = ['Head', 'Hair', 'Eyes', 'Pupils', 'Glints', 'Brows', 'Nose', 'Mouth', 'Cap'];
 
+    /** Parts above the hips that lean with the upper body ({@see HaulRig}); the arms are posed by their own joints. */
+    public const array UPPER_BODY_PARTS = ['Torso', 'Neck', ...self::HEAD_PARTS, 'Deltoid_0', 'Deltoid_1'];
+
     /** Face parts lie inside the head's silhouette, their shadow adds nothing. */
     private const array NO_SHADOW = ['Eyes', 'Pupils', 'Glints', 'Brows', 'Nose', 'Mouth'];
 
@@ -76,6 +79,21 @@ final class HumanoidLayout
         $upper = $this->armBase($side)->multiply(Quaternion::fromAxisAngle($xAxis, -$pitch));
 
         return [$upper, $upper->multiply(Quaternion::fromAxisAngle($xAxis, -$elbowBend))];
+    }
+
+    /**
+     * The arm of one side (-1 / +1 = sign of X) reaching for a grip with the hand's centre, from the rest shoulder.
+     * Use it to check that a load's grips are within reach (`reach` <= 1).
+     *
+     * @return array{upper: Quaternion, lower: Quaternion, elbow: Vec3, hand: Vec3, reach: float} see
+     *         {@see HaulRig::armReach()}
+     */
+    public function armReach(int $side, Vec3 $grip, ?Vec3 $elbowPole = null): array
+    {
+        $d = $this->kit->spec->body;
+        $pole = $elbowPole ?? new Vec3(0.25, -0.15, -1.0);
+
+        return HaulRig::armReach($d, new Vec3($side * $d->armSpacing, $d->shoulderY, 0.0), $grip, new Vec3($side * $pole->x, $pole->y, $pole->z));
     }
 
     /**

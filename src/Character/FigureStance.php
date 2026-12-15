@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace PHPolygon\Character;
 
+use PHPolygon\Component\HumanoidHaul;
 use PHPolygon\Math\Quaternion;
 use PHPolygon\Math\Vec3;
 
@@ -130,12 +131,13 @@ final class FigureStance
      * on the anchor $pos, facing $yaw. The figure stands on its lower shoe and
      * folds the other leg onto the higher ground ($soles); everything turns about
      * the anchor's vertical axis. The head parts turn by $headYaw (default: with
-     * the body).
+     * the body). With $haul the hands are on its grips and the upper body
+     * leans ({@see HaulRig}).
      *
      * @param array<int, float> $soles
      * @return array<string, array{0: Vec3, 1: Quaternion, 2: Vec3, 3: string}> name => [position, rotation, scale, mesh id]
      */
-    public function standingTransforms(Vec3 $pos, float $yaw, array $soles = [], ?float $headYaw = null): array
+    public function standingTransforms(Vec3 $pos, float $yaw, array $soles = [], ?float $headYaw = null, ?HumanoidHaul $haul = null): array
     {
         $maxLift = $this->layout->kit->spec->stance->maxLegLift;
         $legSpacing = $this->layout->kit->spec->body->legSpacing;
@@ -152,11 +154,22 @@ final class FigureStance
 
         $turn = self::bodyRotation($yaw);
         $headTurn = $headYaw === null ? $turn : self::bodyRotation($headYaw);
+        $parts = $this->layout->geometry();
+        $haulPose = [];
+        if ($haul !== null && $haul->weight > 0.0) {
+            $rest = [];
+            foreach ($parts as $p) {
+                $rest[$p->name] = [$p->position, $p->rotation];
+            }
+            $grips = HaulRig::localGrips($haul, new Vec3($pos->x, $g, $pos->z), $turn);
+            $haulPose = (new HaulRig($this->layout->kit->spec))->pose($haul, $grips, $rest);
+        }
         $out = [];
-        foreach ($this->layout->geometry() as $p) {
+        foreach ($parts as $p) {
             $t = in_array($p->name, HumanoidLayout::HEAD_PARTS, true) ? $headTurn : $turn;
-            [$local, $rotation] = $legPose[$p->name] ?? [$p->position, $p->rotation];
-            $offset = $t->rotateVec3($local);
+            [$local, $rotation] = $haulPose[$p->name] ?? $legPose[$p->name] ?? [$p->position, $p->rotation];
+            // A leaning head sits ahead of the axis: it stays on the body and only turns about itself.
+            $offset = (isset($haulPose[$p->name]) ? $turn : $t)->rotateVec3($local);
             $out[$p->name] = [
                 new Vec3($pos->x + $offset->x, $g + $offset->y, $pos->z + $offset->z),
                 $t->multiply($rotation),

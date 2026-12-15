@@ -7,6 +7,7 @@ namespace PHPolygon\System;
 use PHPolygon\Character\FigureStance;
 use PHPolygon\Character\HumanoidLayout;
 use PHPolygon\Component\FigureFacing;
+use PHPolygon\Component\HumanoidHaul;
 use PHPolygon\Component\NameTag;
 use PHPolygon\Component\Transform3D;
 use PHPolygon\ECS\AbstractSystem;
@@ -214,7 +215,9 @@ class FigureFacingSystem extends AbstractSystem
     private function pose(World $world, int $id, FigureFacing $facing, array $soles): void
     {
         $posed = [];
-        foreach ($this->stance->standingTransforms($facing->anchor, $facing->yaw, $soles, $facing->headYaw) as $name => [$pos, $rot, $scale, $mesh]) {
+        $haul = $world->tryGetComponent($id, HumanoidHaul::class);
+        $haul = $haul instanceof HumanoidHaul ? $haul : null;
+        foreach ($this->stance->standingTransforms($facing->anchor, $facing->yaw, $soles, $facing->headYaw, $haul) as $name => [$pos, $rot, $scale, $mesh]) {
             $partId = $facing->partIds[$name] ?? null;
             if ($partId === null || !$world->isAlive($partId)) {
                 continue;

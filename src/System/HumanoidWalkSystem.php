@@ -5,8 +5,11 @@ declare(strict_types=1);
 namespace PHPolygon\System;
 
 use PHPolygon\Character\FigureFooting;
+use PHPolygon\Character\HaulRig;
 use PHPolygon\Character\HumanoidGait;
+use PHPolygon\Character\HumanoidLayout;
 use PHPolygon\Character\HumanoidSpec;
+use PHPolygon\Component\HumanoidHaul;
 use PHPolygon\Component\HumanoidWalker;
 use PHPolygon\Component\NameTag;
 use PHPolygon\Component\NavMeshAgent;
@@ -28,6 +31,9 @@ use PHPolygon\Math\Vec3;
  * both feet of (floor under the corner - corner height in the pose). The lowest
  * sole touches, none goes through; the ground part (contact shadow) is moved
  * against the resulting bob. Floor samples are cached per foot.
+ *
+ * A figure with a {@see HumanoidHaul} holds its grips instead of swinging the
+ * arms (also while it stands) and leans its upper body; the legs are untouched.
  *
  * Run it after NavigationSystem and before Transform3DSystem.
  */
@@ -64,6 +70,16 @@ class HumanoidWalkSystem extends AbstractSystem
     private \WeakMap $state;
 
     /**
+     * Figures whose hands are on grips: the rest poses of the parts that only a
+     * haul moves, to put them back. Outlives {@see setGround()}.
+     *
+     * @var \WeakMap<Transform3D, array<string, array{0: Vec3, 1: Quaternion}>>
+     */
+    private \WeakMap $held;
+
+    private readonly HaulRig $rig;
+
+    /**
      * @param (\Closure(float, float, float): ?float)|null $ground world-space floor height
      *        under (x, z) no higher than maxY, null where there is none. Without it the root
      *        height is left alone.
@@ -73,6 +89,10 @@ class HumanoidWalkSystem extends AbstractSystem
      *        advances at the gait's own rate per metre ({@see HumanoidGait::strideRate()}, tied to the leg length) and
      *        {@see HumanoidWalker::$strideRate} is ignored: a planted foot only stays still at that rate. Needs a
      *        ground sampler for the hip dip; without one the root keeps its height.
+     * @param string $loadPart name of an optional child "<figure>_<loadPart>" the game hangs a load on; with
+     *        ground-relative grips it is moved against the bob, so hands and load stay together
+     * @param list<string> $extraUpperBodyParts names of parts the game added to the upper body (something worn on
+     *        the back), so they lean with it
      */
     public function __construct(
         private readonly HumanoidSpec $spec = new HumanoidSpec(),
@@ -80,10 +100,14 @@ class HumanoidWalkSystem extends AbstractSystem
         private readonly float $groundPartLift = 0.0,
         private readonly string $groundPart = 'Shadow',
         bool $plantedFeet = false,
+        private readonly string $loadPart = 'Load',
+        private readonly array $extraUpperBodyParts = [],
     ) {
         $this->gait = new HumanoidGait($spec, $plantedFeet);
+        $this->rig = new HaulRig($spec);
         $this->ground = $ground;
         $this->state = new \WeakMap();
+        $this->held = new \WeakMap();
     }
 
     /** @param (\Closure(float, float, float): ?float)|null $ground see {@see __construct} */
@@ -114,8 +138,11 @@ class HumanoidWalkSystem extends AbstractSystem
             $vz = $agent->currentVelocity->z;
             $speed = sqrt($vx * $vx + $vz * $vz);
 
+            $haul = $entity->tryGet(HumanoidHaul::class);
+            $haul = $haul instanceof HumanoidHaul && $haul->weight > 0.0 ? $haul : null;
+
             $moving = $speed > 0.05;
-            if (!$moving && $this->ground === null) {
+            if (!$moving && $this->ground === null && $haul === null && !isset($this->held[$root])) {
                 continue; // leave the parts as they are
             }
 
@@ -128,6 +155,7 @@ class HumanoidWalkSystem extends AbstractSystem
                 $state->pose = $poses;
             }
 
+            $bob = null;
             if ($this->ground !== null) {
                 // A standing figure keeps the pose it stopped in.
                 $state->pose ??= $this->gait->pose(0.0, 0.0);
@@ -137,8 +165,69 @@ class HumanoidWalkSystem extends AbstractSystem
                 }
             }
 
+            if ($haul !== null) {
+                $poses = $this->haul($world, $state, $root, $haul, $bob ?? 0.0, $poses);
+            } elseif (isset($this->held[$root])) {
+                $poses = $this->letGo($state, $root, $poses);
+            }
+
             $this->apply($world, $state, $root, $poses);
         }
+    }
+
+    /**
+     * Hands on the grips: replaces the gait's arms and leans the upper body. Runs
+     * after {@see stand()}, so root height and bob are final.
+     *
+     * @param array<string, array{0: Vec3, 1: Quaternion}> $poses
+     * @return array<string, array{0: Vec3, 1: Quaternion}>
+     */
+    private function haul(World $world, FigureFooting $state, Transform3D $root, HumanoidHaul $haul, float $bob, array $poses): array
+    {
+        if (!isset($this->held[$root])) {
+            // The load and the game's own parts have no rest pose in the spec: remember theirs.
+            $rest = [];
+            $children = $this->children($world, $state, $root);
+            foreach ([$this->loadPart, ...$this->extraUpperBodyParts] as $name) {
+                if (isset($children[$name])) {
+                    $rest[$name] = [$children[$name]->position, $children[$name]->rotation];
+                }
+            }
+            $this->held[$root] = $rest;
+        }
+        $rest = $this->held[$root];
+
+        $grips = HaulRig::localGrips($haul, $root->position, $root->rotation, $bob, $root->scale);
+        $base = $poses + ($state->pose ?? $this->gait->pose(0.0, 0.0));
+        $poses = $this->rig->pose($haul, $grips, $base) + $poses;
+
+        $lean = $haul->lean * max(0.0, min(1.0, $haul->weight));
+        foreach ($this->extraUpperBodyParts as $name) {
+            if (isset($rest[$name])) {
+                $poses[$name] = $this->rig->leanPose($rest[$name][0], $rest[$name][1], $lean);
+            }
+        }
+        if (isset($rest[$this->loadPart])) {
+            [$position, $rotation] = $rest[$this->loadPart];
+            $drop = $haul->groundRelative && !$haul->worldSpace ? $bob : 0.0;
+            $poses[$this->loadPart] = [new Vec3($position->x, $position->y - $drop, $position->z), $rotation];
+        }
+
+        return $poses;
+    }
+
+    /**
+     * The grips were released: arms back to the gait, everything else back to rest.
+     *
+     * @param array<string, array{0: Vec3, 1: Quaternion}> $poses
+     * @return array<string, array{0: Vec3, 1: Quaternion}>
+     */
+    private function letGo(FigureFooting $state, Transform3D $root, array $poses): array
+    {
+        $poses += $this->held[$root] + $this->rig->upperRest() + ($state->pose ?? $this->gait->pose(0.0, 0.0));
+        unset($this->held[$root]);
+
+        return $poses;
     }
 
     /**
@@ -276,9 +365,29 @@ class HumanoidWalkSystem extends AbstractSystem
         if ($poses === []) {
             return;
         }
+        $children = $this->children($world, $state, $root);
+
+        foreach ($poses as $name => [$pos, $rot]) {
+            $part = $children[$name] ?? null;
+            if ($part !== null) {
+                $part->position = $pos;
+                $part->rotation = $rot;
+            }
+        }
+    }
+
+    /** @return array<string, Transform3D> the figure's parts by part name, looked up once */
+    private function children(World $world, FigureFooting $state, Transform3D $root): array
+    {
         if ($state->children === null) {
             $state->children = [];
-            $names = [...self::LIMB_PARTS, $this->groundPart];
+            $names = [
+                ...self::LIMB_PARTS,
+                ...HumanoidLayout::UPPER_BODY_PARTS,
+                ...$this->extraUpperBodyParts,
+                $this->loadPart,
+                $this->groundPart,
+            ];
             foreach ($root->childEntityIds as $childId) {
                 $tag = $world->tryGetComponent($childId, NameTag::class);
                 $transform = $world->tryGetComponent($childId, Transform3D::class);
@@ -294,12 +403,6 @@ class HumanoidWalkSystem extends AbstractSystem
             }
         }
 
-        foreach ($poses as $name => [$pos, $rot]) {
-            $part = $state->children[$name] ?? null;
-            if ($part !== null) {
-                $part->position = $pos;
-                $part->rotation = $rot;
-            }
-        }
+        return $state->children;
     }
 }

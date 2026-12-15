@@ -6166,6 +6166,24 @@ exit(KitBaker::run($argv, $kit, $assetDir));               // editable <id>.mesh
   `PlantedGait` rolls the stance foot (heel, flat, ball) so its contact edge never moves, swing forward-only with lift, IK
   for the legs. Phase must be tied to distance: `phase += metres * $gait->strideRate()` (the system does it; short legs get a
   higher rate); `rootLift()` is the hip dip (the system's floor sampler gives it by itself); `$move` < 0.25 fades to rest.
+- **Hauling — push, pull, carry (`Component\HumanoidHaul` + `HaulRig`):** component on the figure root; both hands go
+  to two grip sockets (the hand CENTRE lands on the grip) by two-bone IK, the upper body leans about the hips, the head
+  stays level. Legs, feet and root height are the gait's, unchanged (`HumanoidHaulWalkTest` compares them frame by
+  frame). Only transforms move: same parts and meshes, so instancing is unaffected.
+  - Frame: figure root (+Z forward, +X = the figure's own left); `rightGrip` is `Hand_0` (-X). `worldSpace: true` =
+    world positions, updated by the game before the walk system runs.
+  - `HumanoidHaul::push($gripWidth, $gripHeight, $gripForward)`, `pull($gripWidth, $gripHeight, $gripBehind)` (walking
+    forward, load behind; walking backward against the velocity is not supported), `carry($boxSize, $boxCentre, $body)`
+    (grips on the box's side faces). Lean, `elbowPole` and every number are the caller's to change.
+  - `groundRelative` (push, pull): grip height is above the floor, so it does not dip with the hips. A child
+    `<figure>_Load` (system parameter `loadPart`) is moved against the same bob: hang the cart under it, in the same
+    frame as the grips. Without it the game places the load itself; a box carried in front is a plain child of the root.
+  - `weight` 0..1 eases from the gait's arms to the grips; 0 or removing the component puts every part back.
+  - Extra parts the game put on the upper body lean via `extraUpperBodyParts: ['backpack']`.
+  - Out of reach the arm stretches toward the grip; `HumanoidLayout::armReach($side, $grip)['reach'] > 1` tells.
+  - Standing figures: `FigureStance::standingTransforms(..., haul: $haul)`; `FigureFacingSystem` passes the
+    component through when it turns a figure. A figure built from `HumanoidLayout::parts()` without either shows
+    hanging arms until one of them runs. The first-person body has no haul pose.
 - **First person:** `FigureBodyPart` + `FirstPersonBodySystem($driverClass)`; the game's look component implements
   `BodyDriverInterface`. `showHiddenParts` for views from outside. Its gait is not the walker's gait.
 - **Facing:** `FigureFacing` + `FigureFacingSystem($stance, $activeFigureClosure, $viewerComponentClass)`; hooks
