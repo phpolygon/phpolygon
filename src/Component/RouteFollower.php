@@ -124,6 +124,20 @@ class RouteFollower extends AbstractComponent
     #[Property]
     public bool $followSlope = false;
 
+    /**
+     * Fastest turn about the vertical axis in radians per second; 0 (default) = the heading snaps to the
+     * route's direction at every vertex, as it always did. Above 0 the heading eases toward the route's
+     * direction at most this fast (constant rate, shortest way round), so a cart takes a corner
+     * as a curve and a figure linked to it ({@see HaulLink}) turns with it. The cart then cuts the corner by up
+     * to its turn radius: at speed v and rate w that is about v / w metres.
+     */
+    #[Property]
+    public float $maxYawRate = 0.0;
+
+    /** Heading the eased turn has reached; null until the first pose. */
+    #[Hidden]
+    public ?float $smoothedYaw = null;
+
     /** Laps of a {@see RouteEnd::Loop} route (round trips of a back-and-forth one) done so far. */
     #[Property]
     public int $laps = 0;

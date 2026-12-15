@@ -2207,6 +2207,31 @@ $run->useTier(TransportTier::Machine);                                   // take
   carrier is read from its own position and rotation, so it is never a tick late. The figure root needs `Transform3D`,
   `NavMeshAgent` (idle; only its velocity is used) and `HumanoidWalker`, as any walker; a carrier that is gone
   leaves the figure where it stands. Backing up against the figure's facing is not supported (see `HumanoidHaul`).
+- **Turning at vertices:** `RouteFollower::$maxYawRate` (radians per second, default 0 = the heading snaps to the route
+  at every vertex, as before). Above 0 the heading eases toward the route's direction at most that fast, the short way
+  round, so a cart takes a corner as a curve and cuts it by about speed / rate metres; a linked figure turns with it
+  (it copies the carrier's heading while carrying). The eased value is `smoothedYaw`.
+- **Resting beside the carrier** (`HaulLink::rest($yaw, ?$stand)`, `restLookingAt($point, ?$stand)`,
+  `restLookingAtEntity($id, ?$stand)`, `resume()`, `isResting()`; heading = world heading, 0 looks along +Z): the
+  hands let go (`HumanoidHaul::$weight` eases to 0 at `$easeRate` per second), the figure walks to `$stand` in the
+  carrier's frame (null = stays at its carry spot, which moves with the carrier), and turns to the rest facing at
+  `$turnSpeed` (default 3 rad/s). The point and the entity are read every tick, so the figure follows a moving target.
+  `resume()` takes hold again, walks back and turns to the carrier's heading; only the rest and the way back are eased,
+  while carrying the heading stays exactly the carrier's. The figure stays linked and in the crew throughout. Tests:
+  `RouteTurningAndSocialTest`.
+- **Idle figures** (`IdleLook`, `Conversation`, `System\IdleSocialSystem`, `Social\ConversationTimeline`; no clip or joint
+  names in the engine): `IdleLook($seed, $range, $headRange, $period)` makes a standing figure look around: the body
+  heading wanders within `$range` of the heading it stands in (a new target every `$period` s, eased at `$turnSpeed`),
+  the head within `$headRange` of the body (every `$headPeriod` s, twice as fast). The head heading is the output
+  `$headYaw`, for the game's head joint; `$driveBody` writes the body yaw to the `Transform3D`. Both are pure functions of
+  seed and elapsed time (`Math\KeyedRandom`), never of the frame rate. `Conversation::start($world, $a, $b, $seed)` puts a
+  half on each figure (returns both) and `Conversation::stop($world, $id)` ends it: both turn to each other (body at
+  `$turnSpeed`, head leading up to `$headLimit`), and a shared `ConversationTimeline` says who speaks (turns of 3-8 s,
+  alternating) and when the speaker gestures and the listener nods; per figure `$speaking`, `$gesture` ('' | 'gesture' |
+  'nod'). A figure with a `PosePlayer` also gets the clips named on its half (`gestureClips`, `nodClips` picked by the
+  beat's variant, looping `speakClip` / `listenClip`; a one-shot starts once per slot). A figure in a conversation ignores
+  its `IdleLook` until `stop()`. Register `IdleSocialSystem` after whatever moves the figures, before `Transform3DSystem` and
+  `PosePlayerSystem`. Not built: more than two speakers, walking up to a partner, mouth shapes.
 - **World space:** route points and source / destination slots. In a group placed by a `SceneFrame` pass them
   through `$frame->point()`.
 - **Gates, details:** a `GateActivator` is centred on the entity's origin, which for a follower is the ground,

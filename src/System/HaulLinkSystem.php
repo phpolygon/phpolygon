@@ -11,6 +11,7 @@ use PHPolygon\Component\RouteFollower;
 use PHPolygon\Component\Transform3D;
 use PHPolygon\ECS\AbstractSystem;
 use PHPolygon\ECS\World;
+use PHPolygon\Math\Angle;
 use PHPolygon\Math\Mat4;
 use PHPolygon\Math\Quaternion;
 use PHPolygon\Math\Vec3;
@@ -49,12 +50,41 @@ class HaulLinkSystem extends AbstractSystem
         // A top-level carrier is read from its own fields: its matrix may still be last tick's.
         $matrix = $carrier->parentEntityId === null ? $carrier->getLocalMatrix() : $carrier->getWorldMatrix();
 
-        $position = $matrix->transformPoint($link->stand);
+        // Rest: hands let go and the figure moves to its rest spot, both eased; carrying again undoes it.
+        $resting = $link->isResting();
+        $step = max(0.0, $link->easeRate) * $dt;
+        $link->restAmount = max(0.0, min(1.0, $link->restAmount + ($resting ? $step : -$step)));
+        $blend = $link->restAmount * $link->restAmount * (3.0 - 2.0 * $link->restAmount);
+        $stand = $link->restStand !== null && $blend > 0.0
+            ? new Vec3(
+                $link->stand->x + ($link->restStand->x - $link->stand->x) * $blend,
+                $link->stand->y + ($link->restStand->y - $link->stand->y) * $blend,
+                $link->stand->z + ($link->restStand->z - $link->stand->z) * $blend,
+            )
+            : $link->stand;
+
+        $position = $matrix->transformPoint($stand);
         $forward = $matrix->transformDirection(new Vec3(0.0, 0.0, 1.0));
         $flat = hypot($forward->x, $forward->z);
-        if ($flat > 1e-9) {
-            $root->rotation = Quaternion::fromEuler(0.0, atan2($forward->x, $forward->z), 0.0);
+        $target = $link->yaw ?? 0.0;
+        if ($resting) {
+            $target = $this->restHeading($world, $link, $position, $target);
+        } elseif ($flat > 1e-9) {
+            $target = atan2($forward->x, $forward->z);
         }
+        // Carrying keeps the carrier's heading exactly (it turns as the carrier does); only a rest facing and the way back are eased.
+        if ($resting) {
+            $link->returning = true;
+        }
+        if ($link->yaw === null || (!$link->returning && !$resting)) {
+            $link->yaw = $target;
+        } else {
+            $link->yaw = Angle::turn($link->yaw, $target, $link->turnSpeed * $dt);
+            if (!$resting && $link->restAmount <= 0.0 && abs(Angle::turn($link->yaw, $target, M_PI) - $link->yaw) < 1e-4) {
+                $link->returning = false;
+            }
+        }
+        $root->rotation = Quaternion::fromEuler(0.0, $link->yaw, 0.0);
         $root->position = $position;
 
         $agent = $world->tryGetComponent($id, NavMeshAgent::class);
@@ -77,6 +107,26 @@ class HaulLinkSystem extends AbstractSystem
         }
     }
 
+    /** Heading the resting figure faces; $current stays when the point is where the figure stands or the entity is gone. */
+    private function restHeading(World $world, HaulLink $link, Vec3 $from, float $current): float
+    {
+        $at = match ($link->restMode) {
+            'point' => $link->restPoint,
+            'entity' => $world->isAlive($link->restEntity)
+                ? $world->tryGetComponent($link->restEntity, Transform3D::class)?->getWorldMatrix()->transformPoint(Vec3::zero())
+                : null,
+            default => null,
+        };
+        if ($link->restMode === 'yaw') {
+            return $link->restYaw;
+        }
+        if ($at === null || hypot($at->x - $from->x, $at->z - $from->z) < 0.05) {
+            return $current;
+        }
+
+        return atan2($at->x - $from->x, $at->z - $from->z);
+    }
+
     private function grip(World $world, int $id, HaulLink $link, Mat4 $matrix): void
     {
         $haul = $world->tryGetComponent($id, HumanoidHaul::class);
@@ -86,7 +136,7 @@ class HaulLinkSystem extends AbstractSystem
         }
         $haul->worldSpace = true;
         $haul->groundRelative = false;
-        $haul->weight = $link->weight;
+        $haul->weight = $link->weight * (1.0 - $link->restAmount);
         $haul->rightGrip = $matrix->transformPoint($link->rightHandle);
         $haul->leftGrip = $matrix->transformPoint($link->leftHandle);
     }

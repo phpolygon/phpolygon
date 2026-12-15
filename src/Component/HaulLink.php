@@ -58,6 +58,46 @@ class HaulLink extends AbstractComponent
     #[Property]
     public float $weight = 1.0;
 
+    /** Fastest turn of the figure's own facing in radians per second (turning to a rest facing and back to the carrier's heading). */
+    #[Property]
+    public float $turnSpeed = 3.0;
+
+    /** How fast the hands take hold or let go and the figure moves to or from its rest spot: share of the full change per second. */
+    #[Property]
+    public float $easeRate = 2.5;
+
+    /** What the figure looks at while it rests: '' = carrying (carrier's heading), 'yaw', 'point' or 'entity'. Set it through {@see rest()} and friends. */
+    #[Property]
+    public string $restMode = '';
+
+    /** Heading to rest facing, radians, world heading: 0 looks along +Z, pi/2 along +X. */
+    #[Property]
+    public float $restYaw = 0.0;
+
+    /** World point to rest looking at ('point'). */
+    #[Property]
+    public ?Vec3 $restPoint = null;
+
+    /** Entity to rest looking at ('entity'); its world position is read every tick, a gone entity keeps the last heading. */
+    #[Property]
+    public int $restEntity = 0;
+
+    /** Where to stand while resting, in the carrier's frame (null = where it carries). */
+    #[Property]
+    public ?Vec3 $restStand = null;
+
+    /** The figure's own heading, eased toward the carrier's or the rest facing; null until the first update. */
+    #[Hidden]
+    public ?float $yaw = null;
+
+    /** The figure is still turning back to the carrier's heading after a rest. */
+    #[Hidden]
+    public bool $returning = false;
+
+    /** 0 carrying .. 1 fully at rest (hands free, at the rest spot). */
+    #[Hidden]
+    public float $restAmount = 0.0;
+
     /** Where the figure was at the last update, for its speed. */
     #[Hidden]
     public ?Vec3 $lastPosition = null;
@@ -78,6 +118,49 @@ class HaulLink extends AbstractComponent
         $this->leftHandle = $leftHandle ?? new Vec3(0.25, 0.9, 0.0);
         $this->stand = $stand ?? new Vec3(0.0, 0.0, -0.6);
         $this->lean = $lean;
+    }
+
+    /**
+     * Rest facing a heading: the hands let go (eased by {@see $easeRate}), the figure turns to $yaw at {@see $turnSpeed}
+     * and, with $stand, walks to that spot in the carrier's frame. The figure stays linked to the carrier.
+     */
+    public function rest(float $yaw, ?Vec3 $stand = null): void
+    {
+        $this->restMode = 'yaw';
+        $this->restYaw = $yaw;
+        $this->restPoint = null;
+        $this->restEntity = 0;
+        $this->restStand = $stand;
+    }
+
+    /** Rest turned toward a world point (a spot, a gate, a screen); the heading follows the point's bearing from the figure. */
+    public function restLookingAt(Vec3 $point, ?Vec3 $stand = null): void
+    {
+        $this->rest($this->restYaw, $stand);
+        $this->restMode = 'point';
+        $this->restPoint = $point;
+    }
+
+    /** Rest turned toward another entity (a figure, a door) and turning with it as it moves. */
+    public function restLookingAtEntity(int $entityId, ?Vec3 $stand = null): void
+    {
+        $this->rest($this->restYaw, $stand);
+        $this->restMode = 'entity';
+        $this->restEntity = $entityId;
+    }
+
+    /** Back to carrying: the hands take hold again and the figure turns to the carrier's heading and walks back to its stand point. */
+    public function resume(): void
+    {
+        $this->restMode = '';
+        $this->restPoint = null;
+        $this->restEntity = 0;
+        // restStand stays: the way back to the stand point is eased from it by $restAmount.
+    }
+
+    public function isResting(): bool
+    {
+        return $this->restMode !== '';
     }
 
     /**
