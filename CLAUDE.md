@@ -3885,6 +3885,18 @@ $ui->end();
 - `UIContext` must be called from `render()`, not `update()` (input state uses
   `mousePrev` snapshotted by `endFrame()`, which runs between update and render).
 
+### UIContext — dropdown lists without a wheel
+
+An open `dropdown()` longer than `maxVisibleItems` is reachable without a mouse wheel: Up/Down move a
+highlighted row, PageUp/PageDown a visible page, Home/End the ends, Enter/KP-Enter picks it, Escape
+closes without changing the selection (all through `isKeyTyped`, so a held key repeats). A thin track
+and thumb are drawn at the right edge; dragging the thumb or clicking the track (a page per click)
+scrolls and never picks an entry or closes the list. The wheel behaves as before. No API change.
+Enter and Escape are not consumed: the game that also reads them (a pause menu on Escape, a confirm on
+Enter) asks `$ui->hasOpenDropdown()` in its update, which runs before the dropdown closes in `render()`,
+and leaves the key alone while it is true.
+Tests: `tests/UI/UIContextDropdownScrollTest.php`.
+
 ### UIContext — text areas (code editing)
 
 `textArea($id, $value, $rows, $underlay, $indentRules)` edits through
