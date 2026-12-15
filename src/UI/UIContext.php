@@ -86,6 +86,15 @@ class UIContext
     /** @var array<string, int> Scroll offset per dropdown ID */
     private array $dropdownScrollOffset = [];
 
+    /** @var array<string, int> Keyboard-highlighted row per open dropdown ID (absent until a navigation key is used) */
+    private array $dropdownKeyIndex = [];
+
+    /** ID of the dropdown whose scrollbar is being pressed / dragged ('' = none) */
+    private string $dropdownScrollGesture = '';
+
+    /** Grab offset (px from the thumb top) while the thumb is dragged; null = not dragging */
+    private ?float $dropdownThumbGrab = null;
+
     /** @var array<string, float> Vertical scroll offset (pixels) per scroll-region ID */
     private array $scrollRegionOffset = [];
 
@@ -2041,6 +2050,9 @@ class UIContext
                 if ($isOpen) {
                     // Reset scroll to show selected item
                     $this->dropdownScrollOffset[$id] = max(0, $selectedIndex - (int)(($maxVisibleItems > 0 ? $maxVisibleItems : count($options)) / 2));
+                    unset($this->dropdownKeyIndex[$id]);
+                    $this->dropdownScrollGesture = '';
+                    $this->dropdownThumbGrab = null;
                 }
             }
         }
@@ -2099,16 +2111,90 @@ class UIContext
                 }
             }
 
+            // Keyboard / controller navigation: Up/Down move the highlighted row,
+            // PageUp/PageDown a visible page, Home/End the ends, Enter picks it,
+            // Escape closes. Works without a wheel or a pointer.
+            $keyIndex = $this->dropdownKeyIndex[$id] ?? $selectedIndex;
+            $keyMoved = false;
+            $step = static fn (int $by): int => max(0, min($totalCount - 1, $keyIndex + $by));
+            if ($this->input->isKeyTyped(264)) { $keyIndex = $step(1); $keyMoved = true; }
+            if ($this->input->isKeyTyped(265)) { $keyIndex = $step(-1); $keyMoved = true; }
+            if ($this->input->isKeyTyped(267)) { $keyIndex = $step($visibleCount); $keyMoved = true; }
+            if ($this->input->isKeyTyped(266)) { $keyIndex = $step(-$visibleCount); $keyMoved = true; }
+            if ($this->input->isKeyTyped(268)) { $keyIndex = 0; $keyMoved = true; }
+            if ($this->input->isKeyTyped(269)) { $keyIndex = $totalCount - 1; $keyMoved = true; }
+            if ($keyMoved) {
+                $this->dropdownKeyIndex[$id] = $keyIndex;
+                // Keep the highlighted row inside the visible window.
+                if ($keyIndex < $scrollOffset) {
+                    $scrollOffset = $keyIndex;
+                } elseif ($keyIndex >= $scrollOffset + $visibleCount) {
+                    $scrollOffset = $keyIndex - $visibleCount + 1;
+                }
+                $scrollOffset = max(0, min($scrollOffset, $maxOffset));
+                $this->dropdownScrollOffset[$id] = $scrollOffset;
+            }
+            if ($this->input->isKeyTyped(257) || $this->input->isKeyTyped(335)) {
+                $selectedIndex = $keyIndex;
+                $this->openDropdown = '';
+                $isOpen = false;
+                if (Log::$hooks) {
+                    Log::ui('dropdown select', [$id, $options[$keyIndex] ?? '', 'index' => $keyIndex]);
+                }
+            } elseif ($this->input->isKeyTyped(256)) {
+                $this->openDropdown = '';
+                $isOpen = false;
+            }
+
+            // Scrollbar: drag the thumb, or click the track to scroll a page.
+            // The strip sits over the right edge of the rows and swallows the
+            // gesture, so pressing it never picks an entry or closes the list.
+            $stripW = 12.0;
+            $thumbH = $scrollable ? max(20.0, $listH * ($visibleCount / (float)$totalCount)) : 0.0;
+            $travel = max(1.0, $listH - $thumbH);
+            if ($isOpen && $scrollable) {
+                $mouse = $this->designMouse();
+                $strip = new Rect($fieldRect->x + $w - $stripW, $listY, $stripW, $listH);
+                if ($this->interactive && $strip->contains($mouse) && $this->input->isMouseButtonPressed(0)) {
+                    $thumbTop = $listY + $travel * ($scrollOffset / (float)$maxOffset);
+                    $this->dropdownScrollGesture = $id;
+                    if ($mouse->y >= $thumbTop && $mouse->y <= $thumbTop + $thumbH) {
+                        $this->dropdownThumbGrab = $mouse->y - $thumbTop;
+                    } else {
+                        $this->dropdownThumbGrab = null;
+                        $scrollOffset += $mouse->y < $thumbTop ? -$visibleCount : $visibleCount;
+                    }
+                }
+                if ($this->dropdownScrollGesture === $id && $this->dropdownThumbGrab !== null) {
+                    if ($this->input->isMouseButtonDown(0)) {
+                        $ratio = ($this->designMouse()->y - $this->dropdownThumbGrab - $listY) / $travel;
+                        $scrollOffset = (int)round($ratio * $maxOffset);
+                    } else {
+                        $this->dropdownThumbGrab = null;
+                    }
+                }
+                $scrollOffset = max(0, min($scrollOffset, $maxOffset));
+                $this->dropdownScrollOffset[$id] = $scrollOffset;
+            }
+            $gesture = $this->dropdownScrollGesture === $id;
+            $swallowRelease = $gesture && $this->input->isMouseButtonReleased(0);
+            if ($swallowRelease) {
+                $this->dropdownScrollGesture = '';
+                $this->dropdownThumbGrab = null;
+            }
+            $dragging = $gesture && $this->dropdownThumbGrab !== null;
+            $rowW = $scrollable ? $w - $stripW : $w;
+
             // Per-item input (hover highlight state + click selection)
             $hoveredItem = -1;
             for ($vi = 0; $vi < $visibleCount; $vi++) {
                 $i = $vi + $scrollOffset;
                 if ($i >= $totalCount) break;
-                $optRect = new Rect($fieldRect->x, $listY + $vi * $rowH, $w, $rowH);
-                if ($this->isHoveredAnywhere($optRect)) {
+                $optRect = new Rect($fieldRect->x, $listY + $vi * $rowH, $rowW, $rowH);
+                if ($isOpen && $this->isHoveredAnywhere($optRect)) {
                     $this->anyHovered = true; $this->hoveredWidget = $id;
                     $hoveredItem = $vi;
-                    if ($this->input->isMouseButtonReleased(0)) {
+                    if (!$swallowRelease && !$dragging && $this->input->isMouseButtonReleased(0)) {
                         $selectedIndex = $i;
                         $this->openDropdown = '';
                         $isOpen = false;
@@ -2120,7 +2206,7 @@ class UIContext
             }
 
             // Click outside closes
-            if (!$hovered && !$listHovered && $this->input->isMouseButtonReleased(0)) {
+            if (!$hovered && !$listHovered && !$swallowRelease && !$dragging && $this->input->isMouseButtonReleased(0)) {
                 $this->openDropdown = '';
             }
 
@@ -2128,11 +2214,13 @@ class UIContext
             $drawScrollOffset = $scrollOffset;
             $drawSelectedIndex = $selectedIndex;
             $drawHoveredItem = $hoveredItem;
+            $drawKeyIndex = $this->dropdownKeyIndex[$id] ?? -1;
+            $drawDragging = $dragging;
             $this->deferredOverlays[] = function () use (
                 $s, $fieldRect, $w, $listY, $listH, $rowH,
                 $visibleCount, $totalCount, $scrollable,
                 $drawScrollOffset, $drawSelectedIndex, $drawHoveredItem,
-                $options, $maxOffset,
+                $options, $maxOffset, $drawKeyIndex, $drawDragging, $thumbH,
             ) {
                 $overlayBg = new Color(
                     max(0.0, $s->backgroundColor->r * 0.5),
@@ -2150,6 +2238,8 @@ class UIContext
 
                     if ($vi === $drawHoveredItem) {
                         $this->renderer->drawRoundedRect($fieldRect->x, $optY, $w, $rowH, $s->borderRadius, $s->hoverColor);
+                    } elseif ($i === $drawKeyIndex) {
+                        $this->renderer->drawRoundedRect($fieldRect->x, $optY, $w, $rowH, $s->borderRadius, $s->hoverColor);
                     } elseif ($i === $drawSelectedIndex) {
                         $this->renderer->drawRoundedRect($fieldRect->x, $optY, $w, $rowH, $s->borderRadius, $s->accentColor->withAlpha(0.25));
                     }
@@ -2160,9 +2250,9 @@ class UIContext
                 if ($scrollable && $maxOffset > 0) {
                     $scrollbarW = 4.0;
                     $scrollbarX = $fieldRect->x + $w - $scrollbarW - 2.0;
-                    $thumbH = max(20.0, $listH * ($visibleCount / (float)$totalCount));
                     $thumbY = $listY + ($listH - $thumbH) * ($drawScrollOffset / (float)$maxOffset);
-                    $this->renderer->drawRoundedRect($scrollbarX, $thumbY, $scrollbarW, $thumbH, 2.0, $s->textColor->withAlpha(0.3));
+                    $this->renderer->drawRoundedRect($scrollbarX, $listY, $scrollbarW, $listH, 2.0, $s->textColor->withAlpha(0.08));
+                    $this->renderer->drawRoundedRect($scrollbarX, $thumbY, $scrollbarW, $thumbH, 2.0, $s->textColor->withAlpha($drawDragging ? 0.6 : 0.35));
                 }
             };
         }
