@@ -1,0 +1,235 @@
+<?php
+
+declare(strict_types=1);
+
+namespace PHPolygon\Component;
+
+use PHPolygon\ECS\AbstractComponent;
+use PHPolygon\ECS\Attribute\Category;
+use PHPolygon\ECS\Attribute\Hidden;
+use PHPolygon\ECS\Attribute\Property;
+use PHPolygon\ECS\Attribute\Serializable;
+use PHPolygon\Math\Polyline;
+use PHPolygon\Math\Vec3;
+use PHPolygon\Transport\RouteEnd;
+use PHPolygon\Transport\RouteSample;
+use PHPolygon\Transport\RouteTimetable;
+
+/**
+ * An entity that drives (or walks) along a route of way points: a carrier, a cart, a
+ * ferry, a patrol. Driven by {@see \PHPolygon\System\RouteFollowerSystem}.
+ *
+ * Its place is a function of {@see $clock} alone ({@see RouteTimetable}, or the
+ * {@see TransportRun} on the same entity), so saving the component saves the place. The
+ * clock stands still - fully or in part - while something is in the way: the follower
+ * never moves into a body and never pushes one.
+ *
+ * The entity has to be top-level (route points are world space) and looks along its local
+ * +Z; its position is the point on the route, i.e. the ground under its middle. The
+ * system is the only writer of position and rotation. For wheels, give a child a
+ * {@see SignalSpin} with $followRoute; to open and be seen by roller shutters, add a
+ * {@see GateActivator} as well.
+ */
+#[Serializable]
+#[Category('Motion')]
+class RouteFollower extends AbstractComponent
+{
+    /** @var list<float> polyline, flat x, y, z per point; change it through setPoints() */
+    #[Property]
+    public array $points = [];
+
+    /** @var list<float> flat pairs: distance along the route, seconds to dwell there */
+    #[Property]
+    public array $stops = [];
+
+    /** Cruising speed, m/s. */
+    #[Property]
+    public float $speed = 1.0;
+
+    /** m/s², also braking before a stop; 0 = full speed at once. */
+    #[Property]
+    public float $acceleration = 0.0;
+
+    #[Property]
+    public RouteEnd $end = RouteEnd::Once;
+
+    /** Footprint: full extent across the direction of travel (m). */
+    #[Property]
+    public float $width = 1.0;
+
+    /** Full extent along the direction of travel (m). */
+    #[Property]
+    public float $length = 1.5;
+
+    /** Height above the route point (m). */
+    #[Property]
+    public float $height = 1.5;
+
+    /** Gap kept in front of the footprint to whatever is in the way (m, design value). */
+    #[Property]
+    public float $margin = 0.5;
+
+    /** Gap needed beside the footprint (m, design value). */
+    #[Property]
+    public float $sideMargin = 0.2;
+
+    /** The follower slows over this distance before something in its way (m, design value); 0 = stops short. */
+    #[Property]
+    public float $slowDistance = 2.0;
+
+    /** Seconds to get from standing back to full speed (design value). */
+    #[Property]
+    public float $restartRamp = 0.8;
+
+    /** Drive back without turning around: the entity keeps facing outwards. */
+    #[Property]
+    public bool $reverseOnReturn = false;
+
+    /** Radians added to the travel direction for models that do not look along +Z. */
+    #[Property]
+    public float $yawOffset = 0.0;
+
+    /** Bool channel that has to be on for the clock to run ('' = always). */
+    #[Property]
+    public string $runChannel = '';
+
+    /** Entity holding the {@see Signals}; null = this entity, or its nearest ancestor that has them. */
+    #[Property]
+    public ?int $source = null;
+
+    #[Property]
+    public bool $avoidObstacles = true;
+
+    /** Hold roller shutters on the route open and wait while their curtain is in the way. */
+    #[Property]
+    public bool $holdGates = true;
+
+    /**
+     * Above 0: further than this from the camera the follower is simulated but not drawn.
+     * An entity in the Far activity tier is treated the same way.
+     */
+    #[Property]
+    public float $maxDistance = 0.0;
+
+    /** Whether "not drawn" hides the meshes (off: only cargo and wheels stop being updated). */
+    #[Property]
+    public bool $hideWhenFar = true;
+
+    /** The motion's one state: seconds of undisturbed driving and dwelling. */
+    #[Property]
+    public float $clock = 0.0;
+
+    /** Share of the planned speed it is getting; climbs back to 1 over {@see $restartRamp}. */
+    #[Property]
+    public float $drive = 1.0;
+
+    /** @var list<int> entities whose mesh was hidden because the follower is far */
+    #[Property]
+    public array $hiddenMeshes = [];
+
+    /** Where the plan is, as of the last update. */
+    #[Hidden]
+    public ?RouteSample $sample = null;
+
+    /** Metres the wheels have rolled; negative steps while reversing. */
+    #[Hidden]
+    public float $wheelTravel = 0.0;
+
+    /** Entity in the way (0 = none). */
+    #[Hidden]
+    public int $blockedBy = 0;
+
+    /** Simulated without being drawn in the last update. */
+    #[Hidden]
+    public bool $far = false;
+
+    #[Hidden]
+    private ?Polyline $polyline = null;
+
+    #[Hidden]
+    private ?RouteTimetable $timetable = null;
+
+    #[Hidden]
+    private string $timetableKey = '';
+
+    /** @param list<Vec3> $points */
+    public function __construct(
+        array $points = [],
+        float $speed = 1.0,
+        RouteEnd $end = RouteEnd::Once,
+        float $acceleration = 0.0,
+        float $width = 1.0,
+        float $length = 1.5,
+        float $height = 1.5,
+    ) {
+        $this->setPoints($points);
+        $this->speed = $speed;
+        $this->end = $end;
+        $this->acceleration = $acceleration;
+        $this->width = $width;
+        $this->length = $length;
+        $this->height = $height;
+    }
+
+    /** @param list<Vec3> $points e.g. the way points of {@see \PHPolygon\Navigation\NavGrid::findPath()} */
+    public function setPoints(array $points): void
+    {
+        $this->points = Polyline::flatten($points);
+        $this->polyline = null;
+        $this->timetable = null;
+    }
+
+    /** Stop for $seconds at $distance metres along the route. Returns the stop's index. */
+    public function addStop(float $distance, float $seconds): int
+    {
+        $this->stops[] = $distance;
+        $this->stops[] = $seconds;
+
+        return intdiv(count($this->stops), 2) - 1;
+    }
+
+    public function path(): Polyline
+    {
+        return $this->polyline ??= new Polyline($this->points);
+    }
+
+    /** The plan of this follower's own stops and speed (without a {@see TransportRun}). */
+    public function timetable(): RouteTimetable
+    {
+        $key = implode(',', [$this->speed, $this->acceleration, $this->end->value, ...$this->stops, $this->path()->length()]);
+        if ($this->timetable === null || $key !== $this->timetableKey) {
+            $stops = [];
+            for ($i = 0, $n = count($this->stops) - 1; $i < $n; $i += 2) {
+                $stops[] = [(float) $this->stops[$i], (float) $this->stops[$i + 1]];
+            }
+            $this->timetable = new RouteTimetable($this->path()->length(), $stops, $this->speed, $this->acceleration, $this->end);
+            $this->timetableKey = $key;
+        }
+
+        return $this->timetable;
+    }
+
+    /** Metres along the route as of the last update. */
+    public function distance(): float
+    {
+        return $this->sample === null ? 0.0 : $this->sample->distance;
+    }
+
+    public function isBlocked(): bool
+    {
+        return $this->blockedBy !== 0;
+    }
+
+    public function isFinished(): bool
+    {
+        return $this->sample !== null && $this->sample->finished;
+    }
+
+    /** Back to the start of the plan. */
+    public function restart(): void
+    {
+        $this->clock = 0.0;
+        $this->drive = 1.0;
+        $this->sample = null;
+    }
+}

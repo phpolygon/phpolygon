@@ -25,6 +25,10 @@ use PHPolygon\Math\Vec3;
  * {@see $radius}, so a roller turns exactly as far as the belt on it moves, ramps and
  * halts included.
  *
+ * A wheel of a driving entity sets {@see $followRoute} instead: its angle is the distance
+ * the {@see RouteFollower} on this entity or an ancestor has driven, divided by
+ * {@see $radius}.
+ *
  * {@see $effect}, {@see $reducedRampScale}, {@see $cullRadius} and
  * {@see $maxDistance} work as on {@see SignalTrack}.
  */
@@ -62,7 +66,11 @@ class SignalSpin extends AbstractComponent
     #[Property]
     public ?int $followTrack = null;
 
-    /** Radius of the roller when following a track, metres. */
+    /** Follow the distance of the nearest {@see RouteFollower} (this entity or an ancestor). */
+    #[Property]
+    public bool $followRoute = false;
+
+    /** Radius of the roller or wheel when following a track or route, metres. */
     #[Property]
     public float $radius = 0.1;
 

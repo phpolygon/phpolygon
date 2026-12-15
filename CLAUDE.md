@@ -2117,6 +2117,62 @@ $gate->press(); $gate->close(); $gate->lock(); $gate->unlock();
   loop over `benchmarks/micro/System/RollerShutterSystemBench.php`: 30 gates, 40 characters), without
   OPcache / with tracing JIT: all at rest 0.385 / 0.129 ms, all moving 0.561 / 0.212 ms per update.
 
+### Route followers and transports (`RouteFollower` + `TransportRun` + `RouteFollowerSystem`)
+
+Entities that drive along a route and wait for whatever is in the way, and a load - drive - unload - return
+cycle on top (`tests/System/RouteFollowerSystemTest.php`, `TransportRunTest.php`, `tests/Transport/`, headless).
+
+```php
+$world->addSystem(new RouteFollowerSystem($engine->events, $blocksFor, $commandList)); // BEFORE SignalMotionSystem,
+                                                                                      // RollerShutterSystem, Physics3DSystem
+// top-level entity: Transform3D + mesh + RouteFollower; GateActivator so shutters notice it too
+$follower = new RouteFollower($points, speed: 2.0, end: RouteEnd::PingPong,   // e.g. NavGrid::findPath() (may be null)
+    acceleration: 1.0, width: 1.2, length: 2.4, height: 2.0);
+$follower->addStop($follower->path()->length(), 4.0);                    // distance along the route, seconds
+$wheel->attach($spin = new SignalSpin(new Vec3(1, 0, 0), radius: 0.3));  // child of the carrier
+$spin->followRoute = true;
+
+// load - drive - unload: replaces the follower's own speed, stops and end behaviour
+$carrier->attach($run = new TransportRun(
+    manual: new TransportEquipment(capacity: 1, loadSeconds: 3.0, unloadSeconds: 3.0, speed: 1.0),
+    machine: new TransportEquipment(capacity: 6, loadSeconds: 1.0, unloadSeconds: 1.0, speed: 3.0, acceleration: 1.5),
+    tier: TransportTier::Manual, totalItems: 40,          // null = endless
+));
+$run->setSlots($sourceSlots, $carrierSlots, $destinationSlots);          // cargo = children marked TransportItem
+$run->useTier(TransportTier::Machine);                                   // takes over when the trip is over
+```
+
+- **One state.** The place is a function of `RouteFollower::$clock` (`RouteTimetable`: drive legs that start and
+  end at rest, dwells; `TransportCycle`: a there-and-back timetable per trip). Saved: `clock`, `drive` (restart
+  ramp), the run's `tier` / `requestedTier` / `deliveredBefore` / `travelBefore`. Everything else
+  (pose, wheel travel, cargo places, counts, gate holds) follows. Changing route or equipment numbers under a
+  saved clock moves the follower.
+- **In the way:** `CharacterController3D`, `GateActivator` (with `$blocks`), `RouteObstacle`, other followers,
+  dynamic box rigid bodies, shutter curtains. A figure moved by script alone (`NavMeshAgent` without a character
+  controller) is NOT seen: give it a `RouteObstacle` or `GateActivator`. `$blocksFor(bodyId, followerId, world)`
+  narrows. The footprint is swept along the route (0.1 m resolution) with `margin` / `sideMargin`; the clock only
+  advances as far as that is clear, so nothing is pushed or run into. Dwelling goes on while something waits
+  ahead. Events `RouteBlocked` / `RouteCleared` / `RouteStopReached` / `TransportDelivered`.
+- **Gates:** a shutter in reach is held (`hold('route:<id>')`) until the follower has left its clearance; a
+  curtain lower than the follower is an obstacle, a locked gate keeps it waiting. `$holdGates = false` ignores
+  gates altogether.
+- **Far** (further than `maxDistance` from the camera, or the Far activity tier; never the frustum, so shadows
+  stay): same steps, same obstacle checks, position still written; meshes hidden (`$hideWhenFar`), cargo not
+  placed. That saves drawing and cargo writes, not the obstacle checks. Hiding writes `MeshRenderer::$visible`
+  on the carrier's whole subtree, so put no `SignalSwitch` or `StagedPart` inside it. Dormant followers stand
+  still, hold no gate and are not seen by others.
+- **World space:** route points and source / destination slots. In a group placed by a `SceneFrame` pass them
+  through `$frame->point()`.
+- **Gates, details:** a `GateActivator` is centred on the entity's origin, which for a follower is the ground,
+  so a gate sees half its height; the hold opens gates anyway, the activator matters with `holdGates = false`
+  and for blocking a closing gate. A shutter with `command = false` keeps the follower waiting like a locked
+  one. A `StagedSignal` can switch `runChannel`.
+- **Limits:** followers are one-way traffic - two meeting head-on, or each seeing the other at a crossing, both
+  wait for ever. Turning at corners and at the ends of a back-and-forth route is instant, and the swing of the
+  rear is not checked. The time left of the tick in which a drive leg ends is dropped. A `SignalSpin`
+  takes the rotation it finds on its first update as rest, as before. Source and destination stock are the
+  game's to show (`TransportState::$atSource` / `$delivered`). Cost per follower and obstacle is not measured.
+
 ### Navigation agents — NavMesh paths and authored waypoints (`NavMeshAgent` + `NavigationSystem`)
 
 ```php
