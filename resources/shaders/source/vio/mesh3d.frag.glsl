@@ -1,5 +1,12 @@
 #version 410 core
 
+#ifdef PHPOLYGON_DEPTH_ONLY // no ray query
+// The depth-only twins return at once and trace no ray. With the ray queries compiled in, DXC drops the
+// dead code but keeps the ray tracing module flag (33554432 declared, 0 actual), and the DXIL validator then refuses the
+// program on D3D12 ("Flags must match usage").
+#undef PHPOLYGON_RAY_QUERY
+#endif // PHPOLYGON_DEPTH_ONLY
+
 in vec3 v_normal;
 in vec3 v_worldPos;
 in vec2 v_uv;
