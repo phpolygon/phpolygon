@@ -6490,6 +6490,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         $this->builtGridSkip = $this->gridSkipMode();
         $this->meshletFailed = [];
         $this->tessFailed = [];
+        $this->depthTwinFailed = [];
         $this->variantUniformsUploaded = [];
         $this->storageInstancingReady = null;
         $this->skinningReady = null;
@@ -7129,24 +7130,30 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
     /** @var array<string, array{0: string, 1: string}> vertex and fragment source of each compiled program */
     private array $programSources = [];
 
+    /** @var array<string, true> depth-only twins that did not compile */
+    private array $depthTwinFailed = [];
+
     /**
      * The depth-only twin of a program for the depth prepass (shader plan 9.1): the
      * same vertex source, so the depth matches the shading pass under LEQUAL, and the
      * fragment stage compiled with PHPOLYGON_DEPTH_ONLY so it returns at once. Null
-     * when the program's sources are unknown or the twin does not compile.
+     * when the program's sources are unknown or the twin does not compile; a failure
+     * is logged once and not tried again until the program is rebuilt.
      */
     private function depthOnlyShader(string $id, bool $fade = false): ?\VioShader
     {
         $twin = $id . ($fade ? '#pzf' : '#pz');
         if (!isset($this->shaderCache[$twin])) {
             $src = $this->programSources[$id] ?? null;
-            if ($src === null) {
+            if ($src === null || isset($this->depthTwinFailed[$twin])) {
                 return null;
             }
             try {
                 $fragment = $fade ? self::withDefine($src[1], 'PHPOLYGON_DEPTH_FADE') : $src[1];
                 $this->compileShader($twin, $src[0], self::withDefine($fragment, 'PHPOLYGON_DEPTH_ONLY'));
-            } catch (\RuntimeException) {
+            } catch (\RuntimeException $e) {
+                $this->depthTwinFailed[$twin] = true;
+                \PHPolygon\Log\Log::engine("depth prepass twin unavailable for '{$id}': {$e->getMessage()}");
                 return null;
             }
         }
@@ -7161,6 +7168,10 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
      */
     private function createPipeline(array $desc): \VioPipeline|false
     {
+        // A scene program without its twin: nothing is drawn in this pass with it.
+        if (array_key_exists('shader', $desc) && $desc['shader'] === null) {
+            return false;
+        }
         $start = hrtime(true);
         $pipeline = vio_pipeline($this->ctx, $desc);
         FrameSpikeRecorder::note(FrameSpikeRecorder::NOTE_PIPELINE, 1, hrtime(true) - $start);
@@ -7368,15 +7379,24 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
 
     /**
      * The shader of a scene program for $pass: its depth-only twin in the prepass,
-     * its meshlet twin (task + mesh stage) on the mesh-shader path. Null when a
-     * twin does not compile (the meshlet path then stays off).
+     * its meshlet twin (task + mesh stage) on the mesh-shader path. Null when the
+     * meshlet twin does not compile (the meshlet path then stays off) or the fade
+     * twin does not (faded draws then stay out of the prepass).
      */
     private function sceneShader(string $program, string $pass, bool $meshlets): ?\VioShader
     {
         if ($meshlets) {
             return $this->meshletShader($program, $pass === 'prepass');
         }
-        return ($pass === 'prepass' ? $this->depthOnlyShader($program, $this->fadePrepassMode) : null) ?? $this->shaderCache[$program];
+        if ($pass === 'prepass') {
+            // The full program stands in for a missing twin, except for faded draws: it discards
+            // nothing, so it would write depth where the shading pass leaves the pixel open.
+            $twin = $this->depthOnlyShader($program, $this->fadePrepassMode);
+            if ($twin !== null || $this->fadePrepassMode) {
+                return $twin;
+            }
+        }
+        return $this->shaderCache[$program];
     }
 
     /**

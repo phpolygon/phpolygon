@@ -6489,6 +6489,12 @@ single draws about 5 us per draw (about 19 ms; `setUniforms` + `vio_draw`, nothi
   default false. `setWarmCutoutTwins(true)`: `warmMaterialPrograms()` and the
   first frame also build the `+cutout` twin of every program the registered materials use, so a faded material that arrives
   later compiles nothing inside a frame; also the `#pzf` twins when the fade prepass is wanted. Test: `VioFadeTwinsTest`.
+  **Depth-only twins carry no ray query** (`VioDepthTwinRayQueryTest`): `mesh3d.frag` undefines `PHPOLYGON_RAY_QUERY` under
+  `PHPOLYGON_DEPTH_ONLY` (`#pz`, `#pzf`, `#ms#pz`). The twin returns at once, DXC drops the dead query but keeps
+  a ray tracing module flag (33554432), and the DXIL validator then refused every twin on D3D12 Shader Model 6 with ray-traced shadows,
+  reflections or GI on ("Flags must match usage"). A twin that does not compile is logged once and not retried until the
+  programs are rebuilt; without its `#pzf` twin a faded draw stays out of the prepass (the full program discards nothing, so
+  standing in for the twin it left holes), without its `#pz` twin the full program stands in as before.
   Not done: a per-draw / per-instance fade value instead of per-material ranges, and the meshlet path for faded batches
   (`meshletEligible()` still refuses `needsCutout()`).
 

@@ -234,7 +234,9 @@ final class ShaderVariantRegistryTest extends TestCase
                 $stack[] = 'keep';
                 continue;
             }
-            if (preg_match('/^\s*#ifdef PHPOLYGON_(SCENE_DEPTH|INSTANCE_PARAMS|MATERIAL_PARAMS|PRECISE_HASH|LITE|ORM_MAP|EMISSION_MAP|DETAIL_NORMAL_MAP|MATERIAL_MAPS)\b/', $line) === 1) {
+            if (preg_match('/^\s*#ifdef PHPOLYGON_(SCENE_DEPTH|INSTANCE_PARAMS|MATERIAL_PARAMS|PRECISE_HASH|LITE|ORM_MAP|EMISSION_MAP|DETAIL_NORMAL_MAP|MATERIAL_MAPS)\b/', $line) === 1
+                // The depth-only twins' own guard; the PHPOLYGON_DEPTH_ONLY block in main() is part of the hash.
+                || preg_match('/^\s*#ifdef PHPOLYGON_DEPTH_ONLY \/\/ no ray query$/', $line) === 1) {
                 $stack[] = 'drop';
                 continue;
             }
