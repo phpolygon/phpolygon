@@ -9,6 +9,7 @@ use PHPolygon\Component\BoxCollider3D;
 use PHPolygon\Component\CharacterController3D;
 use PHPolygon\Component\GateActivator;
 use PHPolygon\Component\MeshRenderer;
+use PHPolygon\Component\NavMeshAgent;
 use PHPolygon\Component\RigidBody3D;
 use PHPolygon\Component\RollerShutter;
 use PHPolygon\Component\RouteFollower;
@@ -22,6 +23,7 @@ use PHPolygon\ECS\World;
 use PHPolygon\Event\EventDispatcher;
 use PHPolygon\Event\RouteBlocked;
 use PHPolygon\Event\RouteCleared;
+use PHPolygon\Event\RouteLapCompleted;
 use PHPolygon\Event\RouteStopReached;
 use PHPolygon\Event\TransportDelivered;
 use PHPolygon\Math\Quaternion;
@@ -33,6 +35,7 @@ use PHPolygon\Rendering\RenderCommandList;
 use PHPolygon\Transport\MotionPlan;
 use PHPolygon\Transport\RouteEnd;
 use PHPolygon\Transport\RouteSample;
+use PHPolygon\Transport\RouteTimetable;
 use PHPolygon\Transport\TransportPlace;
 use PHPolygon\Transport\TransportState;
 
@@ -70,12 +73,41 @@ class RouteFollowerSystem extends AbstractSystem
     /** A body has to reach this far (m) above the route point to count: floors are not in the way. */
     private const float HEIGHT_SLACK = 0.05;
 
+    /** Height (m) of a figure moved by a {@see NavMeshAgent} alone, see {@see RouteFollower::$avoidAgents}. */
+    public const float AGENT_HEIGHT = 1.8;
+
+    /** Radius (m) of such an agent that has no avoidance radius. */
+    private const float AGENT_RADIUS = 0.3;
+
     public float $timeScale = 1.0;
 
     private MotionView $view;
 
     /** @var array<int, array<int, true>> follower id => ids of the gates it holds open */
     private array $held = [];
+
+    /** @var array<int, true> bodies of this update that only followers with {@see RouteFollower::$avoidAgents} see */
+    private array $agentBodies = [];
+
+    /**
+     * Seconds between two looks at the static colliders of the world (they hardly ever move; a door-sized
+     * collider that is moved into a route is noticed this late at most). 0 = every update.
+     */
+    public float $staticRefresh = 0.2;
+
+    /** Cell edge (m) of the grid the static colliders are looked up in. */
+    private const float STATIC_CELL = 16.0;
+
+    /** @var array<int, array{x: float, z: float, bottom: float, top: float, radius: float, ux: float, uz: float, hu: float, hv: float}> static collider id => body, as of the last refresh */
+    private array $staticList = [];
+
+    /** @var array<string, list<int>> "cx:cz" => ids of the static colliders reaching into that cell */
+    private array $staticGrid = [];
+
+    /** @var array<int, array{0: \PHPolygon\Math\Mat4, 1: array<int, float>, 2: array{x: float, z: float, bottom: float, top: float, radius: float, ux: float, uz: float, hu: float, hv: float}}> id => matrix, size and offset, body it gave */
+    private array $staticCache = [];
+
+    private float $staticAge = INF;
 
     /**
      * @param (\Closure(int, int, World): bool)|null $blocksFor (body or gate id, follower id, world); false = not in this follower's way
@@ -104,6 +136,11 @@ class RouteFollowerSystem extends AbstractSystem
     {
         $this->view->clear();
         $this->held = [];
+        $this->agentBodies = [];
+        $this->staticList = [];
+        $this->staticGrid = [];
+        $this->staticCache = [];
+        $this->staticAge = INF;
     }
 
     public function update(World $world, float $dt): void
@@ -120,7 +157,25 @@ class RouteFollowerSystem extends AbstractSystem
             return;
         }
 
-        $bodies = $this->bodies($world);
+        $wantAgents = false;
+        $wantStatic = false;
+        foreach ($ids as $id) {
+            $follower = $world->tryGetComponent($id, RouteFollower::class);
+            if ($follower instanceof RouteFollower && $follower->avoidObstacles) {
+                $wantAgents = $wantAgents || $follower->avoidAgents;
+                $wantStatic = $wantStatic || $follower->avoidStatic;
+            }
+        }
+        if (!$wantStatic) {
+            if ($this->staticList !== []) {
+                $this->staticList = $this->staticGrid = $this->staticCache = [];
+            }
+            $this->staticAge = INF;
+        } elseif (($this->staticAge += $dt) >= $this->staticRefresh) {
+            $this->refreshStatics($world);
+            $this->staticAge = 0.0;
+        }
+        $bodies = $this->bodies($world, $wantAgents);
         $gates = $this->gates($world);
         /** @var list<object> $events dispatched when the world is consistent */
         $events = [];
@@ -229,6 +284,22 @@ class RouteFollowerSystem extends AbstractSystem
             }
         }
 
+        if ($run === null && $plan instanceof RouteTimetable) {
+            $lapsBefore = $plan->lapAt($clockBefore);
+            $lapsNow = $plan->lapAt($follower->clock);
+            if ($lapsNow > $lapsBefore) {
+                $follower->laps += $lapsNow - $lapsBefore;
+                $changed = $follower->routeQueued;
+                if ($changed) {
+                    // The new route starts at 0 where this lap ended; the part of the tick past the wrap stays.
+                    $follower->clock = max(0.0, $follower->clock - $lapsNow * $plan->lapSeconds());
+                    $follower->takeQueuedRoute();
+                    $sample = $follower->timetable()->sample($follower->clock);
+                }
+                $events[] = new RouteLapCompleted($id, $follower->laps, $changed);
+            }
+        }
+
         $follower->sample = $sample;
         $follower->wheelTravel = $follower->reverseOnReturn && ($run !== null || $follower->end !== RouteEnd::Loop)
             ? $sample->distance
@@ -286,8 +357,22 @@ class RouteFollowerSystem extends AbstractSystem
         $reach += $follower->length + $follower->width + $follower->margin + $follower->sideMargin;
         $nearBodies = [];
         foreach ($follower->avoidObstacles ? $bodies : [] as $bodyId => $body) {
+            if (!$follower->avoidAgents && isset($this->agentBodies[$bodyId])) {
+                continue;
+            }
             if (hypot($body['x'] - $point->x, $body['z'] - $point->z) <= $reach + max($body['radius'], hypot($body['hu'], $body['hv']))) {
                 $nearBodies[$bodyId] = $body;
+            }
+        }
+        if ($follower->avoidObstacles && $follower->avoidStatic && $this->staticGrid !== []) {
+            // The more exact body of the same entity (a rigid body, a character) is already in $bodies.
+            foreach ($this->staticNear($point->x, $point->z, $reach) as $staticId) {
+                $body = $this->staticList[$staticId];
+                if (!isset($bodies[$staticId])
+                    && hypot($body['x'] - $point->x, $body['z'] - $point->z) <= $reach + max($body['radius'], hypot($body['hu'], $body['hv']))
+                ) {
+                    $nearBodies[$staticId] = $body;
+                }
             }
         }
         $nearGates = [];
@@ -531,11 +616,49 @@ class RouteFollowerSystem extends AbstractSystem
     {
         [$point, $dir] = $follower->path()->sample($sample->distance);
         $yaw = atan2($dir->x, $dir->z) + $follower->yawOffset;
-        if (!$sample->forward && !$follower->reverseOnReturn) {
+        $turned = !$sample->forward && !$follower->reverseOnReturn;
+        if ($turned) {
             $yaw += M_PI;
         }
+        $rotation = Quaternion::fromEuler(0.0, $yaw, 0.0);
+        if ($follower->followSlope) {
+            $pitch = $this->slope($follower, $sample->distance) * ($turned ? -1.0 : 1.0);
+            if ($pitch !== 0.0) {
+                // Nose up is a turn about local X the other way round; pitch first, then yaw.
+                $rotation = $rotation->multiply(Quaternion::fromEuler(-$pitch, 0.0, 0.0));
+            }
+        }
 
-        return [$point, Quaternion::fromEuler(0.0, $yaw, 0.0)];
+        return [$point, $rotation];
+    }
+
+    /**
+     * Rise of the route over the footprint's length at $distance, as an angle (radians, up along the
+     * route's own direction). A chord, so the angle changes as the ends of the footprint reach a slope.
+     */
+    private function slope(RouteFollower $follower, float $distance): float
+    {
+        $path = $follower->path();
+        $length = $path->length();
+        if ($length <= 0.0) {
+            return 0.0;
+        }
+        $half = max($follower->length * 0.5, 0.05);
+        $loop = $follower->end === RouteEnd::Loop;
+        $ahead = $distance + $half;
+        $behind = $distance - $half;
+        if ($loop) {
+            $ahead = fmod($ahead, $length);
+            $behind = fmod($behind + $length, $length);
+        }
+        [$front] = $path->sample(max(0.0, min($length, $ahead)));
+        [$rear] = $path->sample(max(0.0, min($length, $behind)));
+        $flat = hypot($front->x - $rear->x, $front->z - $rear->z);
+        if ($flat < 1e-6) {
+            return 0.0;
+        }
+
+        return atan2($front->y - $rear->y, $flat);
     }
 
     private function place(Transform3D $transform, Vec3 $point, Quaternion $rotation): void
@@ -683,9 +806,10 @@ class RouteFollowerSystem extends AbstractSystem
      *
      * @return array<int, array{x: float, z: float, bottom: float, top: float, radius: float, ux: float, uz: float, hu: float, hv: float}>
      */
-    private function bodies(World $world): array
+    private function bodies(World $world, bool $agents = false): array
     {
         $bodies = [];
+        $this->agentBodies = [];
 
         foreach ($world->query(RigidBody3D::class, BoxCollider3D::class, Transform3D::class) as $entity) {
             $collider = $entity->get(BoxCollider3D::class);
@@ -734,7 +858,129 @@ class RouteFollowerSystem extends AbstractSystem
             $bodies[$entity->id] = $this->footprint($follower, $plan->sample($follower->clock));
         }
 
+        // The least exact shapes: whatever was found above for the same entity wins.
+        if ($agents) {
+            foreach ($world->query(NavMeshAgent::class, Transform3D::class) as $entity) {
+                if (isset($bodies[$entity->id])) {
+                    continue;
+                }
+                $radius = $entity->get(NavMeshAgent::class)->avoidanceRadius;
+                $p = $this->worldPosition($entity->get(Transform3D::class));
+                $bodies[$entity->id] = [
+                    'x' => $p->x, 'z' => $p->z, 'bottom' => $p->y, 'top' => $p->y + self::AGENT_HEIGHT,
+                    'radius' => $radius > 0.0 ? $radius : self::AGENT_RADIUS,
+                    'ux' => 1.0, 'uz' => 0.0, 'hu' => 0.0, 'hv' => 0.0,
+                ];
+                $this->agentBodies[$entity->id] = true;
+            }
+        }
+
         return $bodies;
+    }
+
+    /**
+     * Look at every non-trigger box collider again: bodies of the ones that did not move are taken from the
+     * cache (the world matrix of a resting entity is the same object), the grid is rebuilt.
+     */
+    private function refreshStatics(World $world): void
+    {
+        $list = [];
+        $grid = [];
+        $cache = [];
+        foreach ($world->query(BoxCollider3D::class, Transform3D::class) as $entity) {
+            $collider = $entity->get(BoxCollider3D::class);
+            if ($collider->isTrigger) {
+                continue;
+            }
+            $matrix = $entity->get(Transform3D::class)->getWorldMatrix();
+            $shape = [$collider->size->x, $collider->size->y, $collider->size->z, $collider->offset->x, $collider->offset->y, $collider->offset->z];
+            $known = $this->staticCache[$entity->id] ?? null;
+            $body = $known !== null && $known[0] === $matrix && $known[1] === $shape
+                ? $known[2]
+                : $this->colliderBody($collider, $entity->get(Transform3D::class));
+            $cache[$entity->id] = [$matrix, $shape, $body];
+            $list[$entity->id] = $body;
+
+            $extent = max($body['radius'], hypot($body['hu'], $body['hv']));
+            $x0 = (int) floor(($body['x'] - $extent) / self::STATIC_CELL);
+            $x1 = (int) floor(($body['x'] + $extent) / self::STATIC_CELL);
+            $z0 = (int) floor(($body['z'] - $extent) / self::STATIC_CELL);
+            $z1 = (int) floor(($body['z'] + $extent) / self::STATIC_CELL);
+            for ($cx = $x0; $cx <= $x1; $cx++) {
+                for ($cz = $z0; $cz <= $z1; $cz++) {
+                    $grid[$cx . ':' . $cz][] = $entity->id;
+                }
+            }
+        }
+        $this->staticList = $list;
+        $this->staticGrid = $grid;
+        $this->staticCache = $cache;
+    }
+
+    /**
+     * Ids of the static colliders that reach into the cells within $reach of a point.
+     *
+     * @return list<int>
+     */
+    private function staticNear(float $x, float $z, float $reach): array
+    {
+        $x0 = (int) floor(($x - $reach) / self::STATIC_CELL);
+        $x1 = (int) floor(($x + $reach) / self::STATIC_CELL);
+        $z0 = (int) floor(($z - $reach) / self::STATIC_CELL);
+        $z1 = (int) floor(($z + $reach) / self::STATIC_CELL);
+        $found = [];
+        for ($cx = $x0; $cx <= $x1; $cx++) {
+            for ($cz = $z0; $cz <= $z1; $cz++) {
+                foreach ($this->staticGrid[$cx . ':' . $cz] ?? [] as $id) {
+                    $found[$id] = $id;
+                }
+            }
+        }
+        ksort($found);
+
+        return array_values($found);
+    }
+
+    /**
+     * A box collider as a body: the box itself when it is turned about the vertical axis only, else its
+     * bounding box.
+     *
+     * @return array{x: float, z: float, bottom: float, top: float, radius: float, ux: float, uz: float, hu: float, hv: float}
+     */
+    private function colliderBody(BoxCollider3D $collider, Transform3D $transform): array
+    {
+        $matrix = $transform->getWorldMatrix();
+        $ax = $matrix->transformDirection(new Vec3(1.0, 0.0, 0.0));
+        $ay = $matrix->transformDirection(new Vec3(0.0, 1.0, 0.0));
+        $az = $matrix->transformDirection(new Vec3(0.0, 0.0, 1.0));
+        $lx = $ax->length();
+        $ly = $ay->length();
+        $lz = $az->length();
+        // Upright: the up axis stays vertical and the two others stay level.
+        if ($lx > 1e-9 && $ly > 1e-9 && $lz > 1e-9
+            && abs($ay->y) > $ly * 0.999 && abs($ax->y) < $lx * 0.001 && abs($az->y) < $lz * 0.001
+        ) {
+            $c = $matrix->transformPoint($collider->offset);
+            $flat = hypot($ax->x, $ax->z);
+
+            return [
+                'x' => $c->x, 'z' => $c->z,
+                'bottom' => $c->y - $collider->size->y * $ly * 0.5, 'top' => $c->y + $collider->size->y * $ly * 0.5,
+                'radius' => 0.0,
+                'ux' => $flat > 1e-9 ? $ax->x / $flat : 1.0,
+                'uz' => $flat > 1e-9 ? $ax->z / $flat : 0.0,
+                'hu' => $collider->size->x * $lx * 0.5, 'hv' => $collider->size->z * $lz * 0.5,
+            ];
+        }
+        $aabb = $collider->getWorldAABB($matrix);
+        $min = $aabb['min'];
+        $max = $aabb['max'];
+
+        return [
+            'x' => ($min->x + $max->x) * 0.5, 'z' => ($min->z + $max->z) * 0.5,
+            'bottom' => $min->y, 'top' => $max->y, 'radius' => 0.0, 'ux' => 1.0, 'uz' => 0.0,
+            'hu' => ($max->x - $min->x) * 0.5, 'hv' => ($max->z - $min->z) * 0.5,
+        ];
     }
 
     /** @return array{x: float, z: float, bottom: float, top: float, radius: float, ux: float, uz: float, hu: float, hv: float} */

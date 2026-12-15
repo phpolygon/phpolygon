@@ -84,6 +84,30 @@ final class RouteTimetable implements MotionPlan
         return $this->period;
     }
 
+    /** Clock seconds of one lap: the period, or the time round a circuit driven at constant speed. */
+    public function lapSeconds(): float
+    {
+        if ($this->cruise) {
+            return $this->length / $this->speed;
+        }
+
+        return $this->period;
+    }
+
+    /**
+     * Laps completed at $clock: whole rounds of a looping or back-and-forth route; 0 for a route driven once
+     * (it has no second round) and for one that cannot move.
+     */
+    public function lapAt(float $clock): int
+    {
+        $seconds = $this->lapSeconds();
+        if ($this->end === RouteEnd::Once || $seconds <= 0.0) {
+            return 0;
+        }
+
+        return (int) floor((max(0.0, $clock) + self::EPSILON) / $seconds);
+    }
+
     public function sample(float $clock): RouteSample
     {
         $clock = max(0.0, $clock);

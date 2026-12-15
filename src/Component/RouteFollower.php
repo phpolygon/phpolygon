@@ -100,6 +100,45 @@ class RouteFollower extends AbstractComponent
     #[Property]
     public bool $avoidObstacles = true;
 
+    /**
+     * Also wait for a figure moved by a {@see NavMeshAgent} alone (no character controller): a circle of
+     * its avoidance radius, {@see RouteFollowerSystem::AGENT_HEIGHT} high, on the ground at its position.
+     * Off by default: an agent nobody asked to be waited for used to be driven through.
+     */
+    #[Property]
+    public bool $avoidAgents = false;
+
+    /**
+     * Also wait for static box colliders (walls, crates, pillars; triggers never): the follower stops in front
+     * of them instead of driving through. Floors are not in the way, a body has to reach above the route point.
+     * A box turned about the vertical axis counts as that box, any other turn as its bounding box. Off by default:
+     * a route that grazes a wall (a doorway cut too narrow for the margins) would stop for ever.
+     */
+    #[Property]
+    public bool $avoidStatic = false;
+
+    /**
+     * Tilt the entity with the route's slope: pitch about its own X axis from the chord of its footprint
+     * (a cart's nose lifts when its front reaches the ramp, not before). Off = upright, yaw only.
+     */
+    #[Property]
+    public bool $followSlope = false;
+
+    /** Laps of a {@see RouteEnd::Loop} route (round trips of a back-and-forth one) done so far. */
+    #[Property]
+    public int $laps = 0;
+
+    /** @var list<float> route to take over at the next lap, flat x, y, z per point; see queueRoute() */
+    #[Property]
+    public array $queuedPoints = [];
+
+    /** @var list<float> flat pairs (distance, seconds) of the queued route */
+    #[Property]
+    public array $queuedStops = [];
+
+    #[Property]
+    public bool $routeQueued = false;
+
     /** Hold roller shutters on the route open and wait while their curtain is in the way. */
     #[Property]
     public bool $holdGates = true;
@@ -185,6 +224,46 @@ class RouteFollower extends AbstractComponent
         $this->points = Polyline::flatten($points);
         $this->polyline = null;
         $this->timetable = null;
+    }
+
+    /**
+     * Swap route and stops when the running lap ends (a looping or back-and-forth route; the clock then
+     * starts again at 0 on the new one), so a transport can change its round - other stops, a detour -
+     * without a jump in the middle of a lap. The new route has to begin where this lap ends: its first
+     * stop, for a loop. A second call replaces the first; {@see cancelQueuedRoute()} drops it.
+     *
+     * @param list<Vec3> $points
+     * @param list<array{0: float, 1: float}> $stops [distance along the new route, seconds]
+     */
+    public function queueRoute(array $points, array $stops = []): void
+    {
+        $this->queuedPoints = Polyline::flatten($points);
+        $this->queuedStops = [];
+        foreach ($stops as [$distance, $seconds]) {
+            $this->queuedStops[] = (float) $distance;
+            $this->queuedStops[] = (float) $seconds;
+        }
+        $this->routeQueued = true;
+    }
+
+    /** Make the queued route the route (what the system does at the wrap). */
+    public function takeQueuedRoute(): void
+    {
+        if (!$this->routeQueued) {
+            return;
+        }
+        $this->points = $this->queuedPoints;
+        $this->stops = $this->queuedStops;
+        $this->polyline = null;
+        $this->timetable = null;
+        $this->cancelQueuedRoute();
+    }
+
+    public function cancelQueuedRoute(): void
+    {
+        $this->queuedPoints = [];
+        $this->queuedStops = [];
+        $this->routeQueued = false;
     }
 
     /** Stop for $seconds at $distance metres along the route. Returns the stop's index. */
