@@ -2147,6 +2147,15 @@ $run->useTier(TransportTier::Machine);                                   // take
   ramp), the run's `tier` / `requestedTier` / `deliveredBefore` / `travelBefore`. Everything else
   (pose, wheel travel, cargo places, counts, gate holds) follows. Changing route or equipment numbers under a
   saved clock moves the follower.
+- **Order of cargo (`CargoOrder`, `TransportRun::$cargoOrder`):** slots are listed bottom up. Default `Stack`:
+  taken from the top of the source, built up bottom up on the carrier, taken off top first and built up bottom
+  up at the destination, so nothing floats; `TransportState::stackSlotOf($cargoSlot)` is the source and
+  destination slot of a cargo slot. `Queue`: first in, first out, slot n to slot n.
+- **Crew:** `$follower->addCrew($id)` / `removeCrew()` - whoever pulls, pushes or rides the carrier is not
+  waited for (nor are its children); other followers still wait for it. Saved as entity ids. The follower may
+  then drive into its crew (a solid carrier collider would push a `CharacterController3D`), and it does not
+  notice that the hauler has fallen behind. A member that is gone at an update is dropped, because entity ids
+  are reused: add crew once it exists, and after a load have it in the world before the first update.
 - **In the way:** `CharacterController3D`, `GateActivator` (with `$blocks`), `RouteObstacle`, other followers,
   dynamic box rigid bodies, shutter curtains. A figure moved by script alone (`NavMeshAgent` without a character
   controller) is NOT seen: give it a `RouteObstacle` or `GateActivator`. `$blocksFor(bodyId, followerId, world)`

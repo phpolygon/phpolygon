@@ -47,7 +47,8 @@ use PHPolygon\Transport\TransportState;
  * {@see RouteObstacle}s, other followers, dynamic rigid bodies with a box collider and the
  * curtains of {@see RollerShutter}s. A follower sweeps its footprint along the route ahead
  * and only advances as far as that sweep is clear, so it stands still rather than move
- * into anything. What already touches its rear half is left behind, not waited for.
+ * into anything. What already touches its rear half is left behind, not waited for, and
+ * neither is its crew ({@see RouteFollower::addCrew()}).
  * Dormant entities are neither moved nor seen.
  *
  * **Gates.** A shutter the footprint is about to reach is held open
@@ -156,6 +157,7 @@ class RouteFollowerSystem extends AbstractSystem
             $run->tier = $run->requestedTier;
             $run->requestedTier = null;
         }
+        $this->forgetGoneCrew($world, $follower);
         $length = $follower->path()->length();
         $cycle = $run?->cycle($length);
         $plan = $cycle ?? $follower->timetable();
@@ -357,7 +359,7 @@ class RouteFollowerSystem extends AbstractSystem
         }
         foreach ($candidates as $bodyId => $body) {
             if ($bodyId === $id
-                || $this->isCarriedBy($world, $bodyId, $id)
+                || $this->belongsTo($world, $bodyId, $id, $follower)
                 || ($this->blocksFor !== null && !($this->blocksFor)($bodyId, $id, $world))
             ) {
                 continue;
@@ -490,18 +492,38 @@ class RouteFollowerSystem extends AbstractSystem
         }
     }
 
-    /** Whether $bodyId is $carrierId's cargo, driver or other child. */
-    private function isCarriedBy(World $world, int $bodyId, int $carrierId): bool
+    /** Whether $bodyId is $carrierId's cargo, driver or other child, or one of its crew or theirs. */
+    private function belongsTo(World $world, int $bodyId, int $carrierId, RouteFollower $follower): bool
     {
+        if (in_array($bodyId, $follower->crew, true)) {
+            return true;
+        }
         $transform = $world->tryGetComponent($bodyId, Transform3D::class);
         while ($transform instanceof Transform3D && $transform->parentEntityId !== null) {
-            if ($transform->parentEntityId === $carrierId) {
+            if ($transform->parentEntityId === $carrierId || in_array($transform->parentEntityId, $follower->crew, true)) {
                 return true;
             }
             $transform = $world->tryGetComponent($transform->parentEntityId, Transform3D::class);
         }
 
         return false;
+    }
+
+    /**
+     * Entity ids are reused: a crew member that is gone must not pass its place in the crew to
+     * whoever gets its id next, who would then be driven into.
+     */
+    private function forgetGoneCrew(World $world, RouteFollower $follower): void
+    {
+        foreach ($follower->crew as $member) {
+            $transform = $world->tryGetComponent($member, Transform3D::class);
+            $known = $follower->crewSeen[$member] ?? null;
+            if (!$world->isAlive($member) || ($known !== null && $known !== $transform)) {
+                $follower->removeCrew($member);
+            } elseif ($transform instanceof Transform3D) {
+                $follower->crewSeen[$member] = $transform;
+            }
+        }
     }
 
     /** @return array{0: Vec3, 1: Quaternion} */
@@ -585,8 +607,9 @@ class RouteFollowerSystem extends AbstractSystem
             }
             $local = self::slot($run->carrierSlots, $slot);
             $carried = $local === null ? null : $point->add($rotation->rotateVec3($local));
-            $source = self::slot($run->sourceSlots, $slot);
-            $destination = self::slot($run->destinationSlots, $slot);
+            $stacked = $state->stackSlotOf($slot);
+            $source = self::slot($run->sourceSlots, $stacked);
+            $destination = self::slot($run->destinationSlots, $stacked);
             $target = match ($state->placeOf($slot)) {
                 TransportPlace::Source => $source,
                 TransportPlace::Carrier => $carried,

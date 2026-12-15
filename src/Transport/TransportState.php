@@ -28,7 +28,20 @@ final class TransportState
         public readonly ?int $handling,
         /** 0..1 of the way of the handled item. */
         public readonly float $handlingProgress,
+        public readonly CargoOrder $order = CargoOrder::Stack,
     ) {
+    }
+
+    /**
+     * The slot of the source and of the destination layout that belongs to the item in cargo slot
+     * $slot: in a {@see CargoOrder::Stack} the carrier's bottom item comes from the top of the
+     * source and ends up on top of the destination.
+     */
+    public function stackSlotOf(int $slot): int
+    {
+        return $this->order === CargoOrder::Stack && $slot >= 0 && $slot < $this->cargo
+            ? $this->cargo - 1 - $slot
+            : $slot;
     }
 
     public function placeOf(int $slot): TransportPlace
@@ -46,11 +59,17 @@ final class TransportState
             TransportPhase::Drive => TransportPlace::Carrier,
             TransportPhase::Unload => match (true) {
                 $slot === $this->handling => TransportPlace::Unloading,
-                $slot < $this->unloaded => TransportPlace::Destination,
+                $this->isUnloaded($slot) => TransportPlace::Destination,
                 default => TransportPlace::Carrier,
             },
             TransportPhase::Return => TransportPlace::Destination,
             TransportPhase::Done => TransportPlace::None,
         };
+    }
+
+    /** While unloading: whether the item of cargo slot $slot has been put down already. */
+    private function isUnloaded(int $slot): bool
+    {
+        return $this->order === CargoOrder::Stack ? $slot > $this->handling : $slot < $this->handling;
     }
 }

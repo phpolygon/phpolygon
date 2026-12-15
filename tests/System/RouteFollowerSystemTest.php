@@ -441,6 +441,90 @@ final class RouteFollowerSystemTest extends TestCase
         self::assertTrue($this->world->getComponent(1, MeshRenderer::class)->visible);
     }
 
+    /** A figure that drags the carrier: walking in front of it, blocking by its activator. */
+    private function hauler(float $x): int
+    {
+        $entity = $this->world->createEntity();
+        $entity->attach(new Transform3D(new Vec3($x, 0.0, 0.0)));
+        $entity->attach(new GateActivator(width: 0.6, height: 1.8, depth: 0.6));
+
+        return $entity->id;
+    }
+
+    public function testItDoesNotWaitForItsCrewButStillForEveryoneElse(): void
+    {
+        $follower = $this->carrier();
+        $hauler = $this->hauler(1.5);
+        $handle = $this->world->createEntity();
+        $handle->attach(new Transform3D(new Vec3(1.2, 0.5, 0.0), parentEntityId: $hauler));
+        $handle->attach(new RouteObstacle(0.2, 0.2, 0.2));
+
+        $this->elapse(1.0);
+        self::assertSame(0.0, $this->position()->x, 'blocked by its own hauler without a crew');
+
+        $follower->addCrew($hauler);
+        $follower->addCrew($hauler);
+        self::assertSame([$hauler], $follower->crew);
+        $this->person(8.0, 0.0);
+        $this->elapse(10.0);
+        self::assertTrue($follower->isBlocked());
+        self::assertGreaterThan(5.0, $this->position()->x);
+        self::assertLessThan(8.0 - 0.4 - self::MARGIN - 1.0 + 1e-6, $this->position()->x);
+    }
+
+    public function testTheCrewOfOneCarrierIsInTheWayOfAnother(): void
+    {
+        $first = $this->carrier();
+        $hauler = $this->hauler(10.0);
+        $first->addCrew($hauler);
+        $second = $this->carrier();
+
+        // The first drives through its own crew member, the second waits for it.
+        $first->clock = 3.0;    // 6 m along, its crew member 4 m ahead of it
+        $this->elapse(8.0);
+        self::assertEqualsWithDelta(20.0, $this->position(1)->x, 1e-6);
+        self::assertTrue($second->isBlocked());
+        self::assertLessThan(10.0, $this->position(3)->x);
+    }
+
+    public function testTheIdOfAGoneCrewMemberIsNotInheritedByAStranger(): void
+    {
+        $follower = $this->carrier();
+        $hauler = $this->hauler(12.0);
+        $follower->addCrew($hauler);
+        $this->elapse(0.5);
+
+        $this->world->destroyEntity($hauler);
+        $stranger = $this->person(8.0, 0.0);
+        self::assertSame($hauler, $stranger, 'the world reuses ids');
+        $this->elapse(10.0);
+
+        self::assertSame([], $follower->crew);
+        self::assertTrue($follower->isBlocked());
+        self::assertLessThan(8.0 - 0.4 - self::MARGIN - 1.0 + 1e-6, $this->position()->x);
+    }
+
+    public function testTheCrewIsSavedWithTheFollower(): void
+    {
+        $follower = $this->carrier();
+        $hauler = $this->hauler(1.5);
+        $follower->addCrew($hauler);
+        $this->elapse(1.0);
+
+        $serializer = new AttributeSerializer();
+        $json = json_encode($serializer->toArray($follower), JSON_THROW_ON_ERROR);
+        $loaded = $serializer->fromArray(json_decode($json, true, 16, JSON_THROW_ON_ERROR), RouteFollower::class);
+        $this->world->detachComponent(1, RouteFollower::class);
+        $this->world->attachComponent(1, $loaded);
+        $before = $this->position()->x;
+        $this->elapse(1.0);
+
+        self::assertInstanceOf(RouteFollower::class, $loaded);
+        self::assertTrue($loaded->isCrew($hauler));
+        self::assertFalse($loaded->isBlocked());
+        self::assertGreaterThan($before, $this->position()->x);
+    }
+
     public function testADestroyedFollowerLetsGoOfItsGate(): void
     {
         $gate = $this->world->createEntity();
