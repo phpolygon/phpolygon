@@ -480,7 +480,7 @@ final class RouteFollowerSystemTest extends TestCase
         $second = $this->carrier();
 
         // The first drives through its own crew member, the second waits for it.
-        $first->clock = 8.0;
+        $first->clock = 3.0;    // 6 m along, its crew member 4 m ahead of it
         $this->elapse(8.0);
         self::assertEqualsWithDelta(20.0, $this->position(1)->x, 1e-6);
         self::assertTrue($second->isBlocked());
