@@ -305,7 +305,7 @@ class RouteFollowerSystem extends AbstractSystem
             ? $sample->distance
             : ($run->travelBefore ?? 0.0) + $sample->travel;
 
-        [$point, $rotation] = $this->pose($follower, $sample);
+        [$point, $rotation] = $this->pose($follower, $sample, $dt);
         $this->place($transform, $point, $rotation);
         // Whoever comes next in this tick sees where this one is now.
         $bodies[$id] = $this->footprint($follower, $sample);
@@ -612,13 +612,18 @@ class RouteFollowerSystem extends AbstractSystem
     }
 
     /** @return array{0: Vec3, 1: Quaternion} */
-    private function pose(RouteFollower $follower, RouteSample $sample): array
+    private function pose(RouteFollower $follower, RouteSample $sample, float $dt): array
     {
         [$point, $dir] = $follower->path()->sample($sample->distance);
         $yaw = atan2($dir->x, $dir->z) + $follower->yawOffset;
         $turned = !$sample->forward && !$follower->reverseOnReturn;
         if ($turned) {
             $yaw += M_PI;
+        }
+        if ($follower->maxYawRate > 0.0) {
+            $yaw = $this->easedYaw($follower, $yaw, $dt);
+        } else {
+            $follower->smoothedYaw = null;
         }
         $rotation = Quaternion::fromEuler(0.0, $yaw, 0.0);
         if ($follower->followSlope) {
@@ -630,6 +635,24 @@ class RouteFollowerSystem extends AbstractSystem
         }
 
         return [$point, $rotation];
+    }
+
+    /** The heading moved from where it was toward $target by at most `maxYawRate * dt`, the short way round. */
+    private function easedYaw(RouteFollower $follower, float $target, float $dt): float
+    {
+        $current = $follower->smoothedYaw;
+        if ($current === null) {
+            $follower->smoothedYaw = $target;
+
+            return $target;
+        }
+        $diff = fmod($target - $current + M_PI, 2.0 * M_PI);
+        $diff = ($diff < 0.0 ? $diff + 2.0 * M_PI : $diff) - M_PI;
+        $step = $follower->maxYawRate * $dt;
+        $current += max(-$step, min($step, $diff));
+        $follower->smoothedYaw = $current;
+
+        return $current;
     }
 
     /**
