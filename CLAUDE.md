@@ -2157,8 +2157,17 @@ $run->useTier(TransportTier::Machine);                                   // take
   notice that the hauler has fallen behind. A member that is gone at an update is dropped, because entity ids
   are reused: add crew once it exists, and after a load have it in the world before the first update.
 - **In the way:** `CharacterController3D`, `GateActivator` (with `$blocks`), `RouteObstacle`, other followers,
-  dynamic box rigid bodies, shutter curtains. A figure moved by script alone (`NavMeshAgent` without a character
-  controller) is NOT seen: give it a `RouteObstacle` or `GateActivator`. `$blocksFor(bodyId, followerId, world)`
+  dynamic box rigid bodies, shutter curtains. Two more kinds are opt-in per follower, because a route that used to
+  run through them would otherwise stop: `$avoidAgents` (a figure moved by a `NavMeshAgent` alone: a circle of its
+  `avoidanceRadius`, `RouteFollowerSystem::AGENT_HEIGHT` = 1.8 m high from its position) and `$avoidStatic` (every
+  non-trigger `BoxCollider3D`: walls, crates, pillars; a box turned about the vertical axis only is that oriented box,
+  any other turn its bounding box; a floor whose top is level with the route is not in the way, a body has to reach
+  5 cm above the route point). A character is never pushed either way: the follower stops. The static colliders are
+  read every `RouteFollowerSystem::$staticRefresh` seconds (0.2; 0 = every update) into a 16 m grid, bodies of
+  boxes whose world matrix did not change are reused, so a collider moved into a route is noticed that late at
+  most. Measured 2026-12-15 (PHP 8.5, no OPcache, `E:\ClaudeTemp\phpolygon\bench\statics.php`, 20 followers):
+  2.17 ms per update without static avoidance, 2.35 ms with 1000 colliders, 2.53 ms with 3000 (the first version,
+  which scanned them all per follower, took 12 and 33 ms). `$blocksFor(bodyId, followerId, world)`
   narrows. The footprint is swept along the route (0.1 m resolution) with `margin` / `sideMargin`; the clock only
   advances as far as that is clear, so nothing is pushed or run into. Dwelling goes on while something waits
   ahead. Events `RouteBlocked` / `RouteCleared` / `RouteStopReached` / `TransportDelivered`.
@@ -2170,6 +2179,34 @@ $run->useTier(TransportTier::Machine);                                   // take
   placed. That saves drawing and cargo writes, not the obstacle checks. Hiding writes `MeshRenderer::$visible`
   on the carrier's whole subtree, so put no `SignalSwitch` or `StagedPart` inside it. Dormant followers stand
   still, hold no gate and are not seen by others.
+- **Slope** (`$followSlope`, off = upright, yaw only as before): the entity also pitches about its own X axis, from
+  the chord of its footprint along the route (`$length` ahead of and behind its point), so a cart's nose lifts when
+  its front reaches a ramp and settles when its rear has left it, not at the polyline's corner. Nose up when it
+  faces the way the route rises (a back-and-forth route that turns round on the way back faces down the ramp;
+  `$reverseOnReturn` keeps the nose up while backing down). Cargo slots, children and a `HaulLink` follow the
+  rotation; the obstacle sweep still works on the route's own heights. Pitch changes at the pace the chord does,
+  no smoothing beyond that.
+- **Laps and a swapped route** (`RouteEnd::Loop`, or back-and-forth, without a `TransportRun`): `$laps` counts
+  finished laps (saved), `RouteLapCompleted(entityId, laps, routeChanged)` is dispatched at each wrap. A route
+  handed to `$follower->queueRoute($points, [[distance, seconds], ...])` replaces route and stops AT the next wrap
+  (clock back to 0 on the new one, the part of the tick past the wrap kept), not mid-lap; a second call replaces the
+  first, `cancelQueuedRoute()` drops it. The new route has to begin where the lap ends - for a loop with stops the
+  position of its first stop (the clock of a loop starts there) - or the follower jumps. Deterministic: the swap
+  depends on the clock only, so tick size changes nothing but where in a tick the wrap falls
+  (`RouteFollowerExtensionsTest`). A `TransportRun` (source - destination cycle with cargo) is not a loop and has no
+  laps: its trips are its own count.
+- **A figure on a carrier** (`Component\HaulLink` + `System\HaulLinkSystem`, `HaulLinkSystemTest`): a humanoid that
+  pushes, pulls or helps carry the entity without per-game code. The carrier publishes two handles and a stand
+  point in its own frame (+Z forward, origin at its ground point); the system puts the figure there each tick, turns
+  it to the carrier's heading, gives its `NavMeshAgent::$currentVelocity` the speed it actually moves at (that drives
+  `HumanoidWalkSystem`'s stride), puts its `HumanoidHaul` (created when missing) in world space on the handles, so
+  the hands follow tilt and turns, and adds it to the follower's crew (`joinCrew`) so the carrier never waits for
+  its own hauler. `HaulLink::push($carrier, $width, $height, $handleZ, $standBehind)`, `pull(...)` (handles ahead,
+  the figure walks in front), `carryEnd($carrier, $right, $left, $stand)` for each end of a stretcher or pallet
+  carried by two. Order: after `RouteFollowerSystem` and `NavigationSystem`, before `HumanoidWalkSystem`. A top-level
+  carrier is read from its own position and rotation, so it is never a tick late. The figure root needs `Transform3D`,
+  `NavMeshAgent` (idle; only its velocity is used) and `HumanoidWalker`, as any walker; a carrier that is gone
+  leaves the figure where it stands. Backing up against the figure's facing is not supported (see `HumanoidHaul`).
 - **World space:** route points and source / destination slots. In a group placed by a `SceneFrame` pass them
   through `$frame->point()`.
 - **Gates, details:** a `GateActivator` is centred on the entity's origin, which for a follower is the ground,
