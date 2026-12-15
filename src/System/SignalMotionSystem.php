@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace PHPolygon\System;
 
 use PHPolygon\Component\MeshRenderer;
+use PHPolygon\Component\RouteFollower;
 use PHPolygon\Component\SignalSpin;
 use PHPolygon\Component\SignalSwitch;
 use PHPolygon\Component\SignalTrack;
@@ -292,6 +293,11 @@ class SignalMotionSystem extends AbstractSystem
             if ($track instanceof SignalTrack && $spin->radius > 0.0) {
                 $angle = fmod($track->travel / $spin->radius, 2.0 * M_PI);
             }
+        } elseif ($spin->followRoute) {
+            $route = self::routeOf($world, $id);
+            if ($route !== null && $spin->radius > 0.0) {
+                $angle = fmod($route->wheelTravel / $spin->radius, 2.0 * M_PI);
+            }
         } else {
             $step = $dt * MotionTime::scale($spin->effect);
             $ramp = MotionTime::reduced() ? max(0.0, $spin->reducedRampScale) : 1.0;
@@ -312,6 +318,23 @@ class SignalMotionSystem extends AbstractSystem
             $spin->angle = $angle;
             $transform->rotation = $spin->rest->multiply(Quaternion::fromAxisAngle($spin->axis, $angle));
         }
+    }
+
+    /** The route follower of an entity or of its nearest ancestor that has one. */
+    private static function routeOf(World $world, int $entityId): ?RouteFollower
+    {
+        for ($id = $entityId; $id !== null; $id = $transform->parentEntityId) {
+            $route = $world->tryGetComponent($id, RouteFollower::class);
+            if ($route instanceof RouteFollower) {
+                return $route;
+            }
+            $transform = $world->tryGetComponent($id, Transform3D::class);
+            if (!$transform instanceof Transform3D) {
+                break;
+            }
+        }
+
+        return null;
     }
 
     private function updateSwitch(World $world, int $id, SignalSwitch $switch, ?Signals $signals, float $dt): void
