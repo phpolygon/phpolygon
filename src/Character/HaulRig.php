@@ -19,6 +19,12 @@ use PHPolygon\Math\Vec3;
  */
 final class HaulRig
 {
+    /**
+     * Share of the upper arm's swing the shoulder cap follows (chosen by eye on preview renders): with a fixed cap an
+     * arm reaching far back or forward leaves it standing out as a knob.
+     */
+    private const float CAP_FOLLOW = 0.5;
+
     public function __construct(private readonly HumanoidSpec $spec = new HumanoidSpec()) {}
 
     /**
@@ -139,6 +145,7 @@ final class HaulRig
             }
             $elbow = $shoulder->add($upper->rotateVec3(new Vec3(0.0, -$d->upperArmLength, 0.0)));
             $hand = $elbow->add($lower->rotateVec3(new Vec3(0.0, -$d->forearmLength - $d->handDrop(), 0.0)));
+            $poses["Deltoid_{$i}"] = [$shoulder, self::capRotation($lean, $upper, self::CAP_FOLLOW * $weight)];
             $poses["Arm_{$i}"] = [$shoulder, $upper];
             $poses["Forearm_{$i}"] = [$elbow, $lower];
             $poses["Hand_{$i}"] = [$hand, $lower];
@@ -169,6 +176,22 @@ final class HaulRig
         }
 
         return $rest;
+    }
+
+    /** The shoulder cap: leaned with the body, then swung (without twist) a share of the way to the upper arm. */
+    private static function capRotation(float $lean, Quaternion $upper, float $share): Quaternion
+    {
+        $leaned = Quaternion::fromAxisAngle(new Vec3(1.0, 0.0, 0.0), $lean);
+        $down = new Vec3(0.0, -1.0, 0.0);
+        $from = $leaned->rotateVec3($down);
+        $to = $upper->rotateVec3($down);
+        $axis = $from->cross($to);
+        $sine = $axis->length();
+        if ($sine < 1e-9) {
+            return $leaned;
+        }
+
+        return Quaternion::fromAxisAngle($axis->div($sine), atan2($sine, $from->dot($to)) * $share)->multiply($leaned);
     }
 
     /** Rotation of a limb mesh (hangs along -Y, elbow hinge = local X) that points it along $dir. */

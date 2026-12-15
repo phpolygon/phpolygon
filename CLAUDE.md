@@ -6184,6 +6184,16 @@ exit(KitBaker::run($argv, $kit, $assetDir));               // editable <id>.mesh
   - Standing figures: `FigureStance::standingTransforms(..., haul: $haul)`; `FigureFacingSystem` passes the
     component through when it turns a figure. A figure built from `HumanoidLayout::parts()` without either shows
     hanging arms until one of them runs. The first-person body has no haul pose.
+  - **The walk system owns these transforms while a haul is active** and rewrites them every frame: the arm parts,
+    Torso, Neck, Deltoids (they follow the upper arm half way), Head and the head-frame parts (rotation = rest, so a
+    head turn written by another system is lost), `<figure>_Load` (animate wheels or a tilt on its CHILDREN) and the
+    extra upper body parts.
+  - Drawing: `Renderer3DSystem` re-reads world matrices every frame, so batched part entities stay one instanced draw
+    per mesh + material (`HumanoidHaulDrawTest`). A game collector that caches the matrices of static figures must keep
+    the upper body parts live too, not only the limbs.
+  - Limits: no wrist joint (the hand takes the forearm's twist); `groundRelative` measures from the floor under the
+    root, not under the grip, so it is off on slopes; the round shoulder of the kit still shows when an arm reaches far
+    back.
 - **First person:** `FigureBodyPart` + `FirstPersonBodySystem($driverClass)`; the game's look component implements
   `BodyDriverInterface`. `showHiddenParts` for views from outside. Its gait is not the walker's gait.
 - **Facing:** `FigureFacing` + `FigureFacingSystem($stance, $activeFigureClosure, $viewerComponentClass)`; hooks
