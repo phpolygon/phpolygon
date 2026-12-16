@@ -13512,6 +13512,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             'u_sv_a'                => $sv[0],
             'u_sv_b'                => $sv[1],
             'u_sv_c'                => $sv[2],
+            'u_sv_mode'             => (float) ($material->surfaceVariation?->cells->value ?? 0),
             'u_flicker'             => $flicker[0],
             'u_flicker_source'      => $flicker[1],
             'u_ocean_chop'          => $material->oceanChop,

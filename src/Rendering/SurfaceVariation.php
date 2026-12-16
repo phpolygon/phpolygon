@@ -49,6 +49,8 @@ final readonly class SurfaceVariation
         public float $patchScale = 6.0,
         /** Another number, another pattern. */
         public float $seed = 0.0,
+        /** Which cells vary: the tile grid above, or the cells of a normal pattern, see {@see SurfaceCells}. */
+        public SurfaceCells $cells = SurfaceCells::Tiles,
     ) {
         if ($tileX <= 0.0 || $tileZ <= 0.0 || $patchScale <= 0.0) {
             throw new \InvalidArgumentException('SurfaceVariation: tile and patch sizes must be positive');
@@ -83,7 +85,19 @@ final readonly class SurfaceVariation
             throw new \InvalidArgumentException('SurfaceVariation::forBricks needs a pattern world scale (> 0)');
         }
 
-        return new self(0.5 / ($normalScale * $worldAlong), 1.0 / ($normalScale * $up), $yaw, 0.5, $originX, $originZ, $tint, $roughness, $tilt, $patches, $patchScale, $seed);
+        return new self(0.5 / ($normalScale * $worldAlong), 1.0 / ($normalScale * $up), $yaw, 0.5, $originX, $originZ, $tint, $roughness, $tilt, $patches, $patchScale, $seed, SurfaceCells::Bricks);
+    }
+
+    /** The hexagons of the 'hexagons' normal pattern, read where the pattern reads them; the origin only places the wear patches. */
+    public static function forHexagons(float $originX = 0.0, float $originZ = 0.0, float $tint = 0.1, float $roughness = 0.1, float $tilt = 0.05, float $patches = 0.0, float $patchScale = 6.0, float $seed = 0.0): self
+    {
+        return new self(1.0, 1.0, 0.0, 0.0, $originX, $originZ, $tint, $roughness, $tilt, $patches, $patchScale, $seed, SurfaceCells::Hexagons);
+    }
+
+    /** The irregular slabs of the 'cracked' normal pattern, like {@see forHexagons()}. */
+    public static function forCracked(float $originX = 0.0, float $originZ = 0.0, float $tint = 0.1, float $roughness = 0.1, float $tilt = 0.05, float $patches = 0.0, float $patchScale = 6.0, float $seed = 0.0): self
+    {
+        return new self(1.0, 1.0, 0.0, 0.0, $originX, $originZ, $tint, $roughness, $tilt, $patches, $patchScale, $seed, SurfaceCells::Cracked);
     }
 
     /** The register entry: tier Low, cost not measured, still under reduced motion, no flash. */

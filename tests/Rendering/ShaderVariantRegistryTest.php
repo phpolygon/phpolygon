@@ -55,7 +55,7 @@ final class ShaderVariantRegistryTest extends TestCase
      * Changed for the filtered cavity term: cavityPatternHeight() and filteredBricksHeight() are added and the cavity
      * read goes through them; with pattern filtering off the height is the same as before.
      */
-    private const VIO_FRAG_RELEASE = '27c955eb59a7279d8788c09fa42a52db4cdfd59e19c579b83d87074d3bd411e4';
+    private const VIO_FRAG_RELEASE = '19f92952edf69b2eb1acd08a6481c4deae405b00d991d94d8c81670914d01be2';
 
     protected function setUp(): void
     {

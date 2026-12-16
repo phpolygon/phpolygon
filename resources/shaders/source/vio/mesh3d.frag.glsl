@@ -233,6 +233,9 @@ uniform float u_grime_amount;   // SetGrime::$amount of the frame
 uniform vec4  u_sv_a;
 uniform vec4  u_sv_b;
 uniform vec4  u_sv_c;
+// Which cells vary: 0 the tile grid of u_sv_a, 1 the bricks pattern, 2 the hexagons pattern, 3 the cracked pattern (the
+// cells of the normal pattern itself, read where it reads them, so they line up with the joints).
+uniform float u_sv_mode;
 #endif // PHPOLYGON_OMIT_SURFACE_VARIATION
 uniform float u_rain_walls;     // SetGroundWetness::$wallWetness: how much of the rain wets walls and props (0 = only the ground)
 uniform vec3 u_fog_color;
@@ -2885,7 +2888,31 @@ void main() {
         vec2 svG = svP / u_sv_a.xy;
         float svRow = floor(svG.y);
         svG.x += mod(svRow, 2.0) * u_sv_a.w;
-        vec2 svCell = vec2(floor(svG.x), svRow) + u_sv_c.w;
+        vec2 svCell = vec2(floor(svG.x), svRow);
+        if (u_sv_mode > 0.5) {
+            vec2 pat = patternUv * nScale;
+            if (u_sv_mode < 1.5) {          // np_bricks
+                float prow = floor(pat.y);
+                svCell = vec2(floor((pat.x + mod(prow, 2.0) * 0.25) / 0.5), prow);
+            } else if (u_sv_mode < 2.5) {   // np_hexagons
+                vec2 hp = pat * 5.0;
+                svCell = floor(vec2(hp.x + hp.y * 0.5, hp.y * 0.866));
+            } else {                        // np_cracked: the nearest jittered site
+                vec2 cp = pat * 8.0;
+                vec2 cip = floor(cp);
+                vec2 cfp = fract(cp);
+                float best = 8.0;
+                svCell = cip;
+                for (int cx = -1; cx <= 1; cx++) {
+                    for (int cy = -1; cy <= 1; cy++) {
+                        vec2 g = vec2(float(cx), float(cy));
+                        float d = length(g + vec2(hash21(cip + g), hash21(cip + g + 51.0)) - cfp);
+                        if (d < best) { best = d; svCell = cip + g; }
+                    }
+                }
+            }
+        }
+        svCell += u_sv_c.w;
         float svH1 = hash21(svCell);
         float svH2 = hash21(svCell + 17.3);
         float svH3 = hash21(svCell + 41.9);

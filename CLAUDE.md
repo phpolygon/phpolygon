@@ -3525,6 +3525,14 @@ $paving = (new Material(albedo: Color::srgb('#C2B8A3'), roughness: 0.86, normalP
   pattern in world metres: a brick is `0.5 / (normalScale x along)` by `1 / (normalScale x up)` metres, offset by half a brick every
   second row, mortar 6 % of a brick on each side of its edge, so the jitter follows the joints the pattern draws. Put the origin
   near the surface: the cell hash loses precision far from it (a city 1200 m out).
+- **Cells of a pattern** (`SurfaceCells`; `VioSurfaceCellsTest`): `forBricks()`, `forHexagons()` and `forCracked()` take the cells of
+  the material's normal pattern itself, computed in the shader from the very coordinates the pattern is read at (mesh UV or
+  `withPatternWorldScale`, times `normalScale`, after parallax), so tint, roughness and tilt line up with the joints on any mesh,
+  also a turned one; the tile size, `$yaw` and row offset are unused there and the origin only places the wear patches. Up to
+  v0.163.0 `forBricks()` built a tile grid from the origin instead, which drifted off the joints when the origin was not a
+  multiple of a brick (the test measures one tint per cell: spread inside a cell 0.003 against 0.04 between cells; 'cracked'
+  has 90 % equal neighbouring pixels). Hexagons are the skewed grid of the pattern; 'cracked' finds the nearest jittered site
+  (a fixed 3 x 3 search per pixel).
 - **Where it sits:** the vio mesh shader only (the Lite tier leaves it out like the other patterns), after the brick variation
   and before weathering; it adds to the bricks pattern's own per-brick tint, it does not replace it. A program is built with it only
   while a registered material uses it (`ShaderPath::SurfaceVariation`, an automatic omission), so a scene without such a material

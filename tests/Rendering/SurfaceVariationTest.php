@@ -50,6 +50,16 @@ final class SurfaceVariationTest extends TestCase
         self::assertSame([7.0, 10.0, 20.0, 3.0], $c);
     }
 
+    public function testThePatternFactoriesAskForTheCellsOfTheirPattern(): void
+    {
+        self::assertSame(\PHPolygon\Rendering\SurfaceCells::Tiles, (new SurfaceVariation(1.0, 1.0))->cells);
+        self::assertSame(\PHPolygon\Rendering\SurfaceCells::Bricks, SurfaceVariation::forBricks(1.4, 1.0)->cells);
+        $hex = SurfaceVariation::forHexagons(originX: 1200.0, tint: 0.2, patches: 0.5, seed: 2.0);
+        self::assertSame(\PHPolygon\Rendering\SurfaceCells::Hexagons, $hex->cells);
+        self::assertSame(0.2, $hex->tint);
+        self::assertSame(1200.0, $hex->originX);
+        self::assertSame(\PHPolygon\Rendering\SurfaceCells::Cracked, SurfaceVariation::forCracked()->cells);
+    }
     public function testNonsenseIsRefused(): void
     {
         foreach ([
