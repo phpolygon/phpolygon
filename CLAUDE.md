@@ -1925,6 +1925,35 @@ TextPlate::place($builder, 'Exit_Sign', $faceCentre, $faceNormal, new SurfaceTex
   texts single 2.03 ms, `batchable` 1.52 ms. GPU time stayed in its noise (0.4-0.8 ms) in all cases. Idle
   `SurfaceTextSystem` tick over 200 surfaces 9 us (`benchmarks/micro/System/SurfaceTextBench.php`).
 
+### Progress board - a sign with lines and a bar (`ProgressBoard` + `ProgressBoardSystem` + `ProgressBoardPrefab`)
+
+A sign that shows how far something has come: up to three lines (what is built, what material is missing, how it gets
+there: the meaning of a slot is the game's) and a progress bar. No game name, no language lookup in the engine
+(`ProgressBoardSystemTest`, no GPU).
+
+```php
+ProgressBoardPrefab::place($builder, 'Pier_Board', $center, $normal, 1.6, 0.9, 'sign_plate', 'bar_track', 'bar_fill', new SurfaceText(color: $ink, background: $paper));
+$world->addSystem(new ProgressBoardSystem(fn (string $key, array $params): string => $locale->t($key, $params), $engine->events, fn (): int => $languageCounter));
+$board->setLine(0, 'board.build', ['name' => 'Pier']); $board->setText(1, 'ready string'); $board->setProgress(0.4);
+$board->activate();   // the player used it; ProgressBoardActivated(entityId, progress, lines) follows, or takeActivated()
+$lines = $system->linesOf($world, $id);   // plain strings for the game's own dialogue
+```
+
+- A line is a translation key with named parameters (`setLine($slot, $key, $params)`) or a ready string (`setText()`); a ready
+  string wins. The system asks the closure the game gives it (`fn (string $key, array $params): string`) and writes the lines,
+  joined by newlines, into the board's `SurfaceText`. Slots 0..2, more throws.
+- Redraw only on change: every `setLine()` / `setText()` / `setProgress()` / `touch()` that changes something bumps a revision;
+  an optional `$stamp` closure (a number that changes with the language) redraws every board after a language change. A still
+  board costs a compare per tick and no resolver call.
+- The bar: the fill is a child that grows from the track's left end (`trackWidth` x progress, hidden at 0). The system finds
+  `<name>_Text` and `<name>_Fill` under the board's root by name suffix once; the prefab builds root + `_Plate` + `_Text` +
+  `_Track` + `_Fill` (flat quads, batchable, no shadows; the carrier or a back board is the caller's, like `TextPlate`).
+  Materials are the game's.
+- Using it: the engine has no interaction on the main line, so the game calls `activate()` from whatever it uses (a prompt,
+  a click). The system dispatches `ProgressBoardActivated` once per call with the resolved lines, and `takeActivated()`
+  returns the ids for a game without an event dispatcher.
+- Scene content: `ProgressBoard` is serialisable (lines, progress, track width).
+
 ### Signal motion — machines driven by channels (`Signals` + `SignalMotionSystem`)
 
 Parametric motion for machines, doors and displays, driven by named channels the game writes
