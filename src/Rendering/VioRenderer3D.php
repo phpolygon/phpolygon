@@ -7802,6 +7802,9 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
     /** SetGrime of this frame. */
     private float $grimeAmount = 0.0;
 
+    /** PHPOLYGON_SURFACE_VARIATION=0, read once. */
+    private static ?bool $surfaceVariationEnvOff = null;
+
     /**
      * Fade procedural surface and normal patterns out where one of their cycles covers less than about a pixel
      * (derivative based), instead of letting them alias into stair steps and moire at a distance. Off by default
@@ -13439,6 +13442,11 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         // Grass blades shade through their own branch, never a game's proc mode.
         $procMode = $material->grass ? 0 : ProcModeRegistry::resolve($materialId);
 
+        // Surface variation: all zero (the shader's off state) without one, or while the effect is switched off.
+        $sv = $material->surfaceVariation !== null && $this->settings->effectEnabled(SurfaceVariation::EFFECT) && !(self::$surfaceVariationEnvOff ??= getenv('PHPOLYGON_SURFACE_VARIATION') === '0')
+            ? $material->surfaceVariation->uniforms()
+            : [[0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0]];
+
         // One batched upload of the ~28 material uniforms (was ~28 individual
         // native calls). Insertion order is irrelevant — each uniform writes its
         // own reflected cbuffer offset, so the result is byte-identical.
@@ -13491,6 +13499,9 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             'u_window_room'         => $material->windowRoom ? 1.0 : 0.0,
             'u_glass_reflect'       => $material->glassReflection,
             'u_grime'               => $material->grime,
+            'u_sv_a'                => $sv[0],
+            'u_sv_b'                => $sv[1],
+            'u_sv_c'                => $sv[2],
             'u_ocean_chop'          => $material->oceanChop,
             'u_tess'                => [max(1.0, min(64.0, $material->tessellation)), $material->tessNear, $material->tessFar, $material->tessellation > 0.0 ? 1.0 : 0.0],
             'u_hair'                => $material->hair ? 1.0 : 0.0,

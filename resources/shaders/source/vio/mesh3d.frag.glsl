@@ -221,6 +221,13 @@ uniform float u_rain_wetness; // 0.0 = dry, 1.0 = rain-soaked
 uniform float u_rain_dry_below; // no rain below this world height (Weather::$dryBelowY)
 uniform float u_grime;          // Material::$grime: opt-in to ageing, 0 = clean
 uniform float u_grime_amount;   // SetGrime::$amount of the frame
+#ifndef PHPOLYGON_OMIT_SURFACE_VARIATION
+// Material::$surfaceVariation (all 0 = off): a = tile x, tile z (m), grid yaw, row offset (share of a tile);
+// b = tint, roughness, tilt, patch strength; c = patch size (m), grid origin x, z, seed.
+uniform vec4  u_sv_a;
+uniform vec4  u_sv_b;
+uniform vec4  u_sv_c;
+#endif // PHPOLYGON_OMIT_SURFACE_VARIATION
 uniform float u_rain_walls;     // SetGroundWetness::$wallWetness: how much of the rain wets walls and props (0 = only the ground)
 uniform vec3 u_fog_color;
 uniform float u_fog_near;
@@ -2859,6 +2866,29 @@ void main() {
         float bh = hash21(bcell + 4.1);
         albedo *= vec3(0.88 + 0.24 * bh, 0.9 + 0.18 * bh, 0.92 + 0.12 * hash21(bcell + 9.3));
     }
+
+    // Surface variation (Material::$surfaceVariation): a grid of tiles in world xz, each with its own brightness,
+    // roughness and a small tilt of its normal, plus low-frequency worn patches. Needs no loop: a few hashes and
+    // one fbm per pixel, and only where the material asks (u_sv_a.x > 0), uniformly per draw.
+#ifndef PHPOLYGON_OMIT_SURFACE_VARIATION
+    if (u_sv_a.x > 0.0 && alpha > 0.95 && u_proc_mode == 0) {
+        vec2 svP = v_worldPos.xz - u_sv_c.yz;
+        float svC = cos(u_sv_a.z);
+        float svS = sin(u_sv_a.z);
+        svP = vec2(svC * svP.x + svS * svP.y, -svS * svP.x + svC * svP.y);
+        vec2 svG = svP / u_sv_a.xy;
+        float svRow = floor(svG.y);
+        svG.x += mod(svRow, 2.0) * u_sv_a.w;
+        vec2 svCell = vec2(floor(svG.x), svRow) + u_sv_c.w;
+        float svH1 = hash21(svCell);
+        float svH2 = hash21(svCell + 17.3);
+        float svH3 = hash21(svCell + 41.9);
+        float svPatch = u_sv_b.w > 0.0 ? smoothstep(0.42, 0.78, fbm2(svP / max(u_sv_c.x, 0.1) + u_sv_c.w)) * u_sv_b.w : 0.0;
+        albedo *= (1.0 + (svH1 - 0.5) * 2.0 * u_sv_b.x) * (1.0 - svPatch * 0.4);
+        roughness = clamp(roughness + (svH2 - 0.5) * 2.0 * u_sv_b.y + svPatch * 0.18, 0.04, 1.0);
+        N = normalize(N + vec3(svH2 - 0.5, 0.0, svH3 - 0.5) * 2.0 * u_sv_b.z);
+    }
+#endif // PHPOLYGON_OMIT_SURFACE_VARIATION
 #endif // PHPOLYGON_LITE
 
     // Weathering (shader plan 5.2): inside the aging zones dust settles on top,
