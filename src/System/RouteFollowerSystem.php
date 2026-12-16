@@ -24,6 +24,7 @@ use PHPolygon\Event\EventDispatcher;
 use PHPolygon\Event\RouteBlocked;
 use PHPolygon\Event\RouteCleared;
 use PHPolygon\Event\RouteLapCompleted;
+use PHPolygon\Event\RouteStopLeft;
 use PHPolygon\Event\RouteStopReached;
 use PHPolygon\Event\TransportDelivered;
 use PHPolygon\Math\Quaternion;
@@ -323,6 +324,9 @@ class RouteFollowerSystem extends AbstractSystem
             }
         }
 
+        if ($before->stopIndex !== null && $sample->stopIndex !== $before->stopIndex) {
+            $events[] = new RouteStopLeft($id, $before->stopIndex);
+        }
         if ($sample->stopIndex !== null && $sample->stopIndex !== $before->stopIndex) {
             $events[] = new RouteStopReached($id, $sample->stopIndex);
         }

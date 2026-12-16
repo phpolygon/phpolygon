@@ -21,6 +21,7 @@ use PHPolygon\ECS\World;
 use PHPolygon\Event\EventDispatcher;
 use PHPolygon\Event\RouteBlocked;
 use PHPolygon\Event\RouteCleared;
+use PHPolygon\Event\RouteStopLeft;
 use PHPolygon\Event\RouteStopReached;
 use PHPolygon\Math\Mat4;
 use PHPolygon\Math\Quaternion;
@@ -133,6 +134,31 @@ final class RouteFollowerSystemTest extends TestCase
         self::assertSame([0], $reached);
         $this->elapse(2.5);
         self::assertEqualsWithDelta(6.0, $this->position()->x, 0.05);
+    }
+
+    public function testAShipStaysAtItsBerthUntilLetGoAndSaysWhenItLeaves(): void
+    {
+        $follower = $this->carrier();
+        $follower->addStop(4.0, 3.0);
+        $follower->runChannel = 'sail';
+        $signals = new Signals(['sail' => true]);
+        $this->world->entity(1)->attach($signals);
+        $log = [];
+        $this->events->listen(RouteStopReached::class, static function (RouteStopReached $e) use (&$log, $signals): void {
+            $log[] = 'reached';
+            $signals->set('sail', false); // moored: loading takes as long as it takes
+        });
+        $this->events->listen(RouteStopLeft::class, static function (RouteStopLeft $e) use (&$log): void {
+            $log[] = "left {$e->stopIndex}";
+        });
+
+        $this->elapse(20.0);
+        self::assertSame(['reached'], $log);
+        self::assertEqualsWithDelta(4.0, $this->position()->x, 1e-6);
+        $signals->set('sail', true);
+        $this->elapse(5.0);
+        self::assertSame(['reached', 'left 0'], $log);
+        self::assertGreaterThan(4.5, $this->position()->x);
     }
 
     public function testAPersonInTheWayStopsItAndItNeverReachesThem(): void
