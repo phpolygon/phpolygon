@@ -77,6 +77,7 @@ final class HeightfieldGround
         private readonly float $snapLength,
         private readonly int $flatBlock = 0,
         private readonly float $flatTolerance = 1.0e-6,
+        private readonly ?HeightfieldZoneBorder $border = null,
     ) {
         $this->cell = $grid->cell;
         $this->inv = 1.0 / $grid->cell;
@@ -101,9 +102,10 @@ final class HeightfieldGround
      *                       single cells alike. Interior corners are dropped: the surface inside deviates from the grid
      *                       by at most `$flatTolerance` (not at all for an exactly flat block).
      * @param float $flatTolerance largest distance (m) of a block corner from the block's plane
+     * @param HeightfieldZoneBorder|null $border a smooth border between two zones: the triangles it crosses are cut along its zero line (see {@see HeightfieldZoneBorder}); null = borders follow triangle edges
      * @return array<string, MeshData> zone name => mesh, sorted by name; a zone without triangles is absent
      */
-    public static function build(HeightfieldGrid $grid, array $holes = [], ?\Closure $zone = null, float $uvScale = 1.0, float $snap = 0.05, int $flatBlock = 0, float $flatTolerance = 1.0e-6): array
+    public static function build(HeightfieldGrid $grid, array $holes = [], ?\Closure $zone = null, float $uvScale = 1.0, float $snap = 0.05, int $flatBlock = 0, float $flatTolerance = 1.0e-6, ?HeightfieldZoneBorder $border = null): array
     {
         if ($snap < 0.0 || $snap >= 0.5) {
             throw new \InvalidArgumentException('HeightfieldGround: snap must be in [0, 0.5)');
@@ -111,8 +113,11 @@ final class HeightfieldGround
         if ($flatBlock === 1 || $flatBlock < 0 || $flatTolerance < 0.0) {
             throw new \InvalidArgumentException('HeightfieldGround: flatBlock must be 0 or >= 2 and flatTolerance >= 0');
         }
+        if ($border !== null && $zone === null) {
+            throw new \InvalidArgumentException('HeightfieldGround: a zone border needs the zone function that decides every triangle the border does not cross');
+        }
 
-        return (new self($grid, $holes, $zone, $uvScale, $snap * $grid->cell, $flatBlock, $flatTolerance))->run();
+        return (new self($grid, $holes, $zone, $uvScale, $snap * $grid->cell, $flatBlock, $flatTolerance, $border))->run();
     }
 
     /**
@@ -122,10 +127,13 @@ final class HeightfieldGround
      * @param list<HeightfieldHole> $holes
      * @param string $zoneKey a string that changes whenever the zone function does (e.g. 'zones-v3' plus a hash of its data)
      */
-    public static function contentKey(HeightfieldGrid $grid, array $holes = [], string $zoneKey = '', float $uvScale = 1.0, float $snap = 0.05, int $flatBlock = 0, float $flatTolerance = 1.0e-6): string
+    public static function contentKey(HeightfieldGrid $grid, array $holes = [], string $zoneKey = '', float $uvScale = 1.0, float $snap = 0.05, int $flatBlock = 0, float $flatTolerance = 1.0e-6, ?HeightfieldZoneBorder $border = null): string
     {
-        // The flat-block options only enter the key when used, so keys of builds without them stay as they were.
+        // The flat-block and border options only enter the key when used, so keys of builds without them stay as they were.
         $flat = $flatBlock > 0 ? ['flat' . $flatBlock . ':' . $flatTolerance] : [];
+        if ($border !== null) {
+            $flat[] = 'border:' . $border->positive . ':' . $border->negative . ':' . $border->key;
+        }
 
         return MeshSetCache::fingerprint(
             'heightfield-ground',
@@ -145,19 +153,20 @@ final class HeightfieldGround
 
         // Pass 1: cut the holes out of the cells they reach and note the points that land on lattice
         // edges, so the neighbours on the other side can carry them.
+        /** @var array<int, list<array{0: list<array{0: float, 1: float, 2: float}>, 1: string|null}>> $pieces polygon and the zone a border cut gave it (null = ask the zone function) */
         $pieces = [];
         /** @var array<string, array<int, array{0: float, 1: float, 2: float}>> $extras */
         $extras = [];
         foreach ($special as $id => [$ia, $ja]) {
             $cellPieces = [];
             foreach ($this->cellTriangles($ia, $ja) as $tri) {
-                foreach ($this->outside($tri) as $piece) {
+                foreach ($this->borderPieces($tri, $this->outside($tri)) as $piece) {
                     $cellPieces[] = $piece;
                 }
             }
             $pieces[$id] = $cellPieces;
             foreach ($this->cellEdges($ia, $ja) as [$key, $a, $b]) {
-                foreach ($cellPieces as $piece) {
+                foreach ($cellPieces as [$piece]) {
                     foreach ($piece as $q) {
                         if ($this->interior($q, $a, $b)) {
                             $extras[$key][self::positionKey($q[0], $q[1])] = $q;
@@ -185,7 +194,7 @@ final class HeightfieldGround
                     continue;
                 }
                 $candidates = [];
-                foreach ($pieces[$id] as $piece) {
+                foreach ($pieces[$id] as [$piece]) {
                     foreach ($piece as $q) {
                         $candidates[self::positionKey($q[0], $q[1])] = $q;
                     }
@@ -195,8 +204,8 @@ final class HeightfieldGround
                         $candidates[$pk] = $q;
                     }
                 }
-                foreach ($pieces[$id] as $piece) {
-                    $this->fan($this->withCandidates($piece, array_values($candidates)));
+                foreach ($pieces[$id] as [$piece, $pieceZone]) {
+                    $this->fan($this->withCandidates($piece, array_values($candidates)), $pieceZone);
                 }
             }
         }
@@ -356,9 +365,112 @@ final class HeightfieldGround
                 }
             }
         }
+        foreach ($this->borderCells() as $id => $cell) {
+            $cells[$id] = $cell;
+        }
         ksort($cells);
 
         return $cells;
+    }
+
+    /**
+     * The cells a zone border crosses, and the ring round them (one outside the grid too): id => [i, j].
+     *
+     * @return array<int, array{0: int, 1: int}>
+     */
+    private function borderCells(): array
+    {
+        if ($this->border === null) {
+            return [];
+        }
+        $b = $this->border;
+        $crossed = [];
+        for ($ja = $this->j0 - 1; $ja <= $this->j0 + $this->nz; $ja++) {
+            for ($ia = $this->i0 - 1; $ia <= $this->i0 + $this->nx; $ia++) {
+                $v = [$b->valueAt($ia, $ja), $b->valueAt($ia + 1, $ja), $b->valueAt($ia, $ja + 1), $b->valueAt($ia + 1, $ja + 1)];
+                if (min($v) < 0.0 && max($v) > 0.0) {
+                    $crossed[] = [$ia, $ja];
+                }
+            }
+        }
+        $cells = [];
+        foreach ($crossed as [$ia, $ja]) {
+            for ($dj = -1; $dj <= 1; $dj++) {
+                for ($di = -1; $di <= 1; $di++) {
+                    $i = $ia + $di;
+                    $j = $ja + $dj;
+                    if ($i >= $this->i0 - 1 && $i <= $this->i0 + $this->nx && $j >= $this->j0 - 1 && $j <= $this->j0 + $this->nz) {
+                        $cells[$this->cellId($i, $j)] = [$i, $j];
+                    }
+                }
+            }
+        }
+
+        return $cells;
+    }
+
+    /**
+     * Cut the pieces of a triangle along the zone border where it crosses the triangle: a piece of each zone.
+     *
+     * @param list<array{0: float, 1: float, 2: float}> $tri
+     * @param list<list<array{0: float, 1: float, 2: float}>> $pieces the triangle's pieces (after the holes)
+     * @return list<array{0: list<array{0: float, 1: float, 2: float}>, 1: string|null}>
+     */
+    private function borderPieces(array $tri, array $pieces): array
+    {
+        $plane = $this->borderPlane($tri);
+        $out = [];
+        foreach ($pieces as $piece) {
+            if ($plane === null || $this->border === null) {
+                $out[] = [$piece, null];
+                continue;
+            }
+            [$a, $b, $c] = $plane;
+            foreach ([[$a, $b, $c, $this->border->positive], [-$a, -$b, -$c, $this->border->negative]] as [$pa, $pb, $pc, $name]) {
+                $cut = $this->clip($piece, $pa, $pb, $pc);
+                if (count($cut) >= 3 && self::area($cut) > self::MIN_AREA) {
+                    $out[] = [$cut, $name];
+                }
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * The border value across a triangle as a plane `a x + b z + c`; null when the border does not cross it or
+     * the zone function puts it in some other zone than the border's two.
+     *
+     * @param list<array{0: float, 1: float, 2: float}> $tri
+     * @return array{0: float, 1: float, 2: float}|null
+     */
+    private function borderPlane(array $tri): ?array
+    {
+        if ($this->border === null) {
+            return null;
+        }
+        $v = [];
+        foreach ([0, 1, 2] as $k) {
+            $v[$k] = $this->border->valueAt((int) round($tri[$k][0] * $this->inv), (int) round($tri[$k][1] * $this->inv));
+        }
+        if (!(min($v[0], $v[1], $v[2]) < 0.0 && max($v[0], $v[1], $v[2]) > 0.0)) {
+            return null;
+        }
+        if ($this->zone !== null) {
+            $name = (string) ($this->zone)(($tri[0][0] + $tri[1][0] + $tri[2][0]) / 3.0, ($tri[0][1] + $tri[1][1] + $tri[2][1]) / 3.0);
+            if ($name !== $this->border->positive && $name !== $this->border->negative) {
+                return null;
+            }
+        }
+        [$p0, $p1, $p2] = $tri;
+        $d = ($p1[0] - $p0[0]) * ($p2[1] - $p0[1]) - ($p2[0] - $p0[0]) * ($p1[1] - $p0[1]);
+        if (abs($d) < self::EPS) {
+            return null;
+        }
+        $a = (($v[1] - $v[0]) * ($p2[1] - $p0[1]) - ($v[2] - $v[0]) * ($p1[1] - $p0[1])) / $d;
+        $b = (($p1[0] - $p0[0]) * ($v[2] - $v[0]) - ($p2[0] - $p0[0]) * ($v[1] - $v[0])) / $d;
+
+        return [$a, $b, $v[0] - $a * $p0[0] - $b * $p0[1]];
     }
 
     /**
@@ -640,14 +752,14 @@ final class HeightfieldGround
      *
      * @param list<array{0: float, 1: float, 2: float}> $poly
      */
-    private function fan(array $poly): void
+    private function fan(array $poly, ?string $zoneName = null): void
     {
         $n = count($poly);
         if ($n < 3) {
             return;
         }
         if ($n === 3) {
-            $this->emit($poly[0], $poly[1], $poly[2]);
+            $this->emit($poly[0], $poly[1], $poly[2], $zoneName);
 
             return;
         }
@@ -676,13 +788,13 @@ final class HeightfieldGround
             }
             $centre = [$cx / $n, $cz / $n, $ch / $n];
             for ($j = 0; $j < $n; $j++) {
-                $this->emit($centre, $poly[$j], $poly[($j + 1) % $n]);
+                $this->emit($centre, $poly[$j], $poly[($j + 1) % $n], $zoneName);
             }
 
             return;
         }
         for ($j = 1; $j < $n - 1; $j++) {
-            $this->emit($poly[$bestApex], $poly[($bestApex + $j) % $n], $poly[($bestApex + $j + 1) % $n]);
+            $this->emit($poly[$bestApex], $poly[($bestApex + $j) % $n], $poly[($bestApex + $j + 1) % $n], $zoneName);
         }
     }
 

@@ -922,6 +922,17 @@ water; a game's proc-mode snippet calls these functions and decides colours and 
   `render()`. The shader draws `waterWake(xz, look)` (churned lane plus Kelvin arms, foam and slope) and `waterRipples(xz, look)`
   analytically. With effect names it follows reduced motion (`Reduced` slows its clock, `Frozen` stops it, `Off` clears).
   Register after the systems that move the disturbers, before `Renderer3DSystem`.
+- **Soft coast edges** (opt-in, `CoastTexture::shapeDepth($metresPerMetre, $softness)` and `featherCoverage($metres)`, after
+  `bake()` or `load()`, then `save()`; `CoastTextureShapeDepthTest`). A look that colours by `waterCoast().y` shows whatever
+  outline the baked depth has: a seabed made of plates (a square shelf round a round island, depth 0 on it and 30 m just
+  outside) gives a straight turquoise edge with a cliff. `shapeDepth(0.35, 24.0)` lifts every water texel to at least
+  0.35 m of depth per metre of ROUND shore distance (12 m at 35 m out, so the plate's corners fade with distance, not with
+  the square) and blurs the depth over about 24 m, over water texels only (land does not pull the shallows down); distance,
+  coverage and land are untouched. The coverage channel is 1 or 0 per texel, so anything scaled by `coast.z` (whitecaps that
+  begin far from every shore) switches in one texel along the raster's straight border: `featherCoverage(40.0)` turns that
+  into a ramp of about that width. A texture neither is called on is byte for byte what it was. Cost (a 1183 x 908 raster,
+  PHP 8.5.12): `shapeDepth` 1.7 s, so run it in the bake step, not at start-up. A game has to re-save its raster (or call
+  these after `load()`); a new engine version alone changes no pixel.
 
 **Parameters without new material ids** (`InstanceParamsTest`, `VioInstanceParamsRenderTest`).
 - Per material: `ProcModeShaderRegistry::declareMaterialParameter('u_fx_wear', 'float', 0.0)`, values in `Material::$params` by uniform
@@ -2985,6 +2996,20 @@ teeth; `closure($cell, [1 => 'grass', 2 => 'sand'])` is the `$zone` function for
 stores such lattices as text: `packHeights(list<?float>, width, offset, scale = 10000)` (uint16 per corner,
 0.1 mm, 0xFFFF = void, row delta to the previous ground corner, zlib, base64), `unpackHeights`,
 `unpackQuantised` + `quantisedAt` (2 bytes per corner, no PHP array), `packBytes` / `unpackBytes` (zone bytes).
+
+*Smooth zone border (opt-in).* A zone border follows triangle edges (a triangle belongs to one zone, by its centroid), so a
+border at an angle to the lattice is a staircase one cell high (sand against grass on a 2 m lattice). Pass
+`HeightfieldGround::build(..., $flatBlock, $flatTolerance, new HeightfieldZoneBorder('sand', 'grass', fn (int $i, int $j): float => ...))`
+(or `HeightfieldZoneBorder::smoothed('sand', 'grass', fn (int $i, int $j): bool => isSand, 2)`, which turns a binary lattice
+into a value by the share of sand corners in a 5 x 5 window minus a half): the value is positive on one side, negative on the
+other, and every triangle it crosses (and whose zone function answers one of the two names) is cut along the zero line of
+the value interpolated over the triangle: one piece per zone. The border is then a polyline of at most one segment per
+triangle exactly on the field's zero line, both zone meshes carry the same cut points (no gap, no T-junction: the union
+has no new open edge inside), a third zone (a void) keeps its outline, the cells it crosses never become flat blocks, and
+holes still cut first. The value closure must give one number per corner whichever tile asks. The zone function stays
+mandatory: it decides every triangle the border does not cross. `contentKey()` takes the border (names and its `$key`)
+only when one is used. Test: `HeightfieldZoneBorderTest`. The texture edge between the two materials stays hard; the
+change is its shape (a straight or gently curving line instead of steps), not a blend.
 
 **Design note (not built): stair and ramp collider primitive.** A consuming game builds straight, L, U
 and spiral stairs as one `BoxCollider3D` per tread plus one invisible sloped walk collider per flight, so

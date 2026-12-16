@@ -127,6 +127,151 @@ final class CoastTexture
     }
 
     /**
+     * Give the water a depth that follows the shore instead of the seabed's own outline (opt-in, call after
+     * {@see bake()} or {@see load()}; a texture it is never called on is byte for byte what it was).
+     *
+     * A seabed built from plates (a square shelf round a round island) bakes a depth with straight edges and
+     * cliffs: a water look that colours by depth then shows the plate's outline. Here the shore distance, which
+     * is round, takes over: every water texel gets at least `$metresPerMetre` x its distance to the shore as
+     * depth (0.35: 12 m deep 35 m out), and the result is blurred over `$softness` metres (box passes over
+     * water texels only, so land does not pull the shallows down). Distance, coverage and land are untouched.
+     *
+     * @param float $metresPerMetre minimum depth gained per metre away from the shore (0 = no floor)
+     * @param float $softness blur radius in metres (0 = none)
+     */
+    public function shapeDepth(float $metresPerMetre, float $softness): self
+    {
+        if ($this->rgba === '') {
+            throw new \LogicException('The coast texture is not baked');
+        }
+        $span = $this->landRange + $this->seaRange;
+        $w = $this->width;
+        $h = $this->height;
+        /** @var list<float> $depth */
+        $depth = [];
+        /** @var list<float> $sea */
+        $sea = [];
+        $n = $w * $h;
+        for ($k = 0; $k < $n; $k++) {
+            $o = $k * 4;
+            $d = ord($this->rgba[$o]) / 255.0 * $span - $this->landRange;
+            $isSea = $d > 0.0;
+            $sea[] = $isSea ? 1.0 : 0.0;
+            $metres = ord($this->rgba[$o + 1]) / 255.0 * $this->maxDepth;
+            $depth[] = $isSea ? min($this->maxDepth, max($metres, $metresPerMetre * $d)) : 0.0;
+        }
+        $texel = max(($this->maxX - $this->minX) / $w, ($this->maxZ - $this->minZ) / $h);
+        $radius = (int) round($softness / $texel / 2.0);
+        if ($radius > 0) {
+            $num = [];
+            foreach ($depth as $k => $v) {
+                $num[] = $v * $sea[$k];
+            }
+            $den = $sea;
+            for ($pass = 0; $pass < 2; $pass++) {
+                $num = $this->windowSum($num, $radius);
+                $den = $this->windowSum($den, $radius);
+            }
+            foreach ($depth as $k => $v) {
+                if ($sea[$k] > 0.0 && $den[$k] > 0.0) {
+                    $depth[$k] = $num[$k] / $den[$k];
+                }
+            }
+        }
+        for ($k = 0; $k < $n; $k++) {
+            if ($sea[$k] > 0.0) {
+                $this->rgba[$k * 4 + 1] = chr(self::byte($depth[$k] / $this->maxDepth));
+            }
+        }
+
+        return $this;
+    }
+
+    /**
+     * Feather the coverage channel (opt-in, like {@see shapeDepth()}): it is 1 or 0 per texel, so a water look that
+     * scales something with `coast.z` (whitecaps that start far from every shore, a deep-water tint) changes in one
+     * texel along the straight border of the coast raster. After this the coverage runs from 1 to 0 over about
+     * `$metres` across that border; distance and depth are untouched (beyond the border they already hold the
+     * open-water values). Outside the raster counts as covered, so the raster's own edge fades nothing.
+     */
+    public function featherCoverage(float $metres): self
+    {
+        if ($this->rgba === '') {
+            throw new \LogicException('The coast texture is not baked');
+        }
+        $texel = max(($this->maxX - $this->minX) / $this->width, ($this->maxZ - $this->minZ) / $this->height);
+        $radius = (int) round($metres / $texel / 4.0);
+        if ($radius < 1) {
+            return $this;
+        }
+        $n = $this->width * $this->height;
+        $uncovered = [];
+        for ($k = 0; $k < $n; $k++) {
+            $uncovered[] = 1.0 - ord($this->rgba[$k * 4 + 2]) / 255.0;
+        }
+        $area = (float) ((2 * $radius + 1) ** 2);
+        for ($pass = 0; $pass < 2; $pass++) {
+            $sum = $this->windowSum($uncovered, $radius);
+            $uncovered = [];
+            foreach ($sum as $s) {
+                $uncovered[] = $s / $area;
+            }
+        }
+        for ($k = 0; $k < $n; $k++) {
+            $this->rgba[$k * 4 + 2] = chr(self::byte(1.0 - $uncovered[$k]));
+        }
+
+        return $this;
+    }
+
+    /**
+     * Sum over a (2 r + 1) square window, zero outside the raster (separable, running sums).
+     *
+     * @param list<float> $v
+     * @return list<float>
+     */
+    private function windowSum(array $v, int $r): array
+    {
+        $w = $this->width;
+        $h = $this->height;
+        $tmp = $v;
+        for ($j = 0; $j < $h; $j++) {
+            $o = $j * $w;
+            $s = 0.0;
+            for ($i = 0; $i < min($r, $w); $i++) {
+                $s += $v[$o + $i];
+            }
+            for ($i = 0; $i < $w; $i++) {
+                if ($i + $r < $w) {
+                    $s += $v[$o + $i + $r];
+                }
+                if ($i - $r - 1 >= 0) {
+                    $s -= $v[$o + $i - $r - 1];
+                }
+                $tmp[$o + $i] = $s;
+            }
+        }
+        $out = $tmp;
+        for ($i = 0; $i < $w; $i++) {
+            $s = 0.0;
+            for ($j = 0; $j < min($r, $h); $j++) {
+                $s += $tmp[$j * $w + $i];
+            }
+            for ($j = 0; $j < $h; $j++) {
+                if ($j + $r < $h) {
+                    $s += $tmp[($j + $r) * $w + $i];
+                }
+                if ($j - $r - 1 >= 0) {
+                    $s -= $tmp[($j - $r - 1) * $w + $i];
+                }
+                $out[$j * $w + $i] = $s;
+            }
+        }
+
+        return array_values($out);
+    }
+
+    /**
      * One separable box-filter pass, radius 2 texels, clamped at the edges.
      *
      * @param list<float> $v
