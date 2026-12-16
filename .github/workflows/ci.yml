@@ -145,7 +145,8 @@ jobs:
       # A released Alpine, not edge: edge's php85 and libxml2 are rebuilt at different times, and for
       # hours at a time apk could not install php85-xml at all (libxml2.so.2 gone, 2026-12-15).
       # The VRT snapshots render the same here (tests/Testing, php 8.5.12).
-      image: alpine:3.23
+      # The official image from the public ECR mirror: Docker Hub rate-limits the shared runner addresses (429).
+      image: public.ecr.aws/docker/library/alpine:3.23
 
     steps:
       - name: Install PHP and dependencies

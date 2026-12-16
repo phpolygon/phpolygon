@@ -125,6 +125,21 @@ final class ShaderCacheWarmerTest extends TestCase
         $this->assertFileExists($gone, 'the child left on its own after the heartbeat went stale');
     }
 
+    public function testAHeartbeatCaughtBeingRewrittenIsNotStale(): void
+    {
+        $beat = $this->dir . DIRECTORY_SEPARATOR . 'warm-heartbeat';
+        // Truncated, not yet written: only the whole-second modification time is left to go by.
+        file_put_contents($beat, '');
+        touch($beat, time() - 1);
+        $this->assertFalse(ShaderCacheWarmer::parentGone($beat, 1.0), 'written less than a second ago, for all it says');
+        touch($beat, time() - 5);
+        $this->assertTrue(ShaderCacheWarmer::parentGone($beat, 1.0));
+        file_put_contents($beat, (string) (microtime(true) - 2.0));
+        $this->assertTrue(ShaderCacheWarmer::parentGone($beat, 1.0));
+        unlink($beat);
+        $this->assertTrue(ShaderCacheWarmer::parentGone($beat, 1.0));
+    }
+
     public function testWorkerKeepsRunningWhileTheParentPollsAndKillStopsIt(): void
     {
         $w = $this->warmer(stale: 1.0);

@@ -781,6 +781,9 @@ program and frame. No declaration, no upload.
   comparison samplers at t8; `mesh3d.frag` already declares 7. Nine in one program fail with error X4610. So the base
   program has room for 1 (`samplerBudget()`), a program without `ShaderPath::ProbeGi` for 4; `declareSampler()` takes
   the programs that should have it, `assertSamplerBudget()` checks at `warmShaders()`. Slots 12..15 (`FIRST_SAMPLER_SLOT`).
+- Slots are laid out again when the context's units become known (games declare before the renderer exists): with more
+  than 16 units they step over the normal map's unit 15. Up to v0.167.0 a fourth sampler declared early stayed on 15 while
+  the normal map was compiled in and bound white over it (a planar reflection read white on D3D12 with shader model 6).
 - A declared sampler is always bound: white without a texture, because an unbound one reads an empty SRV on D3D12. Only
   `sampler2D`, resolved through the texture manager.
 
