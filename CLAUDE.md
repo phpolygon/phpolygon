@@ -2322,6 +2322,44 @@ $run->useTier(TransportTier::Machine);                                   // take
   parents' local matrices multiplied from the fields of every `Transform3D` up the chain, so a system that runs before
   `Transform3DSystem` (and after a mover) sees where the entity is now instead of `getWorldMatrix()`'s last tick. One build
   and multiply per level; use it for the few entities a system reads, not for every entity.
+- **The work cycle of a hauler** (`Component\HaulerBrain`, `Transport\HaulerJob`, `System\HaulerBrainSystem`; `HaulerBrainSystemTest`):
+  the state machine that picks a hauler's job per round, swaps it without a jump, lets it rest and pairs its breaks, on top of
+  `RouteFollower`, `HaulLink`, `Conversation` and `IdleLook`. It is the generic part of what a game's own hauler system did for each cart.
+
+  ```php
+  $world->addSystem(new RouteFollowerSystem($events));            // BEFORE the brain
+  $world->addSystem(new HaulerBrainSystem(
+      jobs: fn (string $key): array => ['carry' => new HaulerJob('carry', $points, [[6.0, 2.0], [14.0, 2.0]], ['load', 'unload']),
+                                        'break' => new HaulerJob('break', $points, [[8.0, 20.0]], [HaulerJob::REST], social: true)],
+      pick: fn (HaulerBrain $b, int $round, array $jobs): string => $round % 4 === 3 ? 'break' : 'carry',
+      paused: fn (): bool => $menuOpen,
+  ));                                                             // then HaulLinkSystem, the navigation, HumanoidWalkSystem
+  $cart->attach(new HaulerBrain('cart_a', partner: 'cart_b', figureId: $figureId, offset: $cityOffset));   // on the entity with RouteFollower + Signals
+  ```
+
+  - **A job** (`HaulerJob`): a route (>= 2 points in local space, `HaulerBrain::$offset` is added), stops `[distance, seconds]` with one
+    role each (`'load'`, `'unload'` ... any word; only `HaulerJob::REST` means something), `$restSide` (+1 / -1: which side the
+    figure of a cart steps to), `$lookAt` (a rest faces that point: a machine it checks; null = looks around), `$social` (the rest
+    of this job pairs with the partner's rest), `$data` (free). Every job route starts and ends on the hauler's home point.
+  - **Rounds:** the `pick` closure names the job of a round from the game's own state (it must name a job of that key, else a
+    `RuntimeException`). The job of round + 1 is kept queued on the follower, which takes it over at the wrap, so no jump;
+    `HaulerBrain::$round` counts finished laps (saved), `$job` / `$queued` say what runs. The first job starts at
+    `$startClock`, also after a load.
+  - **Rest:** at a stop whose role is `REST` the brain sets `$resting`, eases `$rest` 0..1 over `$restEase` s (system property),
+    and, for a cart figure (`$figureId`, with a `HaulLink`), steps it aside by `$restStep` and faces `$lookAt` / the partner or
+    the cart's heading, resuming the carry at walking pace when the stop ends. A rest alone runs `IdleLook` (after 0.5 s, a cart
+    figure 1.5 s) while it is not talking.
+  - **Pairs:** two haulers whose keys name each other and whose `$social` rests overlap meet: the first to arrive waits up to
+    `$chatWait` s for a partner that is on its way (`partnerComing()`: its next lap has a social rest, or it is on the way to
+    one), then the one with the smaller key starts a `Conversation` (a cart figure walks up to `$chatDistance` at
+    `$chatWalkSpeed`); the route clock waits while the pair walks up and at least `$chatSeconds` s of talking; the conversation
+    stops when the rest or the pairing ends.
+  - **Writes only** the follower's run channel (`HaulerBrain::$runChannel`, default `'run'`, set on the follower when it has none),
+    its route and stops, the `HaulLink` rest state, `IdleLook::$enabled` and the `Conversation` halves. Cargo, what a stop does to the
+    world, the carrier's arms and drawing stay the game's: it reads `$job`, `$resting`, `$round` and the follower's sample. The
+    brain runs after the `RouteFollowerSystem`, so a pause takes hold one tick later. A parked hauler (`$enabled = false`) stands.
+  - **Not built:** a loop variant of `TransportRun` with cargo; jobs that change the route without the home point.
+
 - **World space:** route points and source / destination slots. In a group placed by a `SceneFrame` pass them
   through `$frame->point()`.
 - **Gates, details:** a `GateActivator` is centred on the entity's origin, which for a follower is the ground,
