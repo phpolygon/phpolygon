@@ -221,7 +221,7 @@ final class HaulerBrainSystem extends AbstractSystem
                 $this->restFigure($world, $info, $partnerInfo, $together);
             }
 
-            if ($together && $partnerInfo !== null && strcmp($key, $brain->partner) < 0 && !$world->hasComponent($self, Conversation::class)) {
+            if ($together && strcmp($key, $brain->partner) < 0 && !$world->hasComponent($self, Conversation::class)) {
                 $other = $partnerInfo['brain']->figureId ?? $partnerInfo['id'];
                 $link = $world->tryGetComponent($self, HaulLink::class);
                 if (!$link instanceof HaulLink || $link->restAmount >= 0.99) {
