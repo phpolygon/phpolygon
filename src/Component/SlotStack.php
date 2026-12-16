@@ -8,6 +8,7 @@ use PHPolygon\ECS\AbstractComponent;
 use PHPolygon\ECS\Attribute\Category;
 use PHPolygon\ECS\Attribute\Property;
 use PHPolygon\ECS\Attribute\Serializable;
+use PHPolygon\Math\KeyedRandom;
 use PHPolygon\Math\Vec3;
 
 /**
@@ -91,6 +92,15 @@ class SlotStack extends AbstractComponent
             $level * $this->slot->y + $this->slot->y / 2,
             $row * ($this->slot->z + $this->gap) + $this->slot->z / 2,
         );
+    }
+
+    /**
+     * Material of the thing in slot $index: it belongs to the slot, not to what was carried there. A crane load takes it
+     * from here (the slot it is lifted from or set down in); '' without materials.
+     */
+    public function materialAt(int $index): string
+    {
+        return $this->materials === [] ? '' : $this->materials[KeyedRandom::int("stack:{$this->seed}:{$index}", count($this->materials))];
     }
 
     /** Fill the next slot; returns its index, or null when full. */

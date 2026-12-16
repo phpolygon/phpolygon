@@ -66,6 +66,13 @@ final class SlotStackSystemTest extends TestCase
         self::assertSame(18, array_sum(array_map(static fn (DrawMeshInstanced $d): int => $d->instanceCount, $draws)));
         self::assertGreaterThan(1, count($draws));
         self::assertLessThanOrEqual(3, count($draws));
+        $perMaterial = [];
+        for ($i = 0; $i < 18; $i++) {
+            $perMaterial[$stack->materialAt($i)] = ($perMaterial[$stack->materialAt($i)] ?? 0) + 1;
+        }
+        foreach ($draws as $draw) {
+            self::assertSame($perMaterial[$draw->materialId], $draw->instanceCount, 'the game can ask for the colour of a slot');
+        }
         $first = $draws[0]->flatMatrices;
         self::assertEqualsWithDelta(100.0, $first[12] - fmod($first[12] - 100.0, 2.1), 2.1, 'placed by the entity');
         self::assertGreaterThanOrEqual(50.0, $first[14]);
