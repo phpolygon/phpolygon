@@ -3553,6 +3553,17 @@ light only. A light the budget leaves out is lit without a shadow.
 - **Not done**: spot lights still have one shadow map (`renderSpotShadowPass`); a spot array needs the same
   slot/cache machinery with a perspective map per light and is the follow-up.
 
+### Sky colours of the reflection fallback (`SetSkyColors`)
+
+`u_sky_color` and `u_horizon_color` are the sky a reflection shows where no cubemap, probe or `SetSky` cube is bound: the vio mesh
+shader's own IBL fallback (`sampleEnvironmentProbe()`), a rim light's sky tint, and every game snippet that mixes them into a water or
+glass look. Up to v0.161.0 `VioRenderer3D` never read `SetSkyColors` (`DayNightSystem` emits one every frame) and wrote the fixed
+day values `(0.55, 0.70, 0.85)` / `(0.85, 0.88, 0.92)` into both uniforms, so a night scene reflected a bright day sky. Now the latest
+`SetSkyColors` of the list (sticky, like `SetSky`) feeds them; without one the renderer writes the old day values, so frames of a game
+that never sent the command are unchanged. Only the vio shaders have these uniforms (the OpenGL and Metal mesh shaders do not use
+them). `VioSkyColorsTest`: a smooth metal ball without cubemap, mean 218.5 with no command and with the day colours, 33.1 with night
+colours, the last command kept in a frame that sends none (RTX 2080, D3D12, 2026-12-16).
+
 ### Weather darkness (`Weather::lightDarkness()`)
 
 `Weather::lightDarkness()` (0..1) = max(clamp((cloudCoverage - 0.5) / 0.5) * 0.75, rainIntensity,
