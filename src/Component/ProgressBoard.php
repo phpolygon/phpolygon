@@ -66,7 +66,11 @@ class ProgressBoard extends AbstractComponent
     #[Hidden]
     public bool $partsSearched = false;
 
-    /** Slot 0..2 shows the translation key $key with $params (resolved by the game's resolver). */
+    /**
+     * Slot 0..2 shows the translation key $key with $params (resolved by the game's resolver).
+     *
+     * @param array<string, mixed> $params
+     */
     public function setLine(int $slot, string $key, array $params = []): void
     {
         $this->put($slot, ['key' => $key, 'params' => $params, 'text' => '']);
