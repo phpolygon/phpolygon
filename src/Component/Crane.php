@@ -19,8 +19,9 @@ use PHPolygon\Transport\CraneCycle;
  *
  * The parts are the game's entities, nested: the bridge is a child of the crane (the system writes its z), the trolley a child
  * of the bridge (x), the hook a child of the trolley (y, relative to `$railHeight`, the trolley's height above the crane's
- * origin). Optional: `$rope`, a child of the trolley with a unit mesh, stretched from trolley to hook; `$load`, a child of
- * the hook, shown only while carrying. Jobs are run-time state and are not saved.
+ * origin). Optional: a rope, a child of the trolley with a unit mesh, stretched from trolley to hook; a load, a child of
+ * the hook, shown only while carrying. A part is found by its {@see CranePart} marker among the crane's descendants; the id
+ * properties name one directly instead. Jobs are run-time state and are not saved.
  */
 #[Serializable]
 #[Category('Motion')]
@@ -85,6 +86,9 @@ class Crane extends AbstractComponent
 
     #[Hidden]
     public bool $carrying = false;
+
+    #[Hidden]
+    public bool $lifted = false;
 
     #[Hidden]
     public bool $delivered = false;

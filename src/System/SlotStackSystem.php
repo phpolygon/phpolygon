@@ -66,7 +66,7 @@ class SlotStackSystem extends AbstractSystem
         $batches = [];
         $total = $stack->filled();
         for ($i = 0; $i < $total; $i++) {
-            $material = $stack->materials[KeyedRandom::int("stack:{$stack->seed}:{$i}", count($stack->materials))];
+            $material = $stack->materialAt($i);
             $at = $stack->slotPosition($i);
             $instance = $matrix->multiply(Mat4::translation($at->x, $at->y, $at->z));
             if ($stack->yawJitter !== 0.0) {

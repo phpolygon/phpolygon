@@ -2419,8 +2419,10 @@ No colliders: the game adds what blocks. Register before `Renderer3DSystem`.
 
 A gantry, portal or dockside crane (`CraneSystemTest`). Parts are the game's entities, nested: bridge (child of the crane,
 the system writes its z), trolley (child of the bridge, x), hook (child of the trolley, y relative to `railHeight`),
-optional `rope` (child of the trolley, unit mesh, stretched to the hook) and `load` (child of the hook, shown while
-carrying). `request($from, $to, $tag)` queues a job (hook positions in the crane's space); `Transport\CraneCycle` flies it:
+optional rope (child of the trolley, unit mesh, stretched to the hook) and load (child of the hook, shown while
+carrying). Declared scenes mark the parts with `Component\CranePart('bridge'|'trolley'|'hook'|'rope'|'load')`; the id
+properties on `Crane` name a part directly instead. A `SlotStack`'s colour belongs to the slot (`materialAt($i)`): give the
+load that material on `CraneLifted`, it takes the target slot's colour when set down. `request($from, $to, $tag)` queues a job (hook positions in the crane's space); `Transport\CraneCycle` flies it:
 up to `safeHeight`, travel on x and z together, down, grip, up, travel, down, release, up, every segment eased.
 `CraneLifted` / `CraneDelivered` (crane id, tag) tell the game to take the load from a `SlotStack` or put it somewhere.
 Jobs are run-time state (not saved). Register before `Transform3DSystem`.

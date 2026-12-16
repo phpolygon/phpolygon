@@ -30,6 +30,8 @@ final readonly class CraneCycle
 
     public float $deliveredAt;
 
+    private Vec3 $start;
+
     public function __construct(
         Vec3 $start,
         Vec3 $pick,
@@ -40,6 +42,7 @@ final readonly class CraneCycle
         float $hoistSpeed = 1.5,
         float $gripSeconds = 1.0,
     ) {
+        $this->start = $start;
         $safe = max($safeHeight, $pick->y, $drop->y);
         $segments = [];
         $clock = 0.0;
@@ -100,6 +103,6 @@ final readonly class CraneCycle
             ];
         }
 
-        return $pose ?? ['position' => Vec3::zero(), 'phase' => self::RAISING, 'carrying' => false];
+        return $pose ?? ['position' => $this->start, 'phase' => self::RAISING, 'carrying' => false];
     }
 }
