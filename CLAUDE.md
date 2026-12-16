@@ -2407,6 +2407,14 @@ walk ends rather than entering a keep-out zone (XZ) or another animal's space, a
 within its pasture. Deterministic from the seed and the number of spots chosen; pairwise per herd, so for tens of animals.
 No obstacle routing: put the pasture where a straight walk is free.
 
+### Stacks of equal things (`Component\SlotStack` + `System\SlotStackSystem`)
+
+Containers on a quay, pallets, crates (`SlotStackSystemTest`): `columns` x `rows` x `levels` slots of size `slot` (default a
+6.06 x 2.59 x 2.44 m box), `gap`, `count` filled level by level from the bottom (`push()` / `pop()` give the slot index a
+crane delivers to or takes from; `slotPosition($i)` its local centre, mesh centred like a box), `materials` picked per slot
+from `seed`, optional `yawJitter`. One static instanced batch per material, rebuilt only when the stack or its place changes.
+No colliders: the game adds what blocks. Register before `Renderer3DSystem`.
+
 ### Navigation agents — NavMesh paths and authored waypoints (`NavMeshAgent` + `NavigationSystem`)
 
 ```php
