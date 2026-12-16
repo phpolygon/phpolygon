@@ -71,4 +71,8 @@ class BedGrowth extends AbstractComponent
      */
     #[Hidden]
     public array $popping = [];
+
+    /** Plants the bed had at the last update; pops are per index, so a changed count ends them. */
+    #[Hidden]
+    public int $plantCount = 0;
 }
