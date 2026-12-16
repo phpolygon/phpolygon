@@ -291,7 +291,8 @@ final class HaulerBrainSystem extends AbstractSystem
         if (!$brain->resting || $job === null) {
             if ($link->isResting()) {
                 // The way back from a chat spot is a walk, not a jump.
-                $back = hypot($link->restStand->x - $link->stand->x, $link->restStand->z - $link->stand->z);
+                $from = $link->restStand ?? $link->stand;
+                $back = hypot($from->x - $link->stand->x, $from->z - $link->stand->z);
                 $link->easeRate = min(2.5, 1.0 / max(0.5, $back));
                 $link->resume();
             }
