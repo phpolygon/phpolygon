@@ -2396,6 +2396,17 @@ drive, walls and goals are the game's rules, which hand in the resolved moves.
   action `return`, then replay). `$lift` adds a height from the pose (a hop); carried parts or claw dips come from a
   subclass of `offset()` reading `action` and `progress`. The closure is asked every update: cache the compiled run there.
 
+### Grazing herds (`Component\Grazer` + `System\HerdSystem`)
+
+Animals that graze, walk to another spot and graze again (`HerdSystemTest`). On each animal: a `Grazer` with `herd` (same name
+= one herd), pasture (`home`, default where it stands, and `radius`), `speed`, `grazeMin`/`grazeMax`, `spacing`, `cohesion`
+(pull of new spots toward the herd's middle), `turnRate`, `fleeRadius`/`fleeSpeed`, `yawOffset` (model looks along +Z),
+`grazeClip`/`walkClip` (played on a `PosePlayer` of the same entity). `state` is `grazing`, `walking` or `fleeing`.
+`HerdSystem(keepOut: list<Zone>, threats: fn(): list<Vec3>, ground: fn($x, $z): float)`: the animal turns before it walks, a
+walk ends rather than entering a keep-out zone (XZ) or another animal's space, a threat inside `fleeRadius` sends it away
+within its pasture. Deterministic from the seed and the number of spots chosen; pairwise per herd, so for tens of animals.
+No obstacle routing: put the pasture where a straight walk is free.
+
 ### Navigation agents — NavMesh paths and authored waypoints (`NavMeshAgent` + `NavigationSystem`)
 
 ```php
