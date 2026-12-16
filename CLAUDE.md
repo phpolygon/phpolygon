@@ -1709,6 +1709,14 @@ seed, materials, which stage uses which colour), the engine names nothing.
   coconuts + collider from the generator (was ~70 entities); a frond material that is not two-sided
   is used through a `<id>_foliage` copy. `PalmSway` and the old palm part prefabs are deprecated.
 
+**Planted beds that grow** (`Component\BedGrowth` + `System\BedGrowthSystem`; `BedGrowthSystemTest`): on the entity of a
+`FoliageInstances`, `$progress` 0..1 (the game writes it) walks its plants through `GrowthStage` Bare, Sprouting, Half, Full,
+Bloom at `sproutAt` 0.01, `halfAt` 0.35, `fullAt` 0.7, `bloomAt` 1.0 (1.01 = never). Each plant lags by up to `$stagger` of
+the run (seeded, so it is not the whole bed at once), the shown progress approaches the target at `$rate` per second, and a
+plant that moves up a stage pops its foliage in from `$popFrom` over `$popSeconds`. The first update (a load) shows the state
+at once without growing; reduced motion shows stages at once without pops. Only changed stages / leaf scales are written, so
+a settled bed bumps no version and costs a compare per plant; register before `FoliageInstanceSystem`.
+
 **Foliage materials.** `Material::$twoSided` lights an opaque thin shell from both sides: in
 `vio/mesh3d.frag` and `vio/gbuffer.frag`, a normal that faces away from the camera is mirrored through
 the triangle plane (screen-space derivative normal) - so leaf and frond backs are lit, the in-plane
