@@ -125,4 +125,66 @@ final class VioPlanarReflectionRenderTest extends TestCase
             vio_destroy($ctx);
         }
     }
+
+    /** A water surface above the plane (a wave crest, a raised pool) is not part of the mirror image. */
+    public function testReflectiveWaterIsLeftOutOfTheMirrorImage(): void
+    {
+        $ctx = VioTestContext::create(self::SIZE, self::SIZE, ['shader_cache' => sys_get_temp_dir() . '/phpolygon-test-shader-cache']);
+        if ($ctx === null) {
+            $this->markTestSkipped('vio_create(headless) unavailable');
+        }
+        MeshRegistry::clear();
+        MaterialRegistry::clear();
+        ProcModeRegistry::clear();
+        ProcModeShaderRegistry::clear();
+        PlanarReflection::clear();
+        MeshRegistry::register('water', BoxMesh::generate(12.0, 0.02, 12.0));
+        MeshRegistry::register('slab', BoxMesh::generate(2.0, 0.2, 2.0));
+        MaterialRegistry::register('water', new Material(albedo: new Color(0.1, 0.2, 0.3)));
+        MaterialRegistry::register('crest', new Material(albedo: new Color(0.0, 0.0, 0.0), emission: new Color(1.0, 0.0, 0.0)));
+        ProcModeShaderRegistry::registerGlsl(9, '', "    if (u_proc_mode == 9) {\n        frag_color = outputColor(planarReflectionSample(vec3(0.0, 1.0, 0.0), 0.0, vec3(0.0, 0.0, 0.2)), 1.0);\n        return;\n");
+        ProcModeShaderRegistry::registerGlsl(2, '', "    if (u_proc_mode == 2) {\n        frag_color = outputColor(vec3(1.0, 0.0, 0.0), 1.0);\n        return;\n");
+        PlanarReflection::register();
+        PlanarReflection::enable(0.0, 1.0);
+        try {
+            $renderer = new VioRenderer3D($ctx, self::SIZE, self::SIZE);
+            $renderer->applySettings(new GraphicsSettings(shadowQuality: ShadowQuality::Off, antiAliasing: AntiAliasing::Off, ambientOcclusion: ScreenSpaceAO::Off, bloom: false));
+            // Red pixels in the lower half: the mirror image of the red slab that floats above the plane.
+            $mirrored = static function (bool $asWater) use ($renderer): int {
+                ProcModeRegistry::clear();
+                ProcModeRegistry::map('water', 9);
+                if ($asWater) {
+                    ProcModeRegistry::map('crest', 2);
+                }
+                $l = new RenderCommandList();
+                $l->add(new SetCamera(Mat4::lookAt(new Vec3(0.0, 3.0, 6.0), new Vec3(0.0, 0.0, 0.0), new Vec3(0.0, 1.0, 0.0)), Mat4::perspective(deg2rad(50.0), 1.0, 0.1, 60.0)));
+                $l->add(new SetAmbientLight(new Color(1.0, 1.0, 1.0), 0.1));
+                $l->add(new DrawMesh('water', 'water', Mat4::translation(0.0, -0.01, 0.0)));
+                $l->add(new DrawMesh('slab', 'crest', Mat4::translation(0.0, 1.0, -1.0)));
+                $img = $renderer->renderToImage($l, self::SIZE, self::SIZE, new Color(0.0, 0.0, 0.0));
+                $red = 0;
+                for ($y = 70; $y < self::SIZE; $y++) {
+                    for ($x = 0; $x < self::SIZE; $x++) {
+                        $o = ($y * self::SIZE + $x) * 4;
+                        $red += ord($img[$o]) > 100 && ord($img[$o + 1]) < 100 ? 1 : 0;
+                    }
+                }
+
+                return $red;
+            };
+
+            $solid = $mirrored(false);
+            $water = $mirrored(true);
+            fprintf(STDERR, "[planar] mirrored red pixels of the slab: ordinary %d, as water %d\n", $solid, $water);
+            self::assertGreaterThan(50, $solid, 'an ordinary surface above the plane is mirrored');
+            self::assertSame(0, $water, 'a reflective water surface is not');
+        } finally {
+            PlanarReflection::clear();
+            ProcModeRegistry::clear();
+            ProcModeShaderRegistry::clear();
+            MaterialRegistry::clear();
+            MeshRegistry::clear();
+            vio_destroy($ctx);
+        }
+    }
 }

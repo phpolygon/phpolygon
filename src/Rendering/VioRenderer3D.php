@@ -12331,6 +12331,11 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         $this->lastMaterialId = null;
         $reactive = false; // by reference: the mirrored pass writes no reactive mask
         foreach (OpaqueDrawOrder::sort($commands, false, $reactive) as [$materialId, , $cmd, $material]) {
+            // The water is the mirror itself: a wave crest above the plane would show up in its own reflection, and
+            // its shader would sample the target being drawn.
+            if (ProcModeRegistry::isReflectiveWater($materialId)) {
+                continue;
+            }
             if ($this->wantsVariantSwitch($material)) {
                 $this->selectVariant($material, $materialId);
             }
