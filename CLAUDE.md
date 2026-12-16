@@ -2245,7 +2245,10 @@ $run->useTier(TransportTier::Machine);                                   // take
   which scanned them all per follower, took 12 and 33 ms). `$blocksFor(bodyId, followerId, world)`
   narrows. The footprint is swept along the route (0.1 m resolution) with `margin` / `sideMargin`; the clock only
   advances as far as that is clear, so nothing is pushed or run into. Dwelling goes on while something waits
-  ahead. Events `RouteBlocked` / `RouteCleared` / `RouteStopReached` / `TransportDelivered`.
+  ahead. Events `RouteBlocked` / `RouteCleared` / `RouteStopReached` / `RouteStopLeft` / `TransportDelivered`.
+- **A ship at its berth** needs no own mover: a stop with a dwell at the quay, `acceleration` for the slow approach,
+  `$reverseOnReturn` to back out, `$maxYawRate` for a wide turn; to stay moored until a load is done, switch `$runChannel`
+  off on `RouteStopReached` and on again later (the remaining dwell then runs, `RouteStopLeft` follows).
 - **Gates:** a shutter in reach is held (`hold('route:<id>')`) until the follower has left its clearance; a
   curtain lower than the follower is an obstacle, a locked gate keeps it waiting. `$holdGates = false` ignores
   gates altogether.
