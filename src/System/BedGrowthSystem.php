@@ -64,6 +64,14 @@ class BedGrowthSystem extends AbstractSystem
             $bed->shown = $bed->shown < $target ? min($target, $bed->shown + $step) : max($target, $bed->shown - $step);
         }
         $count = $plants->count();
+        if ($count !== $bed->plantCount) {
+            // Pops are keyed by instance index: after a plant was added or removed they would hit other plants.
+            if ($bed->popping !== []) {
+                $plants->setLeafScaleAll(1.0);
+            }
+            $bed->popping = [];
+            $bed->plantCount = $count;
+        }
         for ($i = 0; $i < $count; $i++) {
             $stage = self::stageFor($bed, self::plantProgress($bed, $i, $bed->shown));
             $was = $plants->stage($i);

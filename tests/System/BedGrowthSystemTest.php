@@ -103,6 +103,22 @@ final class BedGrowthSystemTest extends TestCase
         self::assertSame([GrowthStage::Bare->value => 10], $this->stages());
     }
 
+    public function testRemovingAPlantDuringAPopLeavesNoPlantSmall(): void
+    {
+        $this->build(8);
+        $this->elapse(self::DT);
+        $this->bed->progress = 1.0;
+        $this->bed->rate = 0.0;
+        $this->elapse(self::DT);
+        self::assertNotSame([], $this->bed->popping);
+        $this->plants->remove(0);
+        $this->elapse(self::DT);
+        self::assertSame([], $this->bed->popping);
+        foreach ($this->plants->instances as $row) {
+            self::assertSame(1.0, $row[6]);
+        }
+    }
+
     public function testReducedMotionShowsTheStageAtOnceWithoutAPop(): void
     {
         $this->build(12);

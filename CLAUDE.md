@@ -1715,7 +1715,8 @@ Bloom at `sproutAt` 0.01, `halfAt` 0.35, `fullAt` 0.7, `bloomAt` 1.0 (1.01 = nev
 the run (seeded, so it is not the whole bed at once), the shown progress approaches the target at `$rate` per second, and a
 plant that moves up a stage pops its foliage in from `$popFrom` over `$popSeconds`. The first update (a load) shows the state
 at once without growing; reduced motion shows stages at once without pops. Only changed stages / leaf scales are written, so
-a settled bed bumps no version and costs a compare per plant; register before `FoliageInstanceSystem`.
+a settled bed bumps no version and costs a compare per plant; register before `FoliageInstanceSystem`. Pops are per
+instance index, so adding or removing a plant ends the running ones.
 
 **Foliage materials.** `Material::$twoSided` lights an opaque thin shell from both sides: in
 `vio/mesh3d.frag` and `vio/gbuffer.frag`, a normal that faces away from the camera is mirrored through
@@ -2379,6 +2380,21 @@ $run->useTier(TransportTier::Machine);                                   // take
   rear is not checked. The time left of the tick in which a drive leg ends is dropped. A `SignalSpin`
   takes the rotation it finds on its first update as rest, as before. Source and destination stock are the
   game's to show (`TransportState::$atSource` / `$delivered`). Cost per follower and obstacle is not measured.
+
+### Grid replays — a machine that drives a recorded run (`Staging\Grid`)
+
+For a staged robot, gantry or crane that replays moves on a grid (`GridTimelineTest`). The engine only replays: what stops a
+drive, walls and goals are the game's rules, which hand in the resolved moves.
+- `GridTimeline::fromStates([[x, z, heading, action], ...])` (first entry = start; heading 0 north = -z, 1 east = +x, 2, 3,
+  clockwise) or `new GridTimeline(list<GridMove>)`. A move lasts its `seconds`, else `$actionSeconds[action]`, else 0.35 s
+  turning, 0.55 s driving; a move that does nothing and has no time is left out. Lead 0.5 s, a run over 10 s is compressed,
+  tail 0.6 s. `pose($t)` -> `GridPose` (fractional cell, yaw relative to the start heading with a right turn negative,
+  `action`, `progress` 0..1, `index`), `finalPose()`.
+- `GridRunDriver($timelineFor, $stepX, $stepZ, $returnSeconds = 0, $lift = null)` is a `StagedDriver` for the movers of a
+  staged key: rest = the place at the start cell, a column / row further is `$stepX` / `$stepZ`, the movers of a key turn
+  about the middle of their rest positions. Settled = end pose; with `$returnSeconds` the key keeps running (ease back with
+  action `return`, then replay). `$lift` adds a height from the pose (a hop); carried parts or claw dips come from a
+  subclass of `offset()` reading `action` and `progress`. The closure is asked every update: cache the compiled run there.
 
 ### Navigation agents — NavMesh paths and authored waypoints (`NavMeshAgent` + `NavigationSystem`)
 
