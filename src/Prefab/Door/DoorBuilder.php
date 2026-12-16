@@ -78,6 +78,19 @@ class DoorBuilder
         return new RollerShutterBuilder($width, $height, $thickness, $openSpeed, $closeSpeed, $restOpen, $approachRadius);
     }
 
+    /** Fallgitter - a rigid grid of bars that slides up out of the opening, moved by RollerShutterSystem */
+    public static function portcullis(
+        float $width = 3.0,
+        float $height = 3.5,
+        float $thickness = 0.1,
+        float $openSpeed = 0.8,
+        ?float $closeSpeed = null,
+        bool $restOpen = false,
+        float $approachRadius = 2.5,
+    ): PortcullisBuilder {
+        return new PortcullisBuilder($width, $height, $thickness, $openSpeed, $closeSpeed, $restOpen, $approachRadius);
+    }
+
     /** Drehtuer — rotates around center, no angle limits */
     public static function revolving(
         float $width = 0.8,

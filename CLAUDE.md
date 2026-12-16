@@ -2157,6 +2157,32 @@ $gate->press(); $gate->close(); $gate->lock(); $gate->unlock();
   loop over `benchmarks/micro/System/RollerShutterSystemBench.php`: 30 gates, 40 characters), without
   OPcache / with tracing JIT: all at rest 0.385 / 0.129 ms, all moving 0.561 / 0.212 ms per update.
 
+#### Portcullis - the same gate with a rigid leaf (`DoorBuilder::portcullis()`, `RollerShutterLeaf::Portcullis`)
+
+A grid of bars that keeps its shape and slides up out of the opening (`tests/System/PortcullisTest.php`). It IS a
+`RollerShutter` with `$leaf = RollerShutterLeaf::Portcullis`, so every trigger, delay, lock, hold, signal channel,
+obstruction policy (`Reverse` / `Stop` / `Crush`, `RollerShutterCrushed`, damage, the collider that stays clear of a caught
+body) and body rule above is the same code, driven by the same `RollerShutterSystem`; only the leaf differs.
+
+```php
+DoorBuilder::portcullis(width: 3.0, height: 3.5, thickness: 0.1, openSpeed: 0.8, approachRadius: 2.5)
+    ->withPrefix('Keep')
+    ->configure(function (RollerShutter $g): void { $g->barSpacing = 0.22; $g->spikeHeight = 0.2; $g->hideWhenOpen = true; $g->obstruction = RollerShutterObstruction::Crush; })
+    ->buildAt($builder, $opening, new DoorMaterials(panel: 'iron', frame: 'stone'));   // frame is not used
+```
+
+- One entity `<prefix>_Portcullis` (leaf mesh, `BoxCollider3D`, `RollerShutter`, `Signals`), one draw, material `panel`. The groove in
+  the wall, the slot above the opening and the arch are the building's (an architecture module); a leaf raised all the way stands
+  above the opening, drawn unless `$hideWhenOpen` (it vanishes into a slot the game draws).
+- The leaf mesh (`RollerShutterMesh::portcullis()`): evenly spread vertical bars (`$barWidth`, at most `$barSpacing` apart, a pointed
+  spike of `$spikeHeight` at each foot, 0 = blunt) and horizontal rails (`$railSpacing`, `$railHeight`), `$thickness` deep, origin at the
+  middle of the bottom edge, UVs in metres. It is NOT scaled or cut while the gate moves: the same mesh at every height (lazy, keyed on
+  the dimensions, shared by equal gates); the system only moves the entity, so the leaf's collider is a solid box of the opening's
+  size (the bars are not collision-accurate: a gate is closed or it is not).
+- Defaults differ from the roller gate on purpose: 0.1 m thick, 0.8 m/s, 3 x 3.5 m. Turns about Y only.
+- Not covered: the leaf going into a groove is purely visual (nothing is cut from a wall), and a portcullis without a drum has no
+  housing mesh.
+
 ### Route followers and transports (`RouteFollower` + `TransportRun` + `RouteFollowerSystem`)
 
 Entities that drive along a route and wait for whatever is in the way, and a load - drive - unload - return
