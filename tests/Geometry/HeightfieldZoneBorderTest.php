@@ -116,6 +116,27 @@ final class HeightfieldZoneBorderTest extends TestCase
         HeightfieldGround::build(self::grid(), [], null, 1.0, 0.0, 0, 1.0e-6, $border);
     }
 
+    public function testCornersWithoutGroundDoNotDragTheSmoothedBorder(): void
+    {
+        // Sand below j = 0, grass from j = 0 on; everything left of i = 0 is sea.
+        $sand = static fn (int $i, int $j): bool => $j < 0;
+        $coast = static fn (int $i, int $j): ?bool => $i < 0 ? null : $j < 0;
+        $open = HeightfieldZoneBorder::smoothed('sand', 'grass', $sand, 2);
+        $island = HeightfieldZoneBorder::smoothed('sand', 'grass', $coast, 2);
+        $seaAsGrass = HeightfieldZoneBorder::smoothed('sand', 'grass', static fn (int $i, int $j): bool => $coast($i, $j) === true, 2);
+        for ($j = -4; $j <= 4; $j++) {
+            self::assertEqualsWithDelta($open->valueAt(10, $j), $island->valueAt(0, $j), 1e-12, "at the coast as inland, row $j");
+        }
+        self::assertGreaterThan(0.0, $island->valueAt(0, -1));
+        self::assertLessThan(0.0, $seaAsGrass->valueAt(0, -1), 'counting the sea would pull the border inland');
+
+        // An exact tie is decided by the corner itself, never zero.
+        $half = HeightfieldZoneBorder::smoothed('a', 'b', static fn (int $i, int $j): ?bool => $j === 0 && $i !== 0 ? null : ($j === 0 ? true : $j < 0), 1);
+        self::assertNotSame(0.0, $half->valueAt(0, 0));
+        $none = HeightfieldZoneBorder::smoothed('a', 'b', static fn (int $i, int $j): ?bool => null, 1);
+        self::assertSame(-0.001, $none->valueAt(3, 3));
+    }
+
     public function testTheBorderEntersTheContentKeyOnlyWhenUsed(): void
     {
         $g = self::grid();

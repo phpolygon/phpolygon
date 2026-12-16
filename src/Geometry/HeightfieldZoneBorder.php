@@ -41,7 +41,11 @@ final class HeightfieldZoneBorder
      * (2 r + 1) square round it, minus a half, so the border runs where positive and negative corners balance.
      * A staircase of the binary lattice becomes a gently curving line (radius 2: about two cells of reach).
      *
-     * @param \Closure(int, int): bool $positiveAt is the corner (i, j) on the positive side
+     * A corner without ground (the sea beyond an island, a void, a hole in a masked grid) answers null and is left out
+     * of the share, so the coast does not drag the border towards one zone. Where the counted corners split exactly in
+     * half, the corner itself decides.
+     *
+     * @param \Closure(int, int): ?bool $positiveAt is the corner (i, j) on the positive side; null = no ground there
      */
     public static function smoothed(string $positive, string $negative, \Closure $positiveAt, int $radius = 2, string $key = ''): self
     {
@@ -59,12 +63,19 @@ final class HeightfieldZoneBorder
             $yes = 0;
             for ($dj = -$radius; $dj <= $radius; $dj++) {
                 for ($di = -$radius; $di <= $radius; $di++) {
-                    $n++;
-                    $yes += $positiveAt($i + $di, $j + $dj) ? 1 : 0;
+                    $side = $positiveAt($i + $di, $j + $dj);
+                    if ($side !== null) {
+                        $n++;
+                        $yes += $side ? 1 : 0;
+                    }
                 }
             }
+            if ($n > 0 && 2 * $yes !== $n) {
+                return $memo[$k] = $yes / $n - 0.5;
+            }
 
-            return $memo[$k] = $yes / $n - 0.5;
+            // An exact tie (or nothing to count) would put the iso-line through the corner: nudge it off.
+            return $memo[$k] = $positiveAt($i, $j) === true ? 0.001 : -0.001;
         };
 
         return new self($positive, $negative, $value, $key . ':smooth' . $radius);

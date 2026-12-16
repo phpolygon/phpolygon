@@ -3117,7 +3117,7 @@ stores such lattices as text: `packHeights(list<?float>, width, offset, scale = 
 *Smooth zone border (opt-in).* A zone border follows triangle edges (a triangle belongs to one zone, by its centroid), so a
 border at an angle to the lattice is a staircase one cell high (sand against grass on a 2 m lattice). Pass
 `HeightfieldGround::build(..., $flatBlock, $flatTolerance, new HeightfieldZoneBorder('sand', 'grass', fn (int $i, int $j): float => ...))`
-(or `HeightfieldZoneBorder::smoothed('sand', 'grass', fn (int $i, int $j): bool => isSand, 2)`, which turns a binary lattice
+(or `HeightfieldZoneBorder::smoothed('sand', 'grass', fn (int $i, int $j): ?bool => isSand, 2)` (null = no ground there, e.g. sea or a hole: left out of the smoothing), which turns a binary lattice
 into a value by the share of sand corners in a 5 x 5 window minus a half): the value is positive on one side, negative on the
 other, and every triangle it crosses (and whose zone function answers one of the two names) is cut along the zero line of
 the value interpolated over the triangle: one piece per zone. The border is then a polyline of at most one segment per
