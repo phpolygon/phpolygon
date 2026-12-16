@@ -3442,6 +3442,39 @@ uploads, no extra passes. All are documented in
 | `ScreenSpaceReflections` | Quality enum (Off/Low/High). The ray-marched pass runs on D3D, Vulkan and Metal; without it (tier Off, php-vio's OpenGL backend) `u_ssr_intensity` scales the wetness IBL lobe. |
 | `AntiAliasing::Taa` | Temporal AA, resolved by `VioTaaPass` (see [docs/graphics-settings.md](docs/graphics-settings.md)); where it cannot run, `AntiAliasing::fallback()` maps it to FXAA. |
 
+### Surface variation - tiled floors that do not look uniform (`Material::withSurfaceVariation()`, `SurfaceVariation`)
+
+Large paved or stone areas vary by WORLD position without per-tile geometry (`SurfaceVariationTest`, `VioSurfaceVariationTest`):
+a grid of tiles in world xz where each tile gets its own brightness (`tint`) and roughness jitter and a small tilt of its
+normal (`tilt`), plus low-frequency worn / stained patches (`patches`, `patchScale`) that darken and roughen. One draw per
+material, no new ids.
+
+```php
+$paving = (new Material(albedo: Color::srgb('#C2B8A3'), roughness: 0.86, normalPattern: 'bricks', normalScale: 1.4, normalIntensity: 0.45))
+    ->withPatternWorldScale(1.0)                       // the joints in metres: 0.357 x 0.714 m bricks at normalScale 1.4
+    ->withSurfaceVariation(SurfaceVariation::forBricks(1.4, 1.0, originX: 1200.0, tint: 0.14, roughness: 0.1, tilt: 0.05, patches: 0.6, patchScale: 4.0, seed: 3.0));
+```
+
+- **The grid is the game's statement** (`new SurfaceVariation($tileX, $tileZ, $yaw, $rowOffset, $originX, $originZ, ...)`): tile size
+  in metres, turned by `$yaw` about (`$originX`, `$originZ`), every second row shifted by `$rowOffset` of a tile (0.5 = running
+  bond). `SurfaceVariation::forBricks($normalScale, $worldAlong, $worldUp, ...)` derives it from the engine's 'bricks' normal
+  pattern in world metres: a brick is `0.5 / (normalScale x along)` by `1 / (normalScale x up)` metres, offset by half a brick every
+  second row, mortar 6 % of a brick on each side of its edge, so the jitter follows the joints the pattern draws. Put the origin
+  near the surface: the cell hash loses precision far from it (a city 1200 m out).
+- **Where it sits:** the vio mesh shader only (the Lite tier leaves it out like the other patterns), after the brick variation
+  and before weathering; it adds to the bricks pattern's own per-brick tint, it does not replace it. A program is built with it only
+  while a registered material uses it (`ShaderPath::SurfaceVariation`, an automatic omission), so a scene without such a material
+  is the old frame byte for byte. It applies to opaque (alpha > 0.95) proc-mode-0 surfaces. A surface that is not axis-aligned
+  to the grid (paths at 72 degrees) takes its own material with its own `$yaw`; the row offset is optional there (0).
+- **Kill switches:** `GraphicsSettings::$effects['surface_variation'] = false`, or env `PHPOLYGON_SURFACE_VARIATION=0` (read once):
+  every such material draws as without it, byte for byte. Register entry `SurfaceVariation::EFFECT` (tier Low, cost not measured,
+  `Engine` registers it; a game entry of the same name wins).
+- **Measured (2026-12-16, RTX 2080, D3D12, `VioSurfaceVariationTest`, 256 x 256, a 30 m floor of 'bricks' at normalScale 1.4 and
+  tint 0.18, roughness 0.12, tilt 0.06, patches 0.8): the brightness spread over the floor (standard deviation of the red channel, 0..255) day 4.4 -> 8.2,
+  dusk 7.0 -> 10.0, night 5.4 -> 7.7; effect switched off or material without it: identical frames.** Before / after PNGs
+  with `PHPOLYGON_TEST_IMAGE_DIR` set. Not measured: GPU time of the block (a hash trio and one fbm per pixel, only where
+  a material asks), Metal and the other backends' frames.
+
 ### Shadowed point lights (`GraphicsSettings::$pointShadowLights`)
 
 `PointLight::$castsShadow` lights draw a depth cube around the light. How many per frame is

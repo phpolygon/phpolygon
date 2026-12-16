@@ -626,7 +626,18 @@ class Material
          * @var array{0: float, 1: float}
          */
         public readonly array $patternWorldScale = [0.0, 0.0],
+        /**
+         * Variation of a large tiled surface by world position (null = none, the default): see {@see SurfaceVariation}.
+         * Vio mesh shader only, left out of the Lite tier.
+         */
+        public readonly ?SurfaceVariation $surfaceVariation = null,
     ) {}
+
+    /** This material with tile jitter and worn patches by world position, see {@see SurfaceVariation}; null removes it. */
+    public function withSurfaceVariation(?SurfaceVariation $variation): self
+    {
+        return $this->derive(['surfaceVariation' => $variation]);
+    }
 
     /**
      * This material with its patterns laid out in world metres (see {@see $patternWorldScale}); `$up` null uses `$along`
@@ -1067,6 +1078,7 @@ class Material
             softParticle: $this->softParticle,
             triplanar: $this->triplanar,
             patternWorldScale: $this->patternWorldScale,
+            surfaceVariation: $this->surfaceVariation,
             weathering: $this->weathering,
             glass: $this->glass,
             glassDirt: $this->glassDirt,

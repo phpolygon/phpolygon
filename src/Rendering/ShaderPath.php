@@ -60,6 +60,8 @@ enum ShaderPath: string
     case Refraction = 'REFRACTION';
     /** Kit patterns: NormalPattern codes 13+ and SurfacePattern codes 8+ (formwork, aggregate, planks, ...). */
     case KitPatterns = 'KIT_PATTERNS';
+    /** Tile jitter and worn patches by world position (Material::$surfaceVariation). */
+    case SurfaceVariation = 'SURFACE_VARIATION';
 
     public function define(): string
     {
@@ -93,6 +95,7 @@ enum ShaderPath: string
             self::KitPatterns => NormalPattern::codeFor($material->normalPattern) >= 13
                 || SurfacePattern::codeFor($material->surfacePattern) >= 8
                 || self::splatKit($material),
+            self::SurfaceVariation => $material->surfaceVariation !== null,
         };
     }
 

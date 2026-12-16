@@ -292,6 +292,7 @@ class Engine
         AccessibilityEffects::register();
         \PHPolygon\Rendering\PostProcess\ImageChainEffects::register();
         \PHPolygon\Rendering\LightCones::register();
+        \PHPolygon\Rendering\SurfaceVariation::register();
         $this->adaptiveQuality = new AdaptiveQualityController($this);
 
         $this->hardware = (new HardwareProfiler())->detect($this->headless);
