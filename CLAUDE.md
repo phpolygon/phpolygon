@@ -3292,7 +3292,7 @@ one mesh of 104 k / 301 k / 604 k triangles 0.59 / 1.73 / 3.81 s -> 2.30 / 5.41 
 
 Opt-in, game-agnostic, vio family only. Without `PlanarMirrors::register()` and without a `SetPlanarMirror` nothing exists (no pass,
 target, sampler or shader text) and frames are the old ones byte for byte (D3D12 and D3D11 hardware, RTX 2080, 2 settings x 3 frames,
-hashes taken before the change and after: equal). `PlanarReflection` (water, one horizontal plane) is untouched; the two may coexist.
+hashes taken before the change and after: equal). `PlanarReflection` (water, one horizontal plane) is untouched; the two may coexist. Its pass leaves out reflective water (`ProcModeRegistry::isReflectiveWater()`, proc modes 2 / 11): the water is the mirror, and a wave crest above the plane would show up in its own image.
 
 - **Mirror** for ANY plane (wall, door, lift, ceiling): the scene mirrored at a rectangle into an FP16 linear target, sampled by the
   mirror's material. **One mirror image per frame**: `PlanarMirrorSystem` (register after `Camera3DSystem`, before `Renderer3DSystem`)
