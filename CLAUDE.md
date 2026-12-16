@@ -2415,6 +2415,16 @@ crane delivers to or takes from; `slotPosition($i)` its local centre, mesh centr
 from `seed`, optional `yawJitter`. One static instanced batch per material, rebuilt only when the stack or its place changes.
 No colliders: the game adds what blocks. Register before `Renderer3DSystem`.
 
+### Overhead cranes (`Component\Crane` + `System\CraneSystem`)
+
+A gantry, portal or dockside crane (`CraneSystemTest`). Parts are the game's entities, nested: bridge (child of the crane,
+the system writes its z), trolley (child of the bridge, x), hook (child of the trolley, y relative to `railHeight`),
+optional `rope` (child of the trolley, unit mesh, stretched to the hook) and `load` (child of the hook, shown while
+carrying). `request($from, $to, $tag)` queues a job (hook positions in the crane's space); `Transport\CraneCycle` flies it:
+up to `safeHeight`, travel on x and z together, down, grip, up, travel, down, release, up, every segment eased.
+`CraneLifted` / `CraneDelivered` (crane id, tag) tell the game to take the load from a `SlotStack` or put it somewhere.
+Jobs are run-time state (not saved). Register before `Transform3DSystem`.
+
 ### Navigation agents — NavMesh paths and authored waypoints (`NavMeshAgent` + `NavigationSystem`)
 
 ```php
