@@ -135,6 +135,12 @@ uniform vec4  u_grass_look;       // bands (0 = smooth), variation, root shade, 
 uniform vec2  u_grass_far_fade;   // SetGrass full / fade range (fragment copy)
 uniform vec3 u_emission;
 uniform float u_emission_mask;    // 1: the albedo texture's alpha scales u_emission (Material::$emissionByTextureAlpha)
+#ifndef PHPOLYGON_OMIT_EMISSION_FLICKER
+// Material::$emissionFlicker: rate (Hz), depth, waveform (0 sine, 1 square, 2 noise), seed; source = which component of
+// the instance parameters offsets the phase (0 none, 1..3 = x..z).
+uniform vec4  u_flicker;
+uniform float u_flicker_source;
+#endif // PHPOLYGON_OMIT_EMISSION_FLICKER
 uniform float u_roughness;
 uniform float u_metallic;
 uniform float u_alpha;
@@ -3708,6 +3714,29 @@ void main() {
         emission *= emissionTexel;
     }
 #endif // PHPOLYGON_EMISSION_MAP
+#ifndef PHPOLYGON_OMIT_EMISSION_FLICKER
+    // Emission flicker: 1 - depth * (1 - w(t)), w in 0..1. Applied before the window looks, so they flicker with it. The
+    // renderer holds it steady (depth 0) under reduced motion and limits it under the flash limit.
+    if (u_flicker.y > 0.0) {
+        float fPhase = fract(u_flicker.w * 0.61803);
+#ifdef PHPOLYGON_INSTANCE_PARAMS
+        if (u_flicker_source > 0.5) {
+            float fid = u_flicker_source > 2.5 ? v_instance_params.z : (u_flicker_source > 1.5 ? v_instance_params.y : v_instance_params.x);
+            fPhase += hash21(vec2(fid * 1.71 + 0.5, 3.3));
+        }
+#endif // PHPOLYGON_INSTANCE_PARAMS
+        float fT = u_time * u_flicker.x + fPhase;
+        float fW = 0.5 + 0.5 * sin(fT * 6.2831853);
+        if (u_flicker.z > 1.5) {
+            float fI = floor(fT);
+            float fF = fT - fI;
+            fW = mix(hash21(vec2(fI, u_flicker.w + 7.0)), hash21(vec2(fI + 1.0, u_flicker.w + 7.0)), fF * fF * (3.0 - 2.0 * fF));
+        } else if (u_flicker.z > 0.5) {
+            fW = smoothstep(0.35, 0.65, fW);
+        }
+        emission *= 1.0 - u_flicker.y * (1.0 - fW);
+    }
+#endif // PHPOLYGON_OMIT_EMISSION_FLICKER
 #ifndef PHPOLYGON_OMIT_EMISSIVE_LOOK
     if (u_emissive_look.x > 0.0 && dot(emission, vec3(1.0)) > 0.0) {
         // Windows: a grid on the wall plane (u_window_grid, 2.2 m x 2.8 m by default), a share of them lit

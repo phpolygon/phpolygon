@@ -150,6 +150,7 @@ final class VioAutomaticOmissionTest extends TestCase
             ShaderPath::Refraction => new Material(albedo: $c, alpha: 0.5, refraction: 0.5),
             ShaderPath::KitPatterns => new Material(albedo: $c, surfacePattern: SurfacePattern::WOOD_PLANKS),
             ShaderPath::SurfaceVariation => new Material(albedo: $c, surfaceVariation: new \PHPolygon\Rendering\SurfaceVariation(0.4, 0.8)),
+            ShaderPath::EmissionFlicker => new Material(albedo: $c, emission: new Color(1.0, 0.8, 0.5), emissionFlicker: new \PHPolygon\Rendering\EmissionFlicker(3.0)),
             default => throw new \LogicException($path->value),
         };
         self::assertTrue($path->neededBy($m), "{$path->value} fixture");

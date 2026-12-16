@@ -631,7 +631,15 @@ class Material
          * Vio mesh shader only, left out of the Lite tier.
          */
         public readonly ?SurfaceVariation $surfaceVariation = null,
+        /** The emission changing over time (null = steady, the default): see {@see EmissionFlicker}. Vio mesh shader only. */
+        public readonly ?EmissionFlicker $emissionFlicker = null,
     ) {}
+
+    /** This material with its emission pulsing, blinking or flickering, see {@see EmissionFlicker}; null stops it. */
+    public function withEmissionFlicker(?EmissionFlicker $flicker): self
+    {
+        return $this->derive(['emissionFlicker' => $flicker]);
+    }
 
     /** This material with tile jitter and worn patches by world position, see {@see SurfaceVariation}; null removes it. */
     public function withSurfaceVariation(?SurfaceVariation $variation): self
@@ -1079,6 +1087,7 @@ class Material
             triplanar: $this->triplanar,
             patternWorldScale: $this->patternWorldScale,
             surfaceVariation: $this->surfaceVariation,
+            emissionFlicker: $this->emissionFlicker,
             weathering: $this->weathering,
             glass: $this->glass,
             glassDirt: $this->glassDirt,

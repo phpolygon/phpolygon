@@ -62,6 +62,8 @@ enum ShaderPath: string
     case KitPatterns = 'KIT_PATTERNS';
     /** Tile jitter and worn patches by world position (Material::$surfaceVariation). */
     case SurfaceVariation = 'SURFACE_VARIATION';
+    /** Emission changing over time (Material::$emissionFlicker). */
+    case EmissionFlicker = 'EMISSION_FLICKER';
 
     public function define(): string
     {
@@ -96,6 +98,7 @@ enum ShaderPath: string
                 || SurfacePattern::codeFor($material->surfacePattern) >= 8
                 || self::splatKit($material),
             self::SurfaceVariation => $material->surfaceVariation !== null,
+            self::EmissionFlicker => $material->emissionFlicker !== null,
         };
     }
 

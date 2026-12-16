@@ -3539,6 +3539,28 @@ $paving = (new Material(albedo: Color::srgb('#C2B8A3'), roughness: 0.86, normalP
   with `PHPOLYGON_TEST_IMAGE_DIR` set. Not measured: GPU time of the block (a hash trio and one fbm per pixel, only where
   a material asks), Metal and the other backends' frames.
 
+### Emission flicker - lamps and tubes that blink (`Material::withEmissionFlicker()`, `EmissionFlicker`)
+
+A material's emission pulses, blinks or flickers in the vio mesh shader on the engine's animation clock (so no system rewrites
+materials each frame); `EmissionFlickerTest`, `VioEmissionFlickerTest`:
+
+```php
+$tube = $base->withEmissionFlicker(new EmissionFlicker(hz: 6.0, depth: 0.4, waveform: FlickerWaveform::Noise, seed: 3.0, phaseComponent: 0));
+```
+
+- Brightness = emission x `1 - depth x (1 - w(t))`: `Sine` a soft pulse, `Square` on/off with short soft edges, `Noise` a new
+  random level `$hz` times a second gliding between. Applied to the emission before the lit-window looks, so they flicker
+  with it. `$seed` offsets the material's phase; `$phaseComponent` (0..2) offsets it per object from the instance parameters
+  (`MeshRenderer::$shaderParams` / batch parameters) so a row of lamps does not blink in step - that needs
+  `ProcModeShaderRegistry::enableInstanceParams()` before the first compile, else every instance shares the phase.
+- **Comfort options win** (the renderer, per frame): reduced motion = steady at full brightness (the calm end image); the flash
+  limit holds the rate at 2 Hz (`FLASH_SAFE_HZ`) and the depth at 0.5 (`FLASH_SAFE_DEPTH`) of the game's values;
+  `GraphicsSettings::$effects['emission_flicker'] = false` switches it off. Register entry `EmissionFlicker::EFFECT` (flash class
+  `Flashing`, reduced motion `Off`), registered by the `Engine`.
+- A program contains it only while a registered material uses one (`ShaderPath::EmissionFlicker`, automatic omission; the Lite
+  tier keeps it, like the emissive looks), so other scenes are unchanged. Vio mesh shader only; the light a lamp throws is its
+  own `PointLight` / `SpotLight` and does not flicker with it (drive that from a system if needed).
+
 ### Shadowed point lights (`GraphicsSettings::$pointShadowLights`)
 
 `PointLight::$castsShadow` lights draw a depth cube around the light. How many per frame is
