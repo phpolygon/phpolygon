@@ -74,7 +74,11 @@ class HerdSystem extends AbstractSystem
     {
         $at = $transform->position;
         $grazer->home ??= new Vec3($at->x, $at->y, $at->z);
-        $grazer->yaw ??= 0.0;
+        // Start from the way the animal was placed, so it does not snap round at its first step.
+        if ($grazer->yaw === null) {
+            $forward = $transform->rotation->rotateVec3(new Vec3(0.0, 0.0, 1.0));
+            $grazer->yaw = atan2($forward->x, $forward->z) - $grazer->yawOffset;
+        }
         $grazer->time += $dt;
         if ($grazer->graze < 0.0) {
             // The first pause is shorter and different per animal, so the herd does not start walking as one.

@@ -8,6 +8,7 @@ use PHPolygon\Component\Grazer;
 use PHPolygon\Component\Transform3D;
 use PHPolygon\ECS\Serializer\AttributeSerializer;
 use PHPolygon\ECS\World;
+use PHPolygon\Math\Quaternion;
 use PHPolygon\Math\Vec3;
 use PHPolygon\Scene\Layout\Zone;
 use PHPolygon\System\HerdSystem;
@@ -121,6 +122,27 @@ final class HerdSystemTest extends TestCase
         foreach ($first as [$x, $y]) {
             self::assertEqualsWithDelta(0.1 * $x, $y, 0.05);
         }
+    }
+
+    public function testAPlacedAnimalTurnsFromTheWayItFacesInsteadOfSnapping(): void
+    {
+        $world = $this->herd(1, new HerdSystem(), radius: 20.0);
+        [$grazer, $transform] = $this->animals[0];
+        $grazer->yawOffset = 0.3;
+        $transform->rotation = Quaternion::fromEuler(0.0, 2.4, 0.0);
+        $facing = static fn (): float => atan2(
+            $transform->rotation->rotateVec3(new Vec3(0.0, 0.0, 1.0))->x,
+            $transform->rotation->rotateVec3(new Vec3(0.0, 0.0, 1.0))->z,
+        );
+        $last = $facing();
+        $walked = false;
+        $this->elapse($world, 30.0, function () use (&$last, &$walked, $facing, $grazer): void {
+            $now = $facing();
+            self::assertLessThanOrEqual($grazer->turnRate * self::DT + 1e-6, abs(atan2(sin($now - $last), cos($now - $last))));
+            $last = $now;
+            $walked = $walked || $grazer->state === Grazer::WALKING;
+        });
+        self::assertTrue($walked);
     }
 
     public function testItSurvivesTheSerializer(): void
