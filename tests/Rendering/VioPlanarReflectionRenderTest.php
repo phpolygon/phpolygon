@@ -45,6 +45,7 @@ final class VioPlanarReflectionRenderTest extends TestCase
         yield 'blended, base program' => [0.8, false];
         yield 'blended, variant, samplers before' => [0.8, true];
         yield 'opaque, variant, samplers before' => [1.0, true];
+        yield 'blended, variant, samplers before, model 6' => [0.8, true];
         yield 'blended, variant, TAA' => [0.8, true, new GraphicsSettings(antiAliasing: AntiAliasing::Taa)];
         yield 'blended, variant, defaults' => [0.8, true, new GraphicsSettings()];
         yield 'blended, variant, render scale and SSAO' => [0.8, true, new GraphicsSettings(renderScale: 0.67, antiAliasing: AntiAliasing::Fxaa, ambientOcclusion: ScreenSpaceAO::High)];
@@ -53,7 +54,9 @@ final class VioPlanarReflectionRenderTest extends TestCase
     #[DataProvider('cases')]
     public function testTheWaterShowsTheMirroredSceneAndTheFallbackElsewhere(float $alpha, bool $variant, ?GraphicsSettings $settings = null): void
     {
-        $ctx = VioTestContext::create(self::SIZE, self::SIZE, ['shader_cache' => sys_get_temp_dir() . '/phpolygon-test-shader-cache']);
+        // Shader model 6 offers hundreds of texture units on D3D12, which moves the normal map out of the snippets' way.
+        $crowdedModel6 = str_contains((string) $this->dataName(), 'model 6');
+        $ctx = VioTestContext::create(self::SIZE, self::SIZE, ['shader_cache' => sys_get_temp_dir() . '/phpolygon-test-shader-cache'] + ($crowdedModel6 ? ['shader_model' => 6] : []));
         if ($ctx === null) {
             $this->markTestSkipped('vio_create(headless) unavailable');
         }

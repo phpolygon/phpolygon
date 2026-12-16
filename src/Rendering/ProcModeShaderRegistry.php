@@ -139,6 +139,19 @@ final class ProcModeShaderRegistry
     public static function setTextureUnits(?int $units): void
     {
         self::$textureUnits = $units !== null && $units > 0 ? $units : null;
+        // Snippets declare their samplers before any context exists: lay the slots out again for what this one offers.
+        $index = 0;
+        foreach (self::$samplers as $name => $_) {
+            self::$samplers[$name] = self::samplerSlot($index++);
+        }
+    }
+
+    /** Unit of the $index-th declared snippet sampler; with many units they step over the normal map's. */
+    private static function samplerSlot(int $index): int
+    {
+        $slot = self::FIRST_SAMPLER_SLOT + $index;
+
+        return (self::$textureUnits ?? 0) > self::FIRST_SAMPLER_SLOT + self::MAX_SAMPLERS && $slot >= self::NORMAL_MAP_SLOT ? $slot + 1 : $slot;
     }
 
     public static function textureUnits(): ?int
@@ -614,11 +627,7 @@ final class ProcModeShaderRegistry
             self::$cubeSamplers[$name] = true;
         }
 
-        $slot = self::FIRST_SAMPLER_SLOT + count(self::$samplers);
-        if ((self::$textureUnits ?? 0) > self::FIRST_SAMPLER_SLOT + self::MAX_SAMPLERS && $slot >= self::NORMAL_MAP_SLOT) {
-            $slot++; // past the normal map's slot
-        }
-        return self::$samplers[$name] = $slot;
+        return self::$samplers[$name] = self::samplerSlot(count(self::$samplers));
     }
 
     /**

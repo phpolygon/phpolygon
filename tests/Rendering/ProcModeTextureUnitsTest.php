@@ -41,6 +41,28 @@ final class ProcModeTextureUnitsTest extends TestCase
         self::assertTrue(ProcModeShaderRegistry::pointShadowAvailable());
     }
 
+    public function testSamplersDeclaredBeforeTheContextMoveOffTheNormalMapSlotWhenUnitsArrive(): void
+    {
+        ProcModeShaderRegistry::clear();
+        ProcModeShaderRegistry::setTextureUnits(null);
+        foreach (['u_a', 'u_b', 'u_c', 'u_d'] as $name) {
+            ProcModeShaderRegistry::declareSampler($name);
+        }
+        try {
+            self::assertSame(ProcModeShaderRegistry::NORMAL_MAP_SLOT, ProcModeShaderRegistry::samplers()['u_d']);
+
+            ProcModeShaderRegistry::setTextureUnits(768);
+            self::assertSame([12, 13, 14, 16], array_values(ProcModeShaderRegistry::samplers()));
+            self::assertTrue(ProcModeShaderRegistry::normalMapAvailable(), 'its slot is free');
+
+            ProcModeShaderRegistry::setTextureUnits(16);
+            self::assertSame([12, 13, 14, 15], array_values(ProcModeShaderRegistry::samplers()));
+            self::assertFalse(ProcModeShaderRegistry::normalMapAvailable(), 'the fourth sampler holds it');
+        } finally {
+            ProcModeShaderRegistry::clear();
+        }
+    }
+
     public function testNonPositiveUnitsAreIgnored(): void
     {
         ProcModeShaderRegistry::setTextureUnits(0);
