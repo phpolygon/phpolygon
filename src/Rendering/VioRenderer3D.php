@@ -13452,6 +13452,11 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             ? $material->surfaceVariation->uniforms()
             : [[0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0]];
 
+        // Emission flicker: depth 0 (steady) without one, while switched off, under reduced motion; limited under the flash limit.
+        $flicker = $material->emissionFlicker !== null && $this->settings->effectEnabled(EmissionFlicker::EFFECT)
+            ? $material->emissionFlicker->uniforms($this->settings->accessibility->reducedMotion, $this->settings->accessibility->flashLimit)
+            : [[0.0, 0.0, 0.0, 0.0], 0.0];
+
         // One batched upload of the ~28 material uniforms (was ~28 individual
         // native calls). Insertion order is irrelevant — each uniform writes its
         // own reflected cbuffer offset, so the result is byte-identical.
@@ -13507,6 +13512,8 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             'u_sv_a'                => $sv[0],
             'u_sv_b'                => $sv[1],
             'u_sv_c'                => $sv[2],
+            'u_flicker'             => $flicker[0],
+            'u_flicker_source'      => $flicker[1],
             'u_ocean_chop'          => $material->oceanChop,
             'u_tess'                => [max(1.0, min(64.0, $material->tessellation)), $material->tessNear, $material->tessFar, $material->tessellation > 0.0 ? 1.0 : 0.0],
             'u_hair'                => $material->hair ? 1.0 : 0.0,

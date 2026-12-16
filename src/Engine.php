@@ -293,6 +293,7 @@ class Engine
         \PHPolygon\Rendering\PostProcess\ImageChainEffects::register();
         \PHPolygon\Rendering\LightCones::register();
         \PHPolygon\Rendering\SurfaceVariation::register();
+        \PHPolygon\Rendering\EmissionFlicker::register();
         $this->adaptiveQuality = new AdaptiveQualityController($this);
 
         $this->hardware = (new HardwareProfiler())->detect($this->headless);
