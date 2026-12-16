@@ -80,6 +80,34 @@ class RollerShutter extends AbstractComponent
     #[Property]
     public float $closeSpeed = 1.0;
 
+    /** What the moving leaf is: slats rolling into a drum (default) or a rigid portcullis. */
+    #[Property]
+    public RollerShutterLeaf $leaf = RollerShutterLeaf::Slats;
+
+    /** Portcullis: width of a vertical bar and of a horizontal rail's height (m). */
+    #[Property]
+    public float $barWidth = 0.06;
+
+    /** Portcullis: distance between the vertical bars (m, centre to centre, at most; the bars are spread evenly). */
+    #[Property]
+    public float $barSpacing = 0.25;
+
+    /** Portcullis: distance between the horizontal rails (m). */
+    #[Property]
+    public float $railSpacing = 0.9;
+
+    /** Portcullis: height of a horizontal rail (m). */
+    #[Property]
+    public float $railHeight = 0.08;
+
+    /** Portcullis: height of the spikes at the bottom of the bars (m); 0 = blunt bars. */
+    #[Property]
+    public float $spikeHeight = 0.18;
+
+    /** Portcullis: hide the leaf once the gate is fully open (it vanishes into a slot the game draws). Off: it stays drawn above the opening. */
+    #[Property]
+    public bool $hideWhenOpen = false;
+
     /** Where the gate goes when nothing wants it open. May be changed at run time. */
     #[Property]
     public bool $restOpen = false;

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace PHPolygon\Geometry;
 
 use PHPolygon\Component\RollerShutter;
+use PHPolygon\Math\Vec3;
 
 /**
  * The two meshes of a roller shutter gate, both with their origin at the middle of the
@@ -81,6 +82,61 @@ final class RollerShutterMesh
         }
 
         return $id;
+    }
+
+    public static function leafId(RollerShutter $shutter): string
+    {
+        return 'portcullis_' . implode('_', array_map(self::mm(...), [
+            $shutter->width, $shutter->height, $shutter->thickness, $shutter->barWidth, $shutter->barSpacing,
+            $shutter->railSpacing, $shutter->railHeight, $shutter->spikeHeight,
+        ]));
+    }
+
+    /** Register the portcullis leaf of this gate (lazily) if it is not there yet; returns its id. */
+    public static function registerLeaf(RollerShutter $shutter): string
+    {
+        $id = self::leafId($shutter);
+        if (!MeshRegistry::has($id)) {
+            $copy = clone $shutter;
+            MeshRegistry::registerLazy($id, static fn (): MeshData => self::portcullis($copy));
+        }
+
+        return $id;
+    }
+
+    /**
+     * The leaf of a portcullis, origin at the middle of its bottom edge, standing up to the opening's height: evenly spread
+     * vertical bars (a spike at each foot) and horizontal rails, all of the gate's thickness.
+     */
+    public static function portcullis(RollerShutter $shutter): MeshData
+    {
+        $half = $shutter->width * 0.5;
+        $bar = max(0.005, $shutter->barWidth);
+        $depth = $shutter->thickness * 0.5;
+        $spike = max(0.0, min($shutter->spikeHeight, $shutter->height * 0.5));
+        $count = max(2, (int) ceil(($shutter->width - $bar) / max($shutter->barSpacing, $bar * 1.5)) + 1);
+        $step = ($shutter->width - $bar) / ($count - 1);
+
+        $boxes = [];
+        $spikes = [];
+        for ($i = 0; $i < $count; $i++) {
+            $x = -$half + $bar * 0.5 + $i * $step;
+            $boxes[] = [$x - $bar * 0.5, $x + $bar * 0.5, $spike, $shutter->height, $depth, 0.0];
+            if ($spike > 0.0) {
+                $tip = new Vec3($x, 0.0, 0.0);
+                $spikes[] = ConvexSolidMesh::prism(
+                    [new Vec3($x - $bar * 0.5, $spike, -$depth), new Vec3($x + $bar * 0.5, $spike, -$depth), new Vec3($x + $bar * 0.5, $spike, $depth), new Vec3($x - $bar * 0.5, $spike, $depth)],
+                    [$tip, $tip, $tip, $tip],
+                );
+            }
+        }
+        $rails = max(1, (int) floor($shutter->height / max($shutter->railSpacing, 0.1)));
+        for ($r = 0; $r < $rails; $r++) {
+            $y = $spike + ($shutter->height - $spike) * (($r + 0.5) / $rails) - $shutter->railHeight * 0.5;
+            $boxes[] = [-$half, $half, $y, $y + $shutter->railHeight, $depth * 0.8, 0.0];
+        }
+
+        return MeshData::merge(self::boxes($boxes), ...$spikes);
     }
 
     public static function curtain(float $width, float $slatHeight, float $thickness, int $slats): MeshData

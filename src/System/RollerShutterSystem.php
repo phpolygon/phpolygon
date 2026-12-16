@@ -12,6 +12,7 @@ use PHPolygon\Component\Health;
 use PHPolygon\Component\MeshRenderer;
 use PHPolygon\Component\RigidBody3D;
 use PHPolygon\Component\RollerShutter;
+use PHPolygon\Component\RollerShutterLeaf;
 use PHPolygon\Component\RollerShutterObstruction;
 use PHPolygon\Component\RollerShutterSides;
 use PHPolygon\Component\RollerShutterState;
@@ -146,7 +147,9 @@ class RollerShutterSystem extends AbstractSystem
                     $shutter->lift = $shutter->height;
                 }
             }
-            RollerShutterMesh::registerHousing($shutter);
+            if ($shutter->leaf === RollerShutterLeaf::Slats) {
+                RollerShutterMesh::registerHousing($shutter);
+            }
         }
 
         if ($shutter->locked) {
@@ -279,7 +282,17 @@ class RollerShutterSystem extends AbstractSystem
         $transform->worldMatrix = $transform->getLocalMatrix();
 
         $renderer = $world->tryGetComponent($entityId, MeshRenderer::class);
-        if ($renderer instanceof MeshRenderer) {
+        if ($renderer instanceof MeshRenderer && $shutter->leaf === RollerShutterLeaf::Portcullis) {
+            // A rigid leaf: the same mesh at every height; it only slides. Hidden once fully open when the game asks for it.
+            $mesh = RollerShutterMesh::registerLeaf($shutter);
+            if ($renderer->meshId !== $mesh) {
+                $renderer->meshId = $mesh;
+            }
+            $show = !($shutter->hideWhenOpen && $gone);
+            if ($renderer->visible !== $show) {
+                $renderer->visible = $show;
+            }
+        } elseif ($renderer instanceof MeshRenderer) {
             if (!$gone) {
                 $mesh = RollerShutterMesh::registerCurtain($shutter, RollerShutterMesh::slatCount($closed, $shutter->slatHeight));
                 if ($renderer->meshId !== $mesh) {
