@@ -383,9 +383,14 @@ final class ShaderCacheWarmer
         clearstatcache(true, $heartbeatFile);
         // The parent writes its microtime into the file (finer than the file system's modification time).
         $raw = @file_get_contents($heartbeatFile);
-        $t = is_string($raw) && is_numeric(trim($raw)) ? (float) trim($raw) : @filemtime($heartbeatFile);
+        if (is_string($raw) && is_numeric(trim($raw))) {
+            return microtime(true) - (float) trim($raw) > $stale;
+        }
+        // Empty while the parent rewrites it: the modification time counts, which is cut to whole seconds, so the write
+        // may be up to a second younger than it says.
+        $t = @filemtime($heartbeatFile);
 
-        return $t === false || microtime(true) - $t > $stale;
+        return $t === false || microtime(true) - ($t + 1.0) > $stale;
     }
 
     /**
