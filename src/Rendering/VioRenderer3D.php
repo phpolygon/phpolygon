@@ -4748,6 +4748,8 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
                 $this->pendingSkyboxId = $cmd->cubemapId;
             } elseif ($cmd instanceof SetSky) {
                 $this->pendingSky = $cmd;
+            } elseif ($cmd instanceof Command\SetSkyColors) {
+                $this->skyColors = $cmd;
             } elseif ($cmd instanceof SetShader) {
                 $this->shaderOverride = $cmd->shaderId;
             } elseif ($cmd instanceof Command\SetShaderParameter) {
@@ -7801,6 +7803,9 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
     private bool $patternFiltering = false;
     /** SetGrime of this frame. */
     private float $grimeAmount = 0.0;
+
+    /** The latest SetSkyColors (sticky); null = the renderer's fixed day colours. */
+    private ?Command\SetSkyColors $skyColors = null;
 
     /** PHPOLYGON_SURFACE_VARIATION=0, read once. */
     private static ?bool $surfaceVariationEnvOff = null;
@@ -15172,8 +15177,11 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         vio_set_uniform($this->ctx, 'u_viewport_size',
             [(float)$this->backbufferWidth, (float)$this->backbufferHeight]);
 
-        vio_set_uniform($this->ctx, 'u_sky_color', [0.55, 0.70, 0.85]);
-        vio_set_uniform($this->ctx, 'u_horizon_color', [0.85, 0.88, 0.92]);
+        // The sky and horizon colours of the reflection fallback: the game's SetSkyColors (sticky, like SetSky), else the
+        // fixed day values this renderer always used.
+        $skyColors = $this->skyColors;
+        vio_set_uniform($this->ctx, 'u_sky_color', $skyColors !== null ? [$skyColors->skyColor->r, $skyColors->skyColor->g, $skyColors->skyColor->b] : [0.55, 0.70, 0.85]);
+        vio_set_uniform($this->ctx, 'u_horizon_color', $skyColors !== null ? [$skyColors->horizonColor->r, $skyColors->horizonColor->g, $skyColors->horizonColor->b] : [0.85, 0.88, 0.92]);
         vio_set_uniform($this->ctx, 'u_snow_cover', $this->snowCover);
         vio_set_uniform($this->ctx, 'u_rain_wetness', $this->rainWetness);
         vio_set_uniform($this->ctx, 'u_rain_dry_below', $this->rainDryBelow);
