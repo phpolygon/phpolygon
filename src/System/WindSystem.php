@@ -15,16 +15,21 @@ use PHPolygon\ECS\World;
  * - Accumulates wind time (consumer systems use wind->time for phase offsets)
  * - Applies layered sine-wave gusts around baseIntensity
  * - Reads Weather.stormIntensity when present and amplifies wind accordingly
+ * - Wind::$rainWind / $snowWind add intensity with rain and snow (default 0: none)
  */
 class WindSystem extends AbstractSystem
 {
     public function update(World $world, float $dt): void
     {
-        // Read storm intensity from the scene's Weather entity (if any)
+        // Read storm, rain and snow from the scene's Weather entity (if any)
         $stormIntensity = 0.0;
+        $rain = 0.0;
+        $snow = 0.0;
         foreach ($world->query(Weather::class) as $entity) {
             $weather = $entity->get(Weather::class);
             $stormIntensity = $weather->stormIntensity;
+            $rain = $weather->rainIntensity;
+            $snow = $weather->snowIntensity;
             break;
         }
 
@@ -43,9 +48,12 @@ class WindSystem extends AbstractSystem
             // Storm amplifies both base and gust magnitude
             $stormBoost = 1.0 + $stormIntensity * 1.5;
 
+            // Rain and snow lift the resting intensity by what the Wind component says (0 = they do not).
+            $base = $wind->baseIntensity + $rain * $wind->rainWind + $snow * $wind->snowWind;
+
             $wind->intensity = max(
                 0.0,
-                $wind->baseIntensity * $stormBoost + $gust * $wind->gustiness * $stormBoost,
+                $base * $stormBoost + $gust * $wind->gustiness * $stormBoost,
             );
         }
     }
