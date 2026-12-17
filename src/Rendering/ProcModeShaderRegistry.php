@@ -146,13 +146,23 @@ final class ProcModeShaderRegistry
         }
     }
 
-    /** Unit of the $index-th declared snippet sampler; with many units they step over the normal map's. */
+    /**
+     * Unit of the $index-th declared snippet sampler. With many units they step over 15 to 18: the normal map's, and
+     * the units the renderer fixes above the fourth snippet slot (scene copy of refracting glass, vertex animation
+     * texture, ocean texture). A snippet sampler on one of those would be overwritten, or overwrite them.
+     */
     private static function samplerSlot(int $index): int
     {
         $slot = self::FIRST_SAMPLER_SLOT + $index;
+        if ((self::$textureUnits ?? 0) > self::FIRST_SAMPLER_SLOT + self::MAX_SAMPLERS && $slot >= self::NORMAL_MAP_SLOT) {
+            $slot += self::RESERVED_UNITS_ABOVE_NORMAL_MAP + 1;
+        }
 
-        return (self::$textureUnits ?? 0) > self::FIRST_SAMPLER_SLOT + self::MAX_SAMPLERS && $slot >= self::NORMAL_MAP_SLOT ? $slot + 1 : $slot;
+        return $slot;
     }
+
+    /** Units after NORMAL_MAP_SLOT the renderer holds on a context with many units: scene copy 16, VAT 17, ocean 18. */
+    private const RESERVED_UNITS_ABOVE_NORMAL_MAP = 3;
 
     public static function textureUnits(): ?int
     {

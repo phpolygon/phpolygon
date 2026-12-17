@@ -18,6 +18,7 @@ use PHPolygon\Rendering\Command\SetCamera;
 use PHPolygon\Rendering\GraphicsSettings;
 use PHPolygon\Rendering\Material;
 use PHPolygon\Rendering\MaterialRegistry;
+use PHPolygon\Rendering\ProcModeRegistry;
 use PHPolygon\Rendering\ProcModeShaderRegistry;
 use PHPolygon\Rendering\Quality\AntiAliasing;
 use PHPolygon\Rendering\Quality\ScreenSpaceAO;
@@ -69,6 +70,7 @@ final class VioRefractionTest extends TestCase
         MaterialRegistry::clear();
         MeshRegistry::clear();
         ProcModeShaderRegistry::clear();
+        ProcModeRegistry::clear();
         if ($this->ctx !== null) {
             vio_destroy($this->ctx);
             $this->ctx = null;
@@ -82,6 +84,53 @@ final class VioRefractionTest extends TestCase
 
         self::assertGreaterThan(40.0, $plain, 'the stripes show through plain glass');
         self::assertLessThan($plain * 0.6, $frost, "frosted glass blurs the stripes (plain {$plain}, frost {$frost})");
+    }
+
+    /**
+     * Snippet samplers a game declares must not change what refracting glass shows. With many units the fourth one used
+     * to take the unit of the scene copy, and every switch to a program of its own bound a placeholder over it.
+     */
+    public function testDeclaredSnippetSamplersDoNotChangeRefraction(): void
+    {
+        $without = $this->renderWithSamplers(0, 'frost');
+        $with = $this->renderWithSamplers(4, 'frost');
+
+        $diff = 0.0;
+        for ($i = 0, $n = strlen($without); $i < $n; $i++) {
+            $diff += abs(ord($without[$i]) - ord($with[$i]));
+        }
+        self::assertLessThan(1.0, $diff / strlen($without), 'the same glass with four samplers declared looks the same');
+    }
+
+    private function renderWithSamplers(int $count, string $pane): string
+    {
+        ProcModeShaderRegistry::clear();
+        ProcModeRegistry::clear();
+        foreach (array_slice(['u_t_a', 'u_t_b', 'u_t_c', 'u_t_d'], 0, $count) as $name) {
+            ProcModeShaderRegistry::declareSampler($name);
+        }
+        // The pane is drawn by a program of its own, so the switch to it binds the snippet samplers again.
+        ProcModeRegistry::map($pane, 9);
+        ProcModeShaderRegistry::registerGlsl(9, '', "    if (u_proc_mode == 9) {\n        float unusedPaneMode = 0.0;\n");
+        ProcModeShaderRegistry::defineVariant('panes', [9]);
+
+        return $this->render($pane);
+    }
+
+    /** Mean red + blue of the centre pixels. */
+    private static function centreBrightness(string $image): float
+    {
+        $sum = 0.0;
+        $n = 0;
+        for ($y = 24; $y < 40; $y++) {
+            for ($x = 16; $x < 48; $x++) {
+                $o = ($y * self::SIZE + $x) * 4;
+                $sum += ord($image[$o]) + ord($image[$o + 2]);
+                $n++;
+            }
+        }
+
+        return $sum / max($n, 1);
     }
 
     /** Mean absolute red difference between neighbouring columns in the centre rows. */
