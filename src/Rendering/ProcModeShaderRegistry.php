@@ -154,15 +154,30 @@ final class ProcModeShaderRegistry
     private static function samplerSlot(int $index): int
     {
         $slot = self::FIRST_SAMPLER_SLOT + $index;
-        if ((self::$textureUnits ?? 0) > self::FIRST_SAMPLER_SLOT + self::MAX_SAMPLERS && $slot >= self::NORMAL_MAP_SLOT) {
-            $slot += self::RESERVED_UNITS_ABOVE_NORMAL_MAP + 1;
+        if ((self::$textureUnits ?? 0) <= self::FIRST_SAMPLER_SLOT + self::MAX_SAMPLERS) {
+            return $slot;
+        }
+        foreach (self::reservedUnits() as $reserved) {
+            if ($slot >= $reserved) {
+                $slot++;
+            }
         }
 
         return $slot;
     }
 
-    /** Units after NORMAL_MAP_SLOT the renderer holds on a context with many units: scene copy 16, VAT 17, ocean 18. */
-    private const RESERVED_UNITS_ABOVE_NORMAL_MAP = 3;
+    /**
+     * Units of 15 to 18 the context has and the renderer holds: the normal map's, then the scene copy (16, more than
+     * 16 units), the vertex animation texture (17) and the ocean volume (18). Ascending.
+     *
+     * @return list<int>
+     */
+    private static function reservedUnits(): array
+    {
+        $units = self::$textureUnits ?? 0;
+
+        return array_values(array_filter(range(self::NORMAL_MAP_SLOT, self::NORMAL_MAP_SLOT + 3), static fn (int $u): bool => $u < $units));
+    }
 
     public static function textureUnits(): ?int
     {
@@ -194,9 +209,9 @@ final class ProcModeShaderRegistry
     public static function maxSamplers(): int
     {
         $n = self::$textureUnits !== null ? max(self::MAX_SAMPLERS, self::$textureUnits - self::FIRST_SAMPLER_SLOT) : self::MAX_SAMPLERS;
-        // Above 16 units snippets skip NORMAL_MAP_SLOT (one slot fewer of many); up to 16
+        // Above 16 units snippets skip the units the renderer holds (see samplerSlot()); up to 16
         // they keep all four and the normal map yields when the fourth is declared.
-        return $n > self::MAX_SAMPLERS ? $n - 1 : $n;
+        return $n > self::MAX_SAMPLERS ? max(self::MAX_SAMPLERS, $n - count(self::reservedUnits())) : $n;
     }
 
     /** Ordinary sampler registers of the php-vio this process runs on. */
