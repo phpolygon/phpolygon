@@ -168,6 +168,46 @@ class Renderer3DSystem extends AbstractSystem
     private float $wavePhase = 0.0;
     private float $snowCover = 0.0;
 
+    /** @var ?float explicit wave amplitude (null = derived from wind and storm) */
+    private ?float $waveAmplitudeOverride = null;
+    /** @var ?float explicit wave frequency (null = derived from wind and storm) */
+    private ?float $waveFrequencyOverride = null;
+    /** Seconds the wave amplitude and frequency take to follow their target (0 = at once). */
+    private float $waveInertia = 0.0;
+    private bool $singleWaveClock = false;
+    private ?float $waveAmplitudeNow = null;
+    private ?float $waveFrequencyNow = null;
+    private float $lastUpdateDt = 0.0;
+
+    /**
+     * Drive the wave animation of vertex-animated materials (SetWaveAnimation) from the game: an explicit amplitude
+     * and frequency in place of the wind-and-storm formula (null keeps the formula for that value).
+     */
+    public function setWaveState(?float $amplitude, ?float $frequency): void
+    {
+        $this->waveAmplitudeOverride = $amplitude;
+        $this->waveFrequencyOverride = $frequency;
+    }
+
+    /**
+     * Seconds the amplitude and frequency take to follow a change of their target (exponential, per update tick), so
+     * wind gusts do not pulse the wave height. 0 (default) = they follow at once.
+     */
+    public function setWaveInertia(float $seconds): void
+    {
+        $this->waveInertia = max(0.0, $seconds);
+    }
+
+    /**
+     * true: the waves run on the engine's animation clock alone (u_time), so a paused, slowed or pinned clock stops or
+     * slows the water and reduced motion applies. false (default): u_time plus a clock of this system that counts the
+     * update steps, which is twice the speed and does not stop with the animation clock.
+     */
+    public function setWaveClockFollowsAnimation(bool $on): void
+    {
+        $this->singleWaveClock = $on;
+    }
+
     /**
      * Fieldtracing tier to emit each frame as a {@see SetFieldtracing} command,
      * or null to emit nothing (the backend then uses its own settings-derived
@@ -283,6 +323,7 @@ class Renderer3DSystem extends AbstractSystem
     public function update(World $world, float $dt): void
     {
         $this->wavePhase += $dt;
+        $this->lastUpdateDt = $dt;
 
         // Ground wetness: soaks at once with the rain, dries over DRY_SECONDS after it.
         foreach ($world->query(Weather::class) as $entity) {
@@ -535,8 +576,15 @@ class Renderer3DSystem extends AbstractSystem
             $wallWetness = max(0.0, min(1.0, $weather->wallWetness));
             break;
         }
-        $waveAmp  = 0.1 + $windIntensity * 0.25 + $stormIntensity * 0.35;
-        $waveFreq = 0.4 + $windIntensity * 0.15 + $stormIntensity * 0.15;
+        $waveAmp  = $this->waveAmplitudeOverride ?? 0.1 + $windIntensity * 0.25 + $stormIntensity * 0.35;
+        $waveFreq = $this->waveFrequencyOverride ?? 0.4 + $windIntensity * 0.15 + $stormIntensity * 0.15;
+        if ($this->waveInertia > 0.0 && $this->waveAmplitudeNow !== null && $this->waveFrequencyNow !== null) {
+            $k = 1.0 - exp(-$this->lastUpdateDt / $this->waveInertia);
+            $waveAmp = $this->waveAmplitudeNow + ($waveAmp - $this->waveAmplitudeNow) * $k;
+            $waveFreq = $this->waveFrequencyNow + ($waveFreq - $this->waveFrequencyNow) * $k;
+        }
+        $this->waveAmplitudeNow = $waveAmp;
+        $this->waveFrequencyNow = $waveFreq;
         foreach ($world->query(\PHPolygon\Component\Season::class) as $entity) {
             $season = $entity->get(\PHPolygon\Component\Season::class);
             if ($season->gradeTint !== null) {
@@ -564,7 +612,7 @@ class Renderer3DSystem extends AbstractSystem
             enabled: true,
             amplitude: $waveAmp,
             frequency: $waveFreq,
-            phase: $this->wavePhase,
+            phase: $this->singleWaveClock ? 0.0 : $this->wavePhase,
         ));
 
         // Fieldtracing (SDF global illumination): emit the configured tier so the
