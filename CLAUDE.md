@@ -2560,6 +2560,24 @@ $player->start();
   flight frame by whole turns only if the flight turned further than half a turn net). `start()` while
   running throws. Use EaseInOut or Smoothstep so the flight starts at rest after the blend-in.
 
+### Camera flight chain — several flights as one shot list (`PHPolygon\Camera\CameraFlightChain`)
+
+`new CameraFlightChain([['flight' => $f1, 'seconds' => 4.0], ['flight' => $f2, 'seconds' => 3.0, 'blendIn' => 0.8]])`.
+Each segment has its own duration (the flight's own duration is ignored; `evaluate(local / seconds)`), and a
+`seconds` longer than the flight needs rests on the last pose. `blendIn` 0 = cut; otherwise the first
+`blendIn` seconds glide (smoothstep, yaw the short way) from the previous segment's final pose. Pure:
+`poseAt($elapsed)` (clamped to 0..`totalDuration()`), `segmentAt($elapsed)`, `segmentStart($i)`.
+Tests: `tests/Camera/CameraFlightChainTest.php`.
+
+### Beat schedule — a timeline that holds for spoken lines (`PHPolygon\Timeline`)
+
+`new BeatSchedule([new Beat('intro', group: 1, key: 'voice.line1', minSeconds: 3.0), ...], $lineSeconds, leadIn: 0.15, tail: 0.45)`.
+A beat with a key is as long as `leadIn + lineSeconds[key] + tail`, never below its minimum; beats without a
+key (or with an unknown length) use the minimum. Pure value object, no clock: `at($t)` (id, group, key,
+start, len, local, p), `start/length/end($id)`, `groupStart($group)`, `beatOfKey($key)`, `voiceCues()`
+(key => start of the line), `total()`. The game supplies the real clip lengths per language. Tests:
+`tests/Timeline/BeatScheduleTest.php`.
+
 ### Orbit camera — free view around a target (`PHPolygon\Camera`)
 
 The same shape as the flights: pure, headless-testable classes, the game owns the camera and pushes
