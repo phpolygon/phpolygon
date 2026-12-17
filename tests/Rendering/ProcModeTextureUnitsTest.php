@@ -52,7 +52,7 @@ final class ProcModeTextureUnitsTest extends TestCase
             self::assertSame(ProcModeShaderRegistry::NORMAL_MAP_SLOT, ProcModeShaderRegistry::samplers()['u_d']);
 
             ProcModeShaderRegistry::setTextureUnits(768);
-            self::assertSame([12, 13, 14, 16], array_values(ProcModeShaderRegistry::samplers()));
+            self::assertSame([12, 13, 14, 19], array_values(ProcModeShaderRegistry::samplers()), 'not 15 to 18: normal map, scene copy, VAT, ocean');
             self::assertTrue(ProcModeShaderRegistry::normalMapAvailable(), 'its slot is free');
 
             ProcModeShaderRegistry::setTextureUnits(16);

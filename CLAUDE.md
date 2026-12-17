@@ -784,7 +784,7 @@ program and frame. No declaration, no upload.
 - Slots are laid out again when the context's units become known (games declare before the renderer exists): with more
   than 16 units they step over the normal map's unit 15. Up to v0.167.0 a fourth sampler declared early stayed on 15 while
   the normal map was compiled in and bound white over it (a planar reflection read white on D3D12 with shader model 6).
-- A declared sampler is always bound: white without a texture, because an unbound one reads an empty SRV on D3D12. Only
+- With more than 16 units the fourth and later snippet samplers start at unit 19: units 15 to 18 are the normal map's, the scene copy of refracting glass (16), the vertex animation texture (17) and the ocean volume (18). Up to v0.168.1 the fourth took 16, and every switch to a program of its own bound its placeholder over the scene copy: refracting panes turned dark (`VioRefractionTest::testDeclaredSnippetSamplersDoNotChangeRefraction`). A declared sampler is always bound: white without a texture, because an unbound one reads an empty SRV on D3D12. Only
   `sampler2D`, resolved through the texture manager.
 
 **Fullscreen pass chain** (`PostProcess\FullscreenPass`, `FullscreenPassRegistry`, `PostStage`; `FullscreenPassRegistryTest`,
