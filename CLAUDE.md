@@ -3711,6 +3711,10 @@ that never sent the command are unchanged. Only the vio shaders have these unifo
 them). `VioSkyColorsTest`: a smooth metal ball without cubemap, mean 218.5 with no command and with the day colours, 33.1 with night
 colours, the last command kept in a frame that sends none (RTX 2080, D3D12, 2026-12-16).
 
+### Wave animation of vertex-animated materials (`Renderer3DSystem`)
+
+`SetWaveAnimation` goes out every frame: amplitude `0.1 + wind*0.25 + storm*0.35`, frequency `0.4 + wind*0.15 + storm*0.15`, and a phase that is the system's own update-step clock; the vertex shader waves on `u_time + u_wave_phase`, i.e. two clocks (twice the speed, and a pinned or paused animation clock does not stop the water). All defaults are unchanged; a game opts in: `setWaveState(?amplitude, ?frequency)` (explicit values, null keeps the formula for that one), `setWaveInertia(seconds)` (exponential follow per update step, so gusts do not pulse the wave height), `setWaveClockFollowsAnimation(true)` (phase 0: the waves run on `u_time` alone, so pause, slow motion, reduced motion and `setAnimationTime()` act on them). Test: `Renderer3DSystemWaveStateTest`.
+
 ### Wind from rain and snow (`Wind::$rainWind`, `Wind::$snowWind`)
 
 `WindSystem` adds `rainWind * Weather::$rainIntensity + snowWind * Weather::$snowIntensity` to the wind's resting intensity (before the storm boost and the gusts). Both default to 0: rain and snow leave the wind alone, as before. Test: `WindSystemTest::testRainAndSnowCarryWindOnlyWhenTheWindSaysSo`.
