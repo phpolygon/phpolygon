@@ -46,19 +46,37 @@ float waterShoreWetness(vec2 xz, float landDistance, float t, float reach, float
 // look: x = width of the edge line, y = spacing of the bands, z = their speed
 // (m/s), w = how far out the bands reach (metres). Grain is wrapped every
 // 256 m so value noise keeps its precision far from the origin.
+//
+// The bands hang on the water: their grain is sampled at a position carried
+// shoreward along the coast normal by the distance the bands have travelled, and
+// their break-up follows the band they belong to (its index, along the coast), so
+// a bright patch moves with its band instead of standing at a world position.
+// The edge line stays at the shore; it pulses, a swash of about 7 s offset along
+// the coast, so the whole line does not flash at once.
 float waterShoreFoam(vec2 xz, float d, float t, vec4 look) {
     if (d > max(look.x, look.w)) {
         return 0.0;
     }
+    // Coast normal (towards the sea) from the distance field, 1 m apart.
+    vec2 n = vec2(waterCoast(xz + vec2(1.0, 0.0)).x - waterCoast(xz - vec2(1.0, 0.0)).x,
+                  waterCoast(xz + vec2(0.0, 1.0)).x - waterCoast(xz - vec2(0.0, 1.0)).x);
+    float nl = length(n);
+    n = nl > 1.0e-3 ? n / nl : vec2(1.0, 0.0);
+    float along = dot(xz, vec2(-n.y, n.x));
+    float travelled = t * look.z;
+
     vec2 g = mod(xz, 256.0);
-    float grain = noise(g * 15.0 + t * 0.3) * 0.5
-                + noise(g * 30.0 - t * 0.5) * 0.3
-                + noise(g * 60.0 + t * 0.8) * 0.2;
-    float line = (1.0 - smoothstep(0.0, look.x, max(d, 0.0))) * smoothstep(0.25, 0.55, grain);
+    float edgeGrain = noise(g * 15.0) * 0.5 + noise(g * 30.0) * 0.3 + noise(g * 60.0) * 0.2;
+    float swash = 0.55 + 0.45 * sin(6.2831853 * t / 7.0 + along * 0.08 + noise(vec2(along * 0.05, 3.0)) * 6.2831853);
+    float line = (1.0 - smoothstep(0.0, look.x, max(d, 0.0))) * smoothstep(0.25, 0.55, edgeGrain) * swash;
+
     // Bands: a constant phase moves toward smaller d as t grows.
-    float phase = fract((d + t * look.z) / look.y);
+    float bandPos = (d + travelled) / look.y;
+    float phase = fract(bandPos);
     float band = smoothstep(0.78, 0.92, phase) * (1.0 - smoothstep(0.92, 1.0, phase));
-    float breakUp = smoothstep(0.35, 0.7, noise(vec2(g.x * 0.35 + g.y * 0.2, d * 0.15 - t * 0.2)));
+    vec2 carried = mod(xz + n * mod(travelled, 256.0), 256.0);
+    float grain = noise(carried * 15.0) * 0.5 + noise(carried * 30.0) * 0.3 + noise(carried * 60.0) * 0.2;
+    float breakUp = smoothstep(0.35, 0.7, noise(vec2(mod(along, 256.0) * 0.35, mod(floor(bandPos), 64.0) * 7.31)));
     float bands = band * breakUp * (1.0 - smoothstep(0.0, look.w, d)) * smoothstep(0.2, 0.5, grain);
     return clamp(max(line, bands), 0.0, 1.0);
 }

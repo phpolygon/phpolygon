@@ -909,7 +909,7 @@ water; a game's proc-mode snippet calls these functions and decides colours and 
 - `WaterShading::register($coast = true, $disturbances = true, $programs = null)` declares the uniforms and registers the library
   `phpolygon_water` (`resources/shaders/source/vio/water/*.glsl`) for the listed programs. Vio family only.
 - Coast (one sampler, `u_water_coast`): `waterCoast(xz)` -> (signed distance to the shoreline in m, > 0 at sea; water depth in m;
-  coverage), `waterShoreFoam(xz, d, t, look)` (edge line plus bands running shoreward), `waterShoreWetness(xz, landDistance, t,
+  coverage), `waterShoreFoam(xz, d, t, look)` (edge line plus bands running shoreward) - the bands carry their grain and break-up with them (sampled at a position moved along the coast normal by the distance the bands travelled, break-up per band index and along-coast position), the edge line pulses with a ~7 s swash offset along the coast; `VioShoreFoamTest`, `waterShoreWetness(xz, landDistance, t,
   reach, runup, period)` (wet band on land, optional swash). Without a coast set it answers open water 10 km out. The data is a
   `CoastTexture`: one or more `CoastField`s baked to RGBA8 (R distance, G depth, B coverage, row 0 = minimum z), `save()`/`load()`
   (JSON header + zlib), `sample()` decodes on the CPU like the sampler. `CoastField::waterline($ground, $level, ...)` counts only
