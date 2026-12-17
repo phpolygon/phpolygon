@@ -116,4 +116,28 @@ class WindSystemTest extends TestCase
 
         $this->assertSame(0, $world->componentCount(Wind::class));
     }
+
+    public function testRainAndSnowCarryWindOnlyWhenTheWindSaysSo(): void
+    {
+        $intensity = static function (float $rainWind, float $snowWind, float $rain, float $snow): float {
+            $world = new World();
+            $world->addSystem(new WindSystem());
+            $w = $world->createEntity();
+            $world->attachComponent($w->id, $weather = new Weather());
+            $weather->rainIntensity = $rain;
+            $weather->snowIntensity = $snow;
+            $e = $world->createEntity();
+            $world->attachComponent($e->id, $wind = new Wind(baseIntensity: 0.5, gustiness: 0.0));
+            $wind->rainWind = $rainWind;
+            $wind->snowWind = $snowWind;
+            $world->update(0.1);
+
+            return $wind->intensity;
+        };
+
+        self::assertEqualsWithDelta(0.5, $intensity(0.0, 0.0, 1.0, 1.0), 1e-9, 'by default rain and snow leave the wind alone');
+        self::assertEqualsWithDelta(0.9, $intensity(0.8, 0.0, 0.5, 0.0), 1e-9, 'half rain adds half of rainWind');
+        self::assertEqualsWithDelta(0.5, $intensity(0.8, 0.0, 0.0, 1.0), 1e-9, 'no rain, no addition');
+        self::assertEqualsWithDelta(0.8, $intensity(0.0, 0.6, 0.0, 0.5), 1e-9, 'snow has its own factor');
+    }
 }

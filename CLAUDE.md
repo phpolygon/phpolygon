@@ -3711,6 +3711,10 @@ that never sent the command are unchanged. Only the vio shaders have these unifo
 them). `VioSkyColorsTest`: a smooth metal ball without cubemap, mean 218.5 with no command and with the day colours, 33.1 with night
 colours, the last command kept in a frame that sends none (RTX 2080, D3D12, 2026-12-16).
 
+### Wind from rain and snow (`Wind::$rainWind`, `Wind::$snowWind`)
+
+`WindSystem` adds `rainWind * Weather::$rainIntensity + snowWind * Weather::$snowIntensity` to the wind's resting intensity (before the storm boost and the gusts). Both default to 0: rain and snow leave the wind alone, as before. Test: `WindSystemTest::testRainAndSnowCarryWindOnlyWhenTheWindSaysSo`.
+
 ### Weather darkness (`Weather::lightDarkness()`)
 
 `Weather::lightDarkness()` (0..1) = max(clamp((cloudCoverage - 0.5) / 0.5) * 0.75, rainIntensity,

@@ -69,6 +69,17 @@ class Wind extends AbstractComponent
     #[Property]
     public float $foliageFadeEnd = 130.0;
 
+    /**
+     * Wind intensity added at full rain ({@see \PHPolygon\Component\Weather::$rainIntensity} 1), scaled by the rain
+     * (WindSystem). 0 = rain does not change the wind (the default).
+     */
+    #[Property]
+    public float $rainWind = 0.0;
+
+    /** The same for snow ({@see \PHPolygon\Component\Weather::$snowIntensity}). */
+    #[Property]
+    public float $snowWind = 0.0;
+
     public function __construct(
         float $baseIntensity = 0.5,
         float $gustiness = 0.3,
