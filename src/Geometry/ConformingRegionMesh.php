@@ -480,9 +480,13 @@ final class ConformingRegionMesh
      * @param callable(float, float): float $ground
      * @return \Closure(float, float, array<string, float>): float
      */
-    public static function onGroundRamped(callable $ground, float $lift, string $field, ?string $slivers = null): \Closure
+    public static function onGroundRamped(callable $ground, float $lift, string $field, ?string $slivers = null, float $endSink = 0.0): \Closure
     {
-        return static fn (float $x, float $z, array $v): float => $ground($x, $z) + $lift * self::liftFactor($v, $field, $slivers);
+        return static function (float $x, float $z, array $v) use ($ground, $lift, $field, $slivers, $endSink): float {
+            $factor = self::liftFactor($v, $field, $slivers);
+
+            return $ground($x, $z) + $lift * $factor - $endSink * (1.0 - $factor);
+        };
     }
 
     /**
@@ -494,14 +498,15 @@ final class ConformingRegionMesh
      * @param callable(float, float): float $ground
      * @return \Closure(float, float, array<string, float>): float
      */
-    public static function hemRamped(callable $ground, string $field, float $lift, float $width, float $sink, string $ramp, ?string $slivers = null): \Closure
+    public static function hemRamped(callable $ground, string $field, float $lift, float $width, float $sink, string $ramp, ?string $slivers = null, float $endSink = 0.0): \Closure
     {
         if ($width <= 0.0) {
             throw new \InvalidArgumentException('ConformingRegionMesh::hemRamped: width must be > 0');
         }
 
-        return static function (float $x, float $z, array $v) use ($ground, $field, $lift, $width, $sink, $ramp, $slivers): float {
-            $top = $lift * self::liftFactor($v, $ramp, $slivers);
+        return static function (float $x, float $z, array $v) use ($ground, $field, $lift, $width, $sink, $ramp, $slivers, $endSink): float {
+            $factor = self::liftFactor($v, $ramp, $slivers);
+            $top = $lift * $factor - $endSink * (1.0 - $factor);
 
             return $ground($x, $z) + $top - ($top + $sink) * self::fraction($v, $field, $width);
         };

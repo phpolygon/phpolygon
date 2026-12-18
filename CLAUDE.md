@@ -3099,6 +3099,12 @@ neighbour: with several `abut()` only those with `closeWedge` get the hem inside
 put `$closeWedge` with `$lap` and `$minWidth`. Measured (`examples/conforming_abut.php`, synthetic): open edges higher
 than 12 mm 4 (25 mm) -> 0. Game use: pass `true` at every `abut()` of `CityPaths::surfaceSet()` /
 `AcademyPathsPrefab` / the harbour bridges; the audit script's wedge edges should then be gone.
+**The end under the neighbour - `ConformingSurfaceSet::abutSink(float $sink)`.** By default the lift fades to 0, so the surface
+ends exactly on the neighbour's ground: coplanar with it over its last centimetres, where the two z-fight (and where a
+millimetre of mismatch between the sampled ground and the neighbour's real mesh shows the neighbour through the paving in a
+ragged line). `abutSink(0.012)` ramps the lift from +lift to -sink over the lap instead (`onGroundRamped()` / `hemRamped()`
+take the same `$endSink`), so the end is tucked 12 mm under the neighbour; the surface meets it along a crossing line and
+nothing is coplanar. Default 0 = bit for bit the flush end (`ConformingSurfaceAbutTest`). Put `$sink` in the `MeshSetCache` key.
 **Cost of a staged family** (one set per district stage, each laying the paving of the stages before it
 again). `mesh()` skips the clip and split work for a cell wholly inside every condition and crossed by no
 split line, rejects pieces on one side of a split line without allocating, and keys vertices by integer:

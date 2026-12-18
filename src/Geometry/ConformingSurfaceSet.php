@@ -66,6 +66,9 @@ final class ConformingSurfaceSet
     /** @var list<array{RegionShape, float, float, bool}> neighbour, lap, minimum width of a remnant outside it, close the wedge edges */
     private array $abuts = [];
 
+    /** How far below the ground the surface ends inside an abutting neighbour (m); 0 = flush (the lift fades to 0). */
+    private float $abutSink = 0.0;
+
     /** @var array<string, float> */
     private array $uvScales = [];
 
@@ -188,6 +191,23 @@ final class ConformingSurfaceSet
         return $this;
     }
 
+    /**
+     * Let the surface end $sink metres BELOW the ground inside an abutting neighbour ({@see abut()}) instead of flush with it:
+     * the lift then ramps from +lift to -sink over the lap, so the end lies hidden under the neighbour's own surface and cannot fight it
+     * (a flush end is coplanar with the neighbour over its last centimetres). 0 (default) keeps the flush end, bit for bit. Part of
+     * a MeshSetCache key like the other abut inputs.
+     */
+    public function abutSink(float $sink): self
+    {
+        if ($sink < 0.0) {
+            throw new \InvalidArgumentException('ConformingSurfaceSet::abutSink: sink must be >= 0');
+        }
+        $this->abutSink = $sink;
+        $this->grid = null;
+
+        return $this;
+    }
+
     /** Keep the shape free of everything. */
     public function cut(RegionShape $shape): self
     {
@@ -242,7 +262,7 @@ final class ConformingSurfaceSet
         $notInlay = $inlayNames !== [] ? [['inlay', -1]] : [];
         $abutting = $this->abuts !== [];
         $top = $abutting
-            ? ConformingRegionMesh::onGroundRamped($g, $this->lift, 'abutn', $slivers ? 'sliv' : null)
+            ? ConformingRegionMesh::onGroundRamped($g, $this->lift, 'abutn', $slivers ? 'sliv' : null, $this->abutSink)
             : ConformingRegionMesh::onGround($g, $this->lift);
         $topCarry = $abutting ? ($slivers ? ['abutn', 'sliv'] : ['abutn']) : [];
         // Hem along the wedge edges: some neighbour asks for it. Its hem field then leaves out only the others.
@@ -290,7 +310,7 @@ final class ConformingSurfaceSet
         // Hems: outside the union, each point to the nearest surface.
         if ($this->hemWidth > 0.0) {
             $hem = $closing
-                ? ConformingRegionMesh::hemRamped($g, 'union', $this->lift, $this->hemWidth, $this->hemSink, 'abutn', $slivers ? 'sliv' : null)
+                ? ConformingRegionMesh::hemRamped($g, 'union', $this->lift, $this->hemWidth, $this->hemSink, 'abutn', $slivers ? 'sliv' : null, $this->abutSink)
                 : ConformingRegionMesh::hem($g, 'union', $this->lift, $this->hemWidth, $this->hemSink);
             $hemCarry = $closing ? ($slivers ? ['union', 'abutn', 'sliv'] : ['union', 'abutn']) : ['union'];
             foreach ($order as $k => $s) {

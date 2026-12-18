@@ -125,6 +125,50 @@ final class ConformingSurfaceAbutTest extends TestCase
         self::assertLessThanOrEqual(self::LIFT + 1e-9, $max);
     }
 
+    public function testAbutSinkEndsTheSurfaceBelowTheNeighbourInsteadOfFlush(): void
+    {
+        $sink = 0.012;
+        $flush = self::points(self::set(true)->build()['main']);
+        $sunk = self::points(self::set(true)->abutSink($sink)->build()['main']);
+        self::assertCount(count($flush), $sunk, 'same topology');
+
+        $deepest = 0.0;
+        $prev = self::LIFT + 1e-9;
+        $row = [];
+        foreach ($sunk as $p) {
+            $dn = self::neighbour()->distance($p[0], $p[2]);
+            if ($dn >= 0.0) {
+                self::assertEqualsWithDelta(self::LIFT, self::lift($p), 1e-9, 'outside the neighbour: the full lift, untouched');
+            }
+            if (abs($dn + self::LAP) < 1e-6) {
+                self::assertEqualsWithDelta(-$sink, self::lift($p), 1e-7, 'at the cut line the end lies $sink under the neighbour ground');
+            }
+            $deepest = min($deepest, self::lift($p));
+            if (abs($p[2]) < 0.26) {
+                $row[] = $p;
+            }
+        }
+        self::assertEqualsWithDelta(-$sink, $deepest, 1e-7);
+        usort($row, static fn (array $a, array $b): int => $a[0] <=> $b[0]);
+        foreach ($row as $p) {
+            self::assertLessThanOrEqual($prev + 1e-9, self::lift($p), 'the lift never rises on the way into the neighbour');
+            $prev = self::lift($p);
+        }
+    }
+
+    public function testAbutSinkZeroIsBitForBitTheFlushEnd(): void
+    {
+        $a = self::points(self::set(true)->build()['main']);
+        $b = self::points(self::set(true)->abutSink(0.0)->build()['main']);
+        self::assertSame($a, $b);
+    }
+
+    public function testAbutSinkRejectsNegative(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        self::set(true)->abutSink(-0.01);
+    }
+
     public function testNoKerbAndNoHemInsideTheNeighbour(): void
     {
         $abut = self::set(true)->build();
