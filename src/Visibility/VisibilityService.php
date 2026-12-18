@@ -246,6 +246,35 @@ final class VisibilityService
     }
 
     /**
+     * Makes sure the classification belongs to THIS camera, for a caller that only needs the view
+     * (a frustum test against the camera, e.g. {@see \PHPolygon\System\LightConeSystem::cones()})
+     * and does not know the frame's fog cap or sun. When the memo already holds exactly this
+     * camera (same matrix instances) the frame's fog and sun are kept, so the call is a memo hit
+     * - or, if the index changed since, a reclassification that still carries them. Calling
+     * {@see beginFrame()} here with its defaults would classify without fog and sun and make the
+     * next full caller of the frame classify again: two extra classifications per frame.
+     * For any other camera this is exactly beginFrame($view, $projection).
+     */
+    public function beginFrameForView(?Mat4 $view, ?Mat4 $projection): void
+    {
+        if (!$this->hasViewMemo || $this->memoView !== $view || $this->memoProjection !== $projection) {
+            $this->beginFrame($view, $projection);
+            return;
+        }
+        $light = $this->hasCasterMemo && $this->memoLightX !== null && $this->memoLightY !== null && $this->memoLightZ !== null
+            ? new Vec3($this->memoLightX, $this->memoLightY, $this->memoLightZ)
+            : null;
+        $this->beginFrame(
+            $view,
+            $projection,
+            $light,
+            $this->memoFogFar,
+            $this->memoCasterOrthoSize,
+            $this->memoCasterResolution,
+        );
+    }
+
+    /**
      * Derives beginFrame()'s inputs from a frame's command list and world:
      * the most recently queued {@see SetCamera} and {@see SetFog}, and the
      * direction of the first lit DirectionalLight (one sun drives shadows,

@@ -63,7 +63,7 @@ class LightConeSystem extends AbstractSystem
     {
         $eye = ScreenProjection::cameraPosition($camera->viewMatrix);
         $visibility = VisibilityService::forWorld($world);
-        $visibility->beginFrame($camera->viewMatrix, $camera->projectionMatrix);
+        $visibility->beginFrameForView($camera->viewMatrix, $camera->projectionMatrix);
         $found = [];
         foreach ($world->query(LightCone::class, SpotLight::class, Transform3D::class) as $entity) {
             $cone = $entity->get(LightCone::class);

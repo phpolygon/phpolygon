@@ -146,6 +146,9 @@ class Transform3DSystem extends AbstractSystem
     /** World::dormancyVersion() the parked set was last scanned at. */
     private int $scannedDormancyVersion = -1;
 
+    /** World::dormancyVersion() the stale-dormant set was last scanned at (-1 = scan on the next tick). */
+    private int $staleScannedVersion = -1;
+
     /** Ticks left before the parked set may be scanned again. */
     private int $rescanCooldown = 0;
 
@@ -170,6 +173,16 @@ class Transform3DSystem extends AbstractSystem
      */
     private array $movedSinceDrain = [];
 
+    /**
+     * Work counters of the LAST update() call, see {@see tickStats()}.
+     *
+     * @var array<string, int>
+     */
+    private array $tick = [];
+
+    /** @var array<string, int> sums over every update() call since construction / {@see resetTickTotals()} */
+    private array $tickTotals = ['ticks' => 0];
+
     public function __construct()
     {
         $this->dirtyQueue = new TransformDirtyQueue();
@@ -185,34 +198,55 @@ class Transform3DSystem extends AbstractSystem
     {
         $this->bindToWorld($world);
         $this->movedThisTick = [];
+        $this->tick = ['hooked' => 0, 'permanent' => 0, 'woken' => 0, 'sampled' => 0, 'caught' => 0, 'stale' => 0, 'staleScanned' => 0, 'roots' => 0, 'visited' => 0, 'rebuilt' => 0];
 
         // Hook-driven changes since the last tick, plus anything a hook
         // can't see on its own.
         $dirty = $this->dirtyQueue->drain();
+        $this->tick['hooked'] = count($dirty);
 
         // Caught before: always re-verified, isDirty() inside updateHierarchy()
         // still decides whether a rebuild actually happens.
         foreach ($this->permanentlyActive as $id => $_) {
             $dirty[$id] = true;
         }
+        $this->tick['permanent'] = count($this->permanentlyActive);
 
         // Woken sleepers rejoin the resting set, checked right away.
         foreach ($this->rejoinWoken($world, $dirty) as $id) {
             $dirty[$id] = true;
+            $this->tick['woken']++;
         }
-
         // 1/32 of the resting set, brute-force compared - catches in-place
         // Vec3/Quaternion writes the hooks above never saw.
         foreach ($this->sampleSafetyNet($world, $dirty) as $id) {
             $dirty[$id] = true;
+            $this->tick['caught']++;
         }
-
         // Dormant entities that woke up since they were marked stale (their
         // own change, or an ancestor's, while asleep) - the only other way
         // an entity needs attention without a hook firing on it this tick.
-        foreach ($this->staleDormant as $id => $_) {
-            if ($world->isAlive($id) && !$world->isDormant($id)) {
-                $dirty[$id] = true;
+        // An entity enters $staleDormant while asleep and can only wake
+        // through World::setEntityDormant(), which bumps dormancyVersion():
+        // the set is looked at again only then (or while an awake leftover
+        // is still waiting), not every tick - it holds one entry per
+        // dormant entity that ever moved, tens of thousands in a streamed
+        // world, and walking it every tick was most of this system's cost.
+        if ($this->staleDormant !== []) {
+            $version = $world->dormancyVersion();
+            if ($version !== $this->staleScannedVersion) {
+                $awakeLeft = false;
+                $this->tick['staleScanned'] = count($this->staleDormant);
+                foreach ($this->staleDormant as $id => $_) {
+                    if ($world->isAlive($id) && !$world->isDormant($id)) {
+                        $dirty[$id] = true;
+                        $this->tick['stale']++;
+                        $awakeLeft = true;
+                    }
+                }
+                // An awake entry the walk below did not consume (its dormant
+                // ancestor was in the set) is looked at again next tick.
+                $this->staleScannedVersion = $awakeLeft ? -1 : $version;
             }
         }
 
@@ -239,8 +273,42 @@ class Transform3DSystem extends AbstractSystem
                 $this->staleDormant[$id] = true;
                 continue;
             }
+            $this->tick['roots']++;
             $this->updateHierarchy($world, $id, $transform, parentDirty: false);
         }
+        foreach ($this->tick as $key => $n) {
+            $this->tickTotals[$key] = ($this->tickTotals[$key] ?? 0) + $n;
+        }
+        $this->tickTotals['ticks']++;
+    }
+
+    /**
+     * What the last update() did: ids drained from the dirty queue (`hooked`), permanently active ids re-added,
+     * woken sleepers, ids the safety-net sample compared (`sampled`) and caught, stale sleepers, top-level
+     * entities actually processed (`roots`), transforms visited by the hierarchy walk (`visited`) and world
+     * matrices rebuilt (`rebuilt`). For diagnostics and benchmarks.
+     *
+     * @return array<string, int>
+     */
+    public function tickStats(): array
+    {
+        return $this->tick;
+    }
+
+    /**
+     * The same counters summed over every update() since construction or the last {@see resetTickTotals()}
+     * (key `ticks` = number of update() calls).
+     *
+     * @return array<string, int>
+     */
+    public function tickTotals(): array
+    {
+        return $this->tickTotals;
+    }
+
+    public function resetTickTotals(): void
+    {
+        $this->tickTotals = ['ticks' => 0];
     }
 
     /**
@@ -297,6 +365,7 @@ class Transform3DSystem extends AbstractSystem
     {
         $this->cache = [];
         $this->staleDormant = [];
+        $this->staleScannedVersion = -1;
         $this->restingList = [];
         $this->restingPos = [];
         $this->restingCursor = 0;
@@ -329,6 +398,7 @@ class Transform3DSystem extends AbstractSystem
         }
         $this->boundWorld = $world;
         $this->scannedDormancyVersion = -1;
+        $this->staleScannedVersion = -1;
 
         $queue = $this->dirtyQueue;
         $world->observe(
@@ -435,6 +505,7 @@ class Transform3DSystem extends AbstractSystem
                 $this->restingCursor = $slot;
                 continue;
             }
+            $this->tick['sampled']++;
             if ($this->catchInPlaceWrite($world, $id, $alreadyDirty)) {
                 $caught[] = $id;
             }
@@ -554,9 +625,11 @@ class Transform3DSystem extends AbstractSystem
             unset($this->staleDormant[$entityId]);
             $parentDirty = true;
         }
+        $this->tick['visited']++;
         $dirty = $parentDirty || $this->isDirty($entityId, $transform);
 
         if ($dirty) {
+            $this->tick['rebuilt']++;
             if ($transform->parentEntityId === null) {
                 $transform->worldMatrix = $transform->getLocalMatrix();
             } else {

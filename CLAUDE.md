@@ -1199,6 +1199,15 @@ Dormant entities are not sampled (`Transform3DSystemDormantSamplingTest`): a sle
 parked; after `World::dormancyVersion()` changes it rejoins and is compared at once. The parked set is scanned
 at most every 8 ticks. `PHPOLYGON_PERF_DORMANT_SAMPLING=0` keeps sleepers in the sampled set.
 
+The stale-dormant set (a sleeper that was written to, or whose ancestor moved, while asleep - one entry per such entity,
+tens of thousands in a streamed world) is looked at again only when `World::dormancyVersion()` changed (an entity can leave the
+set only by waking), not every tick (`Transform3DSystemStaleScanTest`). Walking it every tick was nearly all of the 11.3 ms a frame
+the system cost in a streamed island scene (measured 2026-12-18, RTX 2080 / D3D12, phase timers inside update()); with it gone the
+system needs 0.3 ms there (`benchmarks/transform-dormant-stale.php`: 30,000 entities, 20,000 sleepers, 100 movers: 2.97 -> 0.59 ms
+per tick, median of 3 runs). `Transform3DSystem::tickStats()` / `tickTotals()` / `resetTickTotals()` expose what a tick did
+(`hooked` drained from the dirty queue, `sampled`/`caught` by the safety net, `woken`, `stale`/`staleScanned`, `roots`,
+`visited` by the hierarchy walk, `rebuilt` matrices) - the first thing to read when the system looks expensive.
+
 New API: `World::observe(class, onAttach, onDetach)` for incremental per-component-class indexes
 (fires from `attachComponent()`/`detachComponent()` AND from `destroyEntity()`'s/`clear()`'s own
 teardown, so an observer never misses a component leaving); `Transform3DSystem::movedThisTick():
@@ -1265,7 +1274,11 @@ matrices itself rather than deriving from a command list. Registration order no 
 convention, see `Transform3DSystem`'s worldMatrix identity trick - plus fog-far, light direction and
 `SpatialIndex::version()`, a counter bumped on every `register()`/`remove()`), so the FIRST caller each
 frame does the real classification and every later caller with the same inputs is a no-op
-(`VisibilityService::memoStats()`: `viewHits`/`viewMisses`/`casterHits`/`casterMisses`). The six systems
+(`VisibilityService::memoStats()`: `viewHits`/`viewMisses`/`casterHits`/`casterMisses`). A caller that knows only
+the camera calls `beginFrameForView()` (`LightConeSystem::cones()` does): for the camera the memo already holds it keeps the
+frame's fog cap and sun, so it is a hit instead of a classification without fog that the next full caller had to undo
+(measured 2026-12-18 in a streamed island scene: 3 real classifications per frame at ~4.7 ms each, now 1;
+`VisibilityOncePerFrameTest`). The six systems
 the plan's "Ist-Zustand" named as each computing its own frustum (`Renderer3DSystem`, `ParticleSystem`,
 `LightConeSystem`, `FoliageInstanceSystem`, `GrassSystem`, `Motion/MotionView.php`) now all go through
 `VisibilityService::testSphere()`/`sees()` instead - `MotionView` holds a `PHPolygon\Rendering\ViewVolume`
