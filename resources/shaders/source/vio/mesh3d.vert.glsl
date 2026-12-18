@@ -55,6 +55,8 @@ uniform vec4  u_grass_trail[16]; // footprints: x, z, floor(radius cm) + strengt
 uniform mat4 u_light_space_matrix;
 // Fur shells (shader plan 10.2, Material::$furLength): shell height 0..1, strand length (m), unused, on.
 uniform vec4 u_fur;
+// Decal depth offset (Material::$depthBias): clip-space z per w, negative = nearer. 0 for almost every material.
+uniform float u_depth_bias;
 // Spectral ocean (shader plan 10.2, Material::$oceanTexture): tile size (m), amplitude (m), loop (s), on.
 uniform vec4  u_ocean;
 uniform float u_ocean_chop;
@@ -498,6 +500,7 @@ void main() {
     v_instance_tint = instanceTint(model);
     v_lightSpacePos = u_light_space_matrix * worldPos;
     gl_Position = u_projection * u_view * worldPos;
+    gl_Position.z += u_depth_bias * gl_Position.w;
 
 #ifdef PHPOLYGON_MOTION
     mat4 prevModel = (u_has_prev == 1 && u_use_instancing == 0) ? u_prev_model : model;

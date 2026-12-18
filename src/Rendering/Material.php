@@ -633,7 +633,25 @@ class Material
         public readonly ?SurfaceVariation $surfaceVariation = null,
         /** The emission changing over time (null = steady, the default): see {@see EmissionFlicker}. Vio mesh shader only. */
         public readonly ?EmissionFlicker $emissionFlicker = null,
+        /**
+         * Decal depth offset in depth-buffer steps (the smallest difference the 24-bit depth can tell apart); negative
+         * draws the surface NEARER than a coplanar one, positive farther, 0 = none (the default). Meant for decal-like
+         * surfaces that lie a few centimetres over another one (paving over ground, inlays over paving, markings): a
+         * fixed lift of centimetres stops separating them with distance, because one depth step grows with the square
+         * of the distance (about 0.5 mm at 50 m, 2 mm at 100 m, 18 mm at 300 m for a 0.3 m near plane). The offset
+         * is in steps, so it stays invisible close up (a fraction of a millimetre) and grows with the distance, exactly
+         * as the problem does. Applied to the vertex stage, so the prepass, the opaque pass and the depth twin of a
+         * material agree; leave it 0 on anything that must keep its true depth (water, glass, volumes). A material
+         * with an offset is not drawn on the mesh-shader path (it takes the classic vertex path, which honours it).
+         */
+        public readonly float $depthBias = 0.0,
     ) {}
+
+    /** This material with a decal depth offset in depth steps, see {@see $depthBias}; negative = nearer. */
+    public function withDepthBias(float $steps): self
+    {
+        return $this->derive(['depthBias' => max(-64.0, min(64.0, $steps))]);
+    }
 
     /** This material with its emission pulsing, blinking or flickering, see {@see EmissionFlicker}; null stops it. */
     public function withEmissionFlicker(?EmissionFlicker $flicker): self
@@ -1088,6 +1106,7 @@ class Material
             patternWorldScale: $this->patternWorldScale,
             surfaceVariation: $this->surfaceVariation,
             emissionFlicker: $this->emissionFlicker,
+            depthBias: $this->depthBias,
             weathering: $this->weathering,
             glass: $this->glass,
             glassDirt: $this->glassDirt,

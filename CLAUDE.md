@@ -6507,7 +6507,8 @@ to the v0.105.0-kit base on both backends), everything opt-in.
 - NOT done: reflection of the street/buildings on glass (needs SSR or probes on transparents), a wall-wetness splash zone near the ground, edge wear from true convexity (the curvature test is sign-less),
   interior rooms with their own window light spilling onto the street.
 
-Merged with the persistent instance buffers (elease/v0.105.0-rc): every shadow draw tuple carries the first instance in slot 5, so cascade culling, the VAT shadow draws and the static cache draw buffer-backed batches too. Not covered yet: DrawMeshInstanced::fromInstanceBuffer() and InstanceBufferSink::drawCommand() take no shadowOnly/shadowStatic/shadowMaxDistance/shadowClass (set them via 
+Merged with the persistent instance buffers (
+elease/v0.105.0-rc): every shadow draw tuple carries the first instance in slot 5, so cascade culling, the VAT shadow draws and the static cache draw buffer-backed batches too. Not covered yet: DrawMeshInstanced::fromInstanceBuffer() and InstanceBufferSink::drawCommand() take no shadowOnly/shadowStatic/shadowMaxDistance/shadowClass (set them via 
 ew DrawMeshInstanced(...) named arguments), and static cache or multiview together with persistent buffers has no test of its own.
 
 ### Sun shadow cascades (branch `feat/shadow-cascades`, 2026-11-14): layout, per-cascade culling, caster flags, VAT, static cache, multiview
@@ -7011,6 +7012,26 @@ the same function in the shading pass and the `#pzf` twin of the fade prepass).
 - **Not covered**, as for the single-range fades: shadow and G-buffer passes ignore the fade.
 - Tests: `MaterialFadeBandTest` (data), `VioFadeBandTest` (three levels share out the pixels of a floor: forward, MRT, Lite,
   instanced, overlapping ranges, fade prepass).
+
+### Decal depth offset (`Material::$depthBias`, `withDepthBias()`)
+
+A surface that lies a few centimetres over another one (paving over ground, inlay over paving, marking over road) stops
+being separable with distance: one step of the 24-bit depth grows with z^2 (`z^2 / (near * 2^24)`: about 0.5 mm at 50 m,
+2 mm at 100 m, 18 mm at 300 m, 50 mm at 500 m for near = 0.3), so a fixed lift of 2.5 cm fights from about 300 m on (viewed
+from high up, or far, the paving shows hatching). `depthBias` is an offset in depth STEPS, negative = nearer: invisible
+close up (a fraction of a millimetre), growing with the distance exactly as the problem does.
+
+- **How:** the vertex stage of `mesh3d.vert` adds `u_depth_bias * w` to the clip z (`u_depth_bias = steps * 2^-23`, one
+  24-bit step of the -1..1 range). The prepass twin compiles from the same vertex source and the uniform comes with the
+  material's other static uniforms, so prepass, opaque pass and MRT agree (a prepass with a bias on one side only would
+  break the LEQUAL ordering). Shadow passes are untouched; php-vio's pipeline `depth_bias` is not used (it would need a
+  pipeline variant per bias and the same value in the prepass pipeline).
+- **Clamped** to +-64 steps. A material with a non-zero bias is not eligible for the mesh-shader path (it takes the classic
+  vertex path). Leave it 0 on anything that must keep its true depth (water, glass, volumes, soft particles).
+- **Layering:** give each decal layer a few steps more than the one below (ground 0, paving -3, inlay -6 ...), so layers
+  separate from each other too; an offset does not change which surface is geometrically on top, only breaks ties.
+- Tests: `MaterialDepthBiasTest` (data), `VioDepthBiasTest` (coplanar decal and ground over 10 .. 810 m, from eye height and
+  from 60 m up; plain, prepass, instanced; a control without the offset).
 
 ### CPU submit of the 3D renderer - kill switches and sections (`VioRenderer3D`, branch `perf/renderer-submit`)
 

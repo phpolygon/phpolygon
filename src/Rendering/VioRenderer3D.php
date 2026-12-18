@@ -13447,6 +13447,9 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
      * @param array<string, float|array<float>> $procParams
      * @return array<string, mixed>
      */
+    /** Clip-space z (per w) of one 24-bit depth step. */
+    private const float DEPTH_STEP_CLIP = 1.1920928955078125E-7;
+
     private function staticMaterialUniforms(Material $material, string $materialId, array $procParams): array
     {
         // Grass blades shade through their own branch, never a game's proc mode.
@@ -13505,6 +13508,8 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             'u_material_look'       => [$material->sheen, $material->brushed, $material->glitter],
             'u_fade_range'          => [$material->fadeDistance[0], $material->fadeDistance[1]],
             'u_fade_far'            => [$material->fadeFarDistance[0], $material->fadeFarDistance[1]],
+            // Decal depth offset: depth steps -> clip-space z per w (one 24-bit step is 2^-23 of the -1..1 range, the same on every backend).
+            'u_depth_bias'          => $material->depthBias * self::DEPTH_STEP_CLIP,
             'u_figure_look'         => [$material->rimLight, $material->hairShine],
             'u_refract'             => [$material->refraction, $material->frost],
             'u_particle_tint'       => $material->particleTint ? 1.0 : 0.0,
@@ -14373,7 +14378,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
 
     private function meshletEligibleUncached(DrawMeshInstanced $cmd, Material $material, string $materialId): bool
     {
-        if ($cmd->storageBuffer !== null || $material->vatTexture !== null || $material->oceanTexture !== null || $material->tessellation > 0.0 || self::needsCutout($material) || ($cmd->albedoTextures !== [] && !$this->bindlessBuilt)) {
+        if ($cmd->storageBuffer !== null || $material->vatTexture !== null || $material->oceanTexture !== null || $material->tessellation > 0.0 || $material->depthBias !== 0.0 || self::needsCutout($material) || ($cmd->albedoTextures !== [] && !$this->bindlessBuilt)) {
             return false;
         }
         if ($this->variantsThisFrame && !$material->grass) {
