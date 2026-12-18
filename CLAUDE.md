@@ -2863,6 +2863,13 @@ bulge), shoes, bottles, handles; turn it with a transform to loft along X/Z.
 `MeshData::mirrored(axis)` reflects a mesh and reverses the winding — a left part from
 a right one without the mesh turning inside out.
 
+**Latitude zone of a sphere – `SphereZoneMesh`.** `SphereZoneMesh::generate(radius, latFrom, latTo, rows, segments, offset = 0.0)`
+builds the band between two latitudes (radians, 0 = equator, +PI/2 = +Y pole; either order) as a surface to paint on.
+`offset` lifts it outward along the sphere normals. UVs: `u = 1 - j / segments` (text painted on the zone reads
+left to right, not mirrored, seen from outside), `v = row / rows` (0 at `latFrom`). Normals outward, winding CCW from
+outside (no back faces), seam column duplicated with identical positions. A pole row collapses to a point and its
+degenerate triangles are left out (`segments` fewer per pole). Pure and deterministic.
+
 **Bent and fused organic shapes (`TubeLoftMesh`, `Implicit\*`, `MeshDecimator`, `Hand\HandMesh`).**
 - `TubeLoftMesh::generate(list<TubeStation>, Vec3 $up, segments, capStart, capEnd, capSteps)`:
   the bent counterpart of `EllipseLoftMesh`. Every `TubeStation(center, sidePos, sideNeg, up,
