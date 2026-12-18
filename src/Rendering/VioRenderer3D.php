@@ -13440,6 +13440,9 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         }
     }
 
+    /** Clip-space z (per w) of one 24-bit depth step. */
+    private const float DEPTH_STEP_CLIP = 1.1920928955078125E-7;
+
     /**
      * The uniforms of a material that only depend on it, its id, the settings and the
      * proc-mode parameters ({@see applyMaterialUniforms()} caches them).
@@ -13447,9 +13450,6 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
      * @param array<string, float|array<float>> $procParams
      * @return array<string, mixed>
      */
-    /** Clip-space z (per w) of one 24-bit depth step. */
-    private const float DEPTH_STEP_CLIP = 1.1920928955078125E-7;
-
     private function staticMaterialUniforms(Material $material, string $materialId, array $procParams): array
     {
         // Grass blades shade through their own branch, never a game's proc mode.
