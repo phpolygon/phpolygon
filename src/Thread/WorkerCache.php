@@ -55,6 +55,12 @@ final class WorkerCache
         return $this->values[$key] = $factory();
     }
 
+    /** The value stored under $key, null when this thread has none. */
+    public function get(string $key): mixed
+    {
+        return $this->values[$key] ?? null;
+    }
+
     public function has(string $key): bool
     {
         return array_key_exists($key, $this->values);

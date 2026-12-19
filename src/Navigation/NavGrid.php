@@ -42,14 +42,16 @@ final class NavGrid
      * @var list<array<int, true>>
      */
     private array $regions = [];
+
+    private int $revision = 0;
     public readonly int $columns;
     public readonly int $rows;
 
     public function __construct(
         public readonly float $minX,
         public readonly float $minZ,
-        float $maxX,
-        float $maxZ,
+        private readonly float $maxX,
+        private readonly float $maxZ,
         public readonly float $cellSize = 0.5,
         public readonly float $floorY = 0.0,
     ) {
@@ -110,12 +112,47 @@ final class NavGrid
         $firstRow = max(0, (int) ceil(($minZ - $this->minZ) / $this->cellSize - 0.5));
         $lastRow = min($this->rows - 1, (int) floor(($maxZ - $this->minZ) / $this->cellSize - 0.5));
 
+        $changed = false;
         for ($row = $firstRow; $row <= $lastRow; $row++) {
             for ($column = $firstColumn; $column <= $lastColumn; $column++) {
-                $this->walls[$this->index($column, $row)] = "\1";
+                $cell = $this->index($column, $row);
+                if ($this->walls[$cell] === "\0") {
+                    $this->walls[$cell] = "\1";
+                    $changed = true;
+                }
             }
         }
-        $this->regions = [];
+        if ($changed) {
+            $this->revision++;
+            $this->regions = [];
+        }
+    }
+
+    /** Counts the changes of the blocked cells, so a holder of a {@see snapshot()} knows when it is stale. */
+    public function revision(): int
+    {
+        return $this->revision;
+    }
+
+    /**
+     * The grid as plain values, for {@see fromSnapshot()} in another thread.
+     *
+     * @return array{float, float, float, float, float, float, string, int}
+     */
+    public function snapshot(): array
+    {
+        return [$this->minX, $this->minZ, $this->maxX, $this->maxZ, $this->cellSize, $this->floorY, $this->walls, $this->revision];
+    }
+
+    /** @param array{float, float, float, float, float, float, string, int} $snapshot */
+    public static function fromSnapshot(array $snapshot): self
+    {
+        [$minX, $minZ, $maxX, $maxZ, $cellSize, $floorY, $walls, $revision] = $snapshot;
+        $grid = new self($minX, $minZ, $maxX, $maxZ, $cellSize, $floorY);
+        $grid->walls = $walls;
+        $grid->revision = $revision;
+
+        return $grid;
     }
     public function isWalkable(Vec3 $position): bool
     {
