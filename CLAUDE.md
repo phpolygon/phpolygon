@@ -2525,6 +2525,11 @@ $paths->flush();                                      // optional: workers start
   the World. A newer request of a key replaces the older; `cancel($key)` drops it. Keys that look like integers
   come back as `int` array keys.
 - One `AsyncJobPool` of one worker each; `shutdown()` stops them (also on destruction).
+- Measured 2026-12-19 (192 x 192 m, 0.5 m cells, 100 requesters, 8 workers, PHP 8.5.12 CLI without JIT, 16 logical
+  cores with other work running, medians of 3 runs): main-thread time per tick inline -> threaded, mean 1.95 ->
+  0.98 ms (p99 11 -> 4) at 3 answers per tick, 25.6 -> 1.8 ms (p99 85 -> 8.5) at 50 per tick. `start()` 175-200 ms;
+  a `flush()` to all workers about 1.2 ms, 2.4 ms when the grid changed. Handing a worker a job costs this
+  thread about 0.15-0.3 ms, so threading does not pay for one short search a tick.
 ### Shooter combat — intent, line of sight, malfunctions, melee
 
 All opt-in, fixed 60 Hz ticks. Tests: `tests/System/ShooterCombatTest.php`.

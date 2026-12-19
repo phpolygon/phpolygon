@@ -76,6 +76,7 @@ for ($i = 0; $i < 40; $i++) {
 sort($flush['same']);
 sort($flush['changed']);
 
+$before = $service->stats();
 $wait = array_fill(0, 100, 0);
 $next = 0;
 $times = [];
@@ -100,6 +101,8 @@ for ($tick = 0; $tick < $ticks + 60; $tick++) {
     }
 }
 $stats = $service->stats();
+$stats['waits'] -= $before['waits'];
+$stats['waitNanoseconds'] -= $before['waitNanoseconds'];
 sort($times);
 printf(
     "workers %d (%s), repath %d: per tick mean %.3f ms, median %.3f, p99 %.3f, max %.3f | %.1f answers/tick | waits %d (%.1f ms), fallbacks %d | start %.1f ms, flush of 16 requests %.2f ms, with a changed grid %.2f ms\n",
