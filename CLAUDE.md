@@ -2493,6 +2493,11 @@ All opt-in, fixed 60 Hz ticks. Tests: `tests/System/ShooterCombatTest.php`.
 - `Perception` + `PerceptionSystem`: alerted by sight, proximity, damage, opposing shots
   (`Weapon::$noiseRadius`) and allies' calls, which are not passed on. Behaviour stays with the
   game. Tests: `tests/System/PerceptionSystemTest.php`.
+- `SquadMember` + `SquadSystem`: AI companions that follow their leader in formation, go to an
+  ordered point or hold (`SquadSystem::order()`), and with `weaponsFree` shoot the nearest visible
+  opponent with a deterministic `accuracy`. Run it before `NavigationSystem` and `WeaponSystem`.
+- `Health::$costsLife` off: the death of a player-team companion costs no life and does not end the
+  run. Tests: `tests/System/SquadSystemTest.php`.
 
 ### Pose clips — forward-kinematics figure animation (`PHPolygon\Animation` + `PosePlayer`)
 

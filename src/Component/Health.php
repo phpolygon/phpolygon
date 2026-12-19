@@ -59,6 +59,13 @@ class Health extends AbstractComponent
     #[Property]
     public float $contactDamage;
 
+    /**
+     * Whether the death of a player-team combatant costs the run a life. Off for
+     * companions: they stay down and the run goes on.
+     */
+    #[Property]
+    public bool $costsLife;
+
     // --- runtime state ---
 
     #[Hidden]
@@ -78,7 +85,9 @@ class Health extends AbstractComponent
         bool $despawnOnDeath = true,
         float $contactRadius = 1.0,
         float $contactDamage = 0.0,
+        bool $costsLife = true,
     ) {
+        $this->costsLife = $costsLife;
         $this->maxHp = max(1, $maxHp);
         $this->team = $team;
         $this->invulnFrames = max(0, $invulnFrames);

@@ -130,7 +130,7 @@ class DamageSystem extends AbstractSystem
             return;
         }
 
-        if ($h->team === Team::Player) {
+        if ($h->team === Team::Player && $h->costsLife) {
             if ($state !== null) {
                 $state->lives--;
                 $state->score = max(0, $state->score - $state->deathPenalty);
