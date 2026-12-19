@@ -2486,9 +2486,12 @@ bench: `benchmarks/micro/System/NavGridPathBench.php`.
 - **Unreachable goals:** a search past 1024 expanded cells flood-fills from the goal (doubling); a walled-in
   goal is refused after that. Walked components are remembered until the next `blockArea()`.
 - Measured 2026-12-19 against v0.177.1 (192 x 192 m, 0.5 m cells, ~100 rectangles, no line of sight, PHP 8.5.12
-  CLI without JIT, median of 5 alternating runs, mean per call over 200 queries): 10 m 0.69 -> 0.22 ms median,
-  30 m 3.84 -> 1.12 ms, 80 m 21.2 -> 3.7 ms, sealed goal 760 -> 0.19 ms (first one 4 ms). Paths are 0.1-0.7 %
-  longer in total than with every cell tried (single paths -5 % to +7 %).
+  CLI without JIT, median of 5 alternating runs, mean time per call): 10 m 0.85 -> 0.33 ms, 30 m 3.84 -> 1.12 ms,
+  80 m 21.2 -> 3.7 ms (200 queries each, worst 80 m query 53 -> 25 ms); goal in a sealed 8 m pocket 762 -> 0.19 ms
+  (40 queries, the first 4 ms). A goal beyond a wall across the whole map still floods once: 260 -> 180 ms, later
+  calls 0.1 ms, until the next `blockArea()`.
+- Paths are not the same waypoints as before: 0.1-0.7 % longer in total than with every cell tried (single
+  paths -5 % to +7 %).
 
 ### Shooter combat — intent, line of sight, malfunctions, melee
 
