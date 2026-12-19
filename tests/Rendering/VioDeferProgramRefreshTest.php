@@ -11,6 +11,7 @@ use PHPolygon\Geometry\BoxMesh;
 use PHPolygon\Geometry\MeshRegistry;
 use PHPolygon\Math\Mat4;
 use PHPolygon\Rendering\Command\DrawMesh;
+use PHPolygon\Rendering\GraphicsSettings;
 use PHPolygon\Rendering\Material;
 use PHPolygon\Rendering\MaterialRegistry;
 use PHPolygon\Rendering\ProcModeShaderRegistry;
@@ -175,6 +176,56 @@ final class VioDeferProgramRefreshTest extends TestCase
             self::assertNotEmpty($renderer->shaderCompileTimings());
             $restore();
             self::assertTrue($deferred->getValue($renderer));
+        } finally {
+            vio_destroy($ctx);
+        }
+    }
+
+    public function testASettingCompiledIntoTheProgramsIsRebuiltInStepsWhileDeferred(): void
+    {
+        $ctx = $this->context();
+        try {
+            $renderer = new VioRenderer3D($ctx, 32, 32);
+            $renderer->warmShaders();
+            $settings = new GraphicsSettings();
+            $renderer->deferProgramRefresh(true);
+            $renderer->applySettings($settings->with(bindlessMaterials: !$settings->bindlessMaterials));
+            $before = count($renderer->shaderCompileTimings());
+
+            // A deferred frame leaves the whole rebuild alone: the window keeps answering.
+            $renderer->beginFrame();
+            $renderer->endFrame();
+            self::assertCount($before, $renderer->shaderCompileTimings(), 'a deferred frame compiles nothing');
+
+            $steps = iterator_to_array($renderer->warmMaterialPrograms(), false);
+            self::assertGreaterThan(5, count(array_keys(array_map(static fn($s) => $s->program, $steps), 'base', true)), 'one step per base program');
+            self::assertGreaterThan($before, count($renderer->shaderCompileTimings()));
+
+            // Nothing left for the first normal frame.
+            $renderer->deferProgramRefresh(false);
+            $compiled = count($renderer->shaderCompileTimings());
+            $renderer->beginFrame();
+            $renderer->endFrame();
+            self::assertCount($compiled, $renderer->shaderCompileTimings(), 'nothing left for the first frame');
+        } finally {
+            vio_destroy($ctx);
+        }
+    }
+
+    public function testASettingCompiledIntoTheProgramsStillRebuildsInTheFrameWithoutTheOption(): void
+    {
+        $ctx = $this->context();
+        try {
+            $renderer = new VioRenderer3D($ctx, 32, 32);
+            $renderer->warmShaders();
+            $settings = new GraphicsSettings();
+            $renderer->applySettings($settings->with(bindlessMaterials: !$settings->bindlessMaterials));
+            $before = count($renderer->shaderCompileTimings());
+
+            $renderer->beginFrame();
+            $renderer->endFrame();
+
+            self::assertGreaterThan($before, count($renderer->shaderCompileTimings()), 'the default behaviour is unchanged');
         } finally {
             vio_destroy($ctx);
         }

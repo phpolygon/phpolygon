@@ -1822,6 +1822,27 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
     }
 
     /**
+     * Drop every program and pipeline so the next warm compiles them anew. Everything
+     * that remembers "this program is built" goes with them.
+     */
+    private function dropAllPrograms(): void
+    {
+        $this->dropMeshPrograms();
+        $this->pendingRebuild = null;
+        $this->shaderCache = [];
+        $this->pipelineCache = [];
+        $this->programSources = [];
+        $this->fullscreenPassState = [];
+        $this->ssgiShadersReady = null;
+        $this->shadersWarmed = false;
+        $this->postProgramsPending = true;
+        $this->resetDrawStateCache();
+    }
+
+    /** The programs were dropped and the post programs (constructor-built) are not back yet. */
+    private bool $postProgramsPending = false;
+
+    /**
      * Perform any deferred render-target release/realloc requested by
      * applySettings(). Runs at the START of beginFrame(), BEFORE vio_begin()
      * opens the next frame's command list and before anything is bound — the
@@ -1841,27 +1862,27 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             $this->pointShadowArrayLayers = 0;
             $this->pointShadowPlanner?->invalidate();
         }
-        if ($this->shaderRebuild) {
+        // While the game defers program refreshes it drives the rebuild itself, one program
+        // per step (warmMaterialPrograms()): the window must keep answering, and a cold
+        // shader cache makes this one frame last minutes.
+        if ($this->shaderRebuild && !$this->programRefreshDeferred) {
             // A setting compiled into the programs changed (bindless materials, ray
             // query): drop every program and pipeline and compile anew. The lazily
             // built ones (variants, twins, MRT) follow on first use.
             $this->shaderRebuild = false;
-            // Everything that remembers "this program is built" goes with the programs.
-            $this->dropMeshPrograms();
-            $this->pendingRebuild = null;
-            $this->shaderCache = [];
-            $this->pipelineCache = [];
-            $this->programSources = [];
-            $this->fullscreenPassState = [];
-            $this->ssgiShadersReady = null;
-            $this->shadersWarmed = false;
-            $this->resetDrawStateCache();
+            $this->dropAllPrograms();
             $this->warmShaders();
             // The post programs come from the constructor, no warm brings them back.
             $this->compilePostProcessPrograms();
+            $this->postProgramsPending = false;
             $this->effectRebuild = false;
         }
-        if ($this->effectRebuild) {
+        if ($this->postProgramsPending && $this->shadersWarmed && !$this->programRefreshDeferred) {
+            // A stepped rebuild that was abandoned after its mesh programs.
+            $this->postProgramsPending = false;
+            $this->compilePostProcessPrograms();
+        }
+        if ($this->effectRebuild && !$this->programRefreshDeferred) {
             // An effect switch changed: only the mesh programs carry effect guards.
             $this->effectRebuild = false;
             if (isset($this->shaderCache['default'])) {
@@ -6532,17 +6553,31 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
     {
         $this->warmSurfaceCutPrograms = $surfaceCut;
         $base = 0;
+        // A setting compiled into the programs changed (see applySettings()): the same
+        // rebuild the first frame would do in one go, here one program per step.
+        if ($this->shaderRebuild) {
+            $this->shaderRebuild = false;
+            $this->effectRebuild = false;
+            $this->dropAllPrograms();
+        }
         if (!$this->shadersWarmed) {
             foreach ($this->steppedShaderWarm() as $step) {
                 $base = $step->done;
                 yield $step;
             }
         }
+        if ($this->postProgramsPending && $this->shadersWarmed) {
+            $this->postProgramsPending = false;
+            $this->compilePostProcessPrograms();
+        }
         if (!isset($this->shaderCache['default']) && $this->pendingRebuild === null) {
             return $base;
         }
+        // An effect switch compiled into the mesh programs changed.
+        $effectRebuild = $this->effectRebuild;
+        $this->effectRebuild = false;
         // An earlier stepped rebuild that was abandoned counts as a rebuild to do.
-        $rebuild = $this->pendingRebuild !== null;
+        $rebuild = $this->pendingRebuild !== null || $effectRebuild;
         if ($this->hemiProgramsStale) {
             $this->hemiProgramsStale = false;
             $rebuild = true;

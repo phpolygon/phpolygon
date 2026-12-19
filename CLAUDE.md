@@ -5978,6 +5978,14 @@ none of them used, behaviour is as before. Tests are listed per item; no GPU ben
   no-splash path), before `onInit`; materials registered there are in the omission set from the first compile, which avoids
   the discarded double warm (about 3 s D3D12/DXC, measured 2026-11-14, see above; not re-measured here). Tests
   `VioDeferProgramRefreshTest` (`native-gpu`, WARP: 2 passed, 290 s), `EngineMaterialHookTest`.
+  - **Settings compiled into the programs** (bindless materials, occlusion culling, ray tracing, shadowed point lights > 1,
+    effect switches): `applySettings()` flags a rebuild that used to run in the next `beginFrame()` in ONE frame (every program
+    dropped and compiled again: seconds with a warm shader cache, minutes with a cold one, the window stops answering). While
+    `deferProgramRefresh(true)` is set that rebuild stays pending and `warmMaterialPrograms()` does it one program per step
+    (`dropAllPrograms()`, then the stepped warm, then the post programs); a game calls
+    `deferProgramRefresh(true)` before it changes such settings, steps `warmMaterialPrograms()` once per update with a
+    progress screen, and sets the flag back. Without the flag nothing changed. Measured 2026-12-19 (WARP, cold cache): the
+    in-frame rebuild took 45.9 s (`VioDeferProgramRefreshTest`).
 - **`Rendering\ShaderCacheWarmer`**: the game-agnostic shader cache warm-up child process.
   - Child script of the game: `exit(ShaderCacheWarmer::runChild($argv, fn(): EngineConfig => Game::engineConfig(worker: true), fn(Engine $e) => GameSystems::bootMaterials()));`.
     The config must set `skipSplash`, `offscreen` and no `firstLaunchCalibration` (checked). The child registers the
