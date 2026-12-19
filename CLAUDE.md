@@ -2477,7 +2477,21 @@ $agent->setDestination($goal, faceTarget: $door);                             //
 For flat maps built from boxes, `Navigation\NavGrid` is the small alternative to a navigation
 mesh: `new NavGrid($minX, $minZ, $maxX, $maxZ, $cellSize)`, `blockColliders($world,
 $agentRadius)`, `findPath($from, $to)` → waypoints for `followPath()`. A* with line-of-walk
-smoothing, deterministic, no slopes or overlapping floors. Tests: `tests/Navigation/NavGridTest.php`.
+smoothing, deterministic, no slopes or overlapping floors. Tests: `tests/Navigation/NavGridTest.php`,
+bench: `benchmarks/micro/System/NavGridPathBench.php`.
+
+- **A\*** uses integer step costs (70 / 99), a bucket per estimated total and takes the latest entry first; the
+  grid is one byte per cell with a blocked rim. **Smoothing** tries only the cells where the way turns, then
+  halves the stretch to the next turn.
+- **Unreachable goals:** a search past 1024 expanded cells flood-fills from the goal (doubling); a walled-in
+  goal is refused after that. Walked components are remembered until the next `blockArea()`.
+- Measured 2026-12-19 against v0.177.1 (192 x 192 m, 0.5 m cells, ~100 rectangles, no line of sight, PHP 8.5.12
+  CLI without JIT, median of 5 alternating runs, mean time per call): 10 m 0.85 -> 0.33 ms, 30 m 3.84 -> 1.12 ms,
+  80 m 21.2 -> 3.7 ms (200 queries each, worst 80 m query 53 -> 25 ms); goal in a sealed 8 m pocket 762 -> 0.19 ms
+  (40 queries, the first 4 ms). A goal beyond a wall across the whole map still floods once: 260 -> 180 ms, later
+  calls 0.1 ms, until the next `blockArea()`.
+- Paths are not the same waypoints as before: 0.1-0.7 % longer in total than with every cell tried (single
+  paths -5 % to +7 %).
 
 ### Shooter combat — intent, line of sight, malfunctions, melee
 
