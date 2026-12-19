@@ -37,7 +37,7 @@ class Weapon extends AbstractComponent
     #[Property]
     public int $fireRate;
 
-    /** Damage per shot. */
+    /** Damage per shot; with several pellets, per pellet. */
     #[Property]
     public float $damage;
 
@@ -85,6 +85,14 @@ class Weapon extends AbstractComponent
     #[Property]
     public float $noiseRadius;
 
+    /** Rays of one shot (hitscan mode), each doing {@see $damage}: a shotgun. */
+    #[Property]
+    public int $pellets;
+
+    /** Half angle in radians of the cone the shot scatters in (hitscan mode); 0 = straight along the aim. */
+    #[Property]
+    public float $spread;
+
     // --- runtime state ---
 
     /** Shots the perception system has already turned into noise. */
@@ -98,6 +106,10 @@ class Weapon extends AbstractComponent
     /** World-space end of the last hitscan shot (target, or full range), for tracers. */
     #[Hidden]
     public ?Vec3 $lastShotEnd = null;
+
+    /** @var list<Vec3> World-space ends of the pellets of the last hitscan shot, one per pellet. */
+    #[Hidden]
+    public array $lastShotEnds = [];
 
     /** Remaining cooldown ticks until the next shot is allowed. */
     #[Hidden]
@@ -125,6 +137,8 @@ class Weapon extends AbstractComponent
         bool $autoFire = false,
         bool $requiresLineOfSight = false,
         float $noiseRadius = 0.0,
+        int $pellets = 1,
+        float $spread = 0.0,
     ) {
         $this->mode = $mode;
         $this->fireRate = max(1, $fireRate);
@@ -139,6 +153,8 @@ class Weapon extends AbstractComponent
         $this->autoFire = $autoFire;
         $this->requiresLineOfSight = $requiresLineOfSight;
         $this->noiseRadius = $noiseRadius;
+        $this->pellets = max(1, $pellets);
+        $this->spread = max(0.0, $spread);
         $this->aim = new Vec3(0.0, 0.0, -1.0);
     }
 }

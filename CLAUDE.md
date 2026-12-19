@@ -2534,6 +2534,10 @@ $paths->flush();                                      // optional: workers start
 
 All opt-in, fixed 60 Hz ticks. Tests: `tests/System/ShooterCombatTest.php`.
 
+- **Shotguns** (hitscan only, `ShotgunTest`): `Weapon::$pellets` rays per shot in a cone of half angle `Weapon::$spread` (radians).
+  One pull is one shot (`shotsFired` +1, one `tryShot()`), each pellet does `damage`, line of sight per pellet; the
+  pattern follows from shot and pellet number, no RNG state. A target takes the sum of its pellets as one hit (so
+  i-frames do not swallow them, and `ceil` applies once). `lastShotEnds` for tracers. 1 pellet and 0 spread = as before.
 - `ShooterIntent` on a first-person `ShooterController`: the controller system reads that data
   instead of input devices (local input system, bot, or a host applying client commands).
 - `Weapon::$requiresLineOfSight`: hitscan shots and projectiles stop at solid colliders

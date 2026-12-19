@@ -90,7 +90,7 @@ class WeaponSystem extends AbstractSystem
                     if ($w->mode === WeaponMode::Projectile) {
                         $this->spawnProjectile($world, $w, $muzzleWorld, $dir, $team);
                     } else {
-                        $w->lastShotEnd = $this->hitscan($world, $w, $muzzleWorld, $dir, $team, $state);
+                        $this->hitscan($world, $w, $muzzleWorld, $dir, $team, $state);
                     }
                     $w->shotsFired++;
                 }
@@ -118,8 +118,67 @@ class WeaponSystem extends AbstractSystem
         ));
     }
 
-    /** @return Vec3 where the shot ended */
-    private function hitscan(World $world, Weapon $weapon, Vec3 $origin, Vec3 $dir, Team $team, ?ShooterGameState $state): Vec3
+    /**
+     * One shot of one or more pellets. All of them are resolved against the world
+     * as it was when the trigger was pulled and each target is damaged once with
+     * the sum, so invulnerability frames do not swallow pellets of the same shot.
+     */
+    private function hitscan(World $world, Weapon $weapon, Vec3 $origin, Vec3 $dir, Team $team, ?ShooterGameState $state): void
+    {
+        /** @var array<int, array{Health, float}> $hits target id => health, damage */
+        $hits = [];
+        $ends = [];
+        for ($pellet = 0; $pellet < $weapon->pellets; $pellet++) {
+            $direction = $weapon->spread > 0.0 ? $this->scatter($dir, $weapon, $pellet) : $dir;
+            [$end, $id, $health] = $this->trace($world, $weapon, $origin, $direction, $team);
+            $ends[] = $end;
+            if ($health !== null) {
+                $hits[$id] = [$health, ($hits[$id][1] ?? 0.0) + $weapon->damage];
+            }
+        }
+        $weapon->lastShotEnds = $ends;
+        $weapon->lastShotEnd = $ends[0] ?? null;
+        foreach ($hits as $id => [$health, $damage]) {
+            DamageSystem::damage($world, $id, $health, $damage, $state);
+        }
+    }
+
+    /**
+     * The direction of one pellet inside the cone. It depends on the shot's number
+     * and the pellet's alone: no random state, the same run gives the same shots.
+     * The pellets are dealt over rings from the middle outwards, so a shot covers
+     * the cone instead of clumping.
+     */
+    private function scatter(Vec3 $dir, Weapon $weapon, int $pellet): Vec3
+    {
+        $unit = static fn(string $of): float => hexdec(hash('xxh32', $of)) / 4294967296.0;
+        $shot = $weapon->shotsFired;
+        $off = $weapon->spread * sqrt(($pellet + $unit("$shot:$pellet")) / $weapon->pellets);
+        // Golden angle from pellet to pellet, the whole pattern turned anew for each shot.
+        $around = $pellet * 2.399963229728653 + $unit("$shot") * 2.0 * M_PI;
+
+        // Two unit vectors across the aim.
+        $side = abs($dir->y) < 0.99
+            ? $this->normalizeOr(new Vec3(-$dir->z, 0.0, $dir->x), $dir)
+            : $this->normalizeOr(new Vec3(0.0, $dir->z, -$dir->y), $dir);
+        $up = new Vec3(
+            $side->y * $dir->z - $side->z * $dir->y,
+            $side->z * $dir->x - $side->x * $dir->z,
+            $side->x * $dir->y - $side->y * $dir->x,
+        );
+        $forward = cos($off);
+        $a = sin($off) * cos($around);
+        $b = sin($off) * sin($around);
+
+        return new Vec3(
+            $dir->x * $forward + $side->x * $a + $up->x * $b,
+            $dir->y * $forward + $side->y * $a + $up->y * $b,
+            $dir->z * $forward + $side->z * $a + $up->z * $b,
+        );
+    }
+
+    /** @return array{Vec3, int, ?Health} where the ray ended and what it hit */
+    private function trace(World $world, Weapon $weapon, Vec3 $origin, Vec3 $dir, Team $team): array
     {
         $range = $weapon->range;
         $bestT = INF;
@@ -150,15 +209,11 @@ class WeaponSystem extends AbstractSystem
         $end = new Vec3($origin->x + $dir->x * $reach, $origin->y + $dir->y * $reach, $origin->z + $dir->z * $reach);
         // Whatever hides the nearest target also hides every target behind it.
         if ($weapon->requiresLineOfSight && $this->raycaster->segmentBlocked($world, $origin, $end)) {
-            return $end;
-        }
-        if ($bestHealth !== null) {
-            DamageSystem::damage($world, $bestId, $bestHealth, $weapon->damage, $state);
+            return [$end, -1, null];
         }
 
-        return $end;
+        return [$end, $bestId, $bestHealth];
     }
-
     /** Owner-local muzzle offset rotated into world space and added to the owner position. */
     private function muzzleWorld(Vec3 $pos, Transform3D $tf, Vec3 $offset): Vec3
     {
