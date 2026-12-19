@@ -2527,7 +2527,7 @@ $paths->flush();                                      // optional: workers start
 - One `AsyncJobPool` of one worker each; `shutdown()` stops them (also on destruction).
 - Measured 2026-12-19 (192 x 192 m, 0.5 m cells, 100 requesters, 8 workers, PHP 8.5.12 CLI without JIT, 16 logical
   cores with other work running, medians of 3 runs): main-thread time per tick inline -> threaded, mean 1.95 ->
-  0.98 ms (p99 11 -> 4) at 3 answers per tick, 25.6 -> 1.8 ms (p99 85 -> 8.5) at 50 per tick. `start()` 175-200 ms;
+  0.95 ms (p99 11 -> 3.5) at 3 answers per tick, 25.6 -> 2.1 ms (p99 85 -> 10) at 50 per tick. `start()` 175-200 ms;
   a `flush()` to all workers about 1.2 ms, 2.4 ms when the grid changed. Handing a worker a job costs this
   thread about 0.15-0.3 ms, so threading does not pay for one short search a tick.
 ### Shooter combat — intent, line of sight, malfunctions, melee
