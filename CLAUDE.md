@@ -2527,13 +2527,19 @@ $paths->flush();                                      // optional: workers start
 - One `AsyncJobPool` of one worker each; `shutdown()` stops them (also on destruction).
 - Measured 2026-12-19 (192 x 192 m, 0.5 m cells, 100 requesters, 8 workers, PHP 8.5.12 CLI without JIT, 16 logical
   cores with other work running, medians of 3 runs): main-thread time per tick inline -> threaded, mean 1.95 ->
-  0.98 ms (p99 11 -> 4) at 3 answers per tick, 25.6 -> 1.8 ms (p99 85 -> 8.5) at 50 per tick. `start()` 175-200 ms;
+  0.95 ms (p99 11 -> 3.5) at 3 answers per tick, 25.6 -> 2.1 ms (p99 85 -> 10) at 50 per tick. `start()` 175-200 ms;
   a `flush()` to all workers about 1.2 ms, 2.4 ms when the grid changed. Handing a worker a job costs this
   thread about 0.15-0.3 ms, so threading does not pay for one short search a tick.
+
 ### Shooter combat — intent, line of sight, malfunctions, melee
 
 All opt-in, fixed 60 Hz ticks. Tests: `tests/System/ShooterCombatTest.php`.
 
+- **Shotguns** (hitscan only, `ShotgunTest`): `Weapon::$pellets` rays per shot in a cone of half angle `Weapon::$spread` (radians).
+  One pull is one shot (`shotsFired` +1, one `tryShot()`), each pellet does `damage`, line of sight per pellet; the
+  pattern follows from shot and pellet number, no RNG state. A target takes the sum of its pellets as one hit (so
+  i-frames do not swallow them, and `ceil` applies once). `lastShotEnds` for tracers. 1 pellet and 0 spread = as before.
+  A squad member's deliberate miss turns the aim by 0.2 rad: a cone about that wide still lands pellets.
 - `ShooterIntent` on a first-person `ShooterController`: the controller system reads that data
   instead of input devices (local input system, bot, or a host applying client commands).
 - `Weapon::$requiresLineOfSight`: hitscan shots and projectiles stop at solid colliders
