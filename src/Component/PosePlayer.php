@@ -101,7 +101,7 @@ class PosePlayer extends AbstractComponent
      * {@see \PHPolygon\Animation\Pose::raw()}), null before its first update. Runtime
      * state: a skinned figure builds its bone palette from it.
      *
-     * @var array{0: array<string, array{0: float, 1: float, 2: float, 3: float}>, 1: array{0: float, 1: float, 2: float}|null}|null
+     * @var array{0: array<string, array{0: float, 1: float, 2: float, 3: float}>, 1: array{0: float, 1: float, 2: float}|null, 2?: array<string, array{0: float, 1: float, 2: float}>}|null
      */
     #[Hidden]
     public ?array $rawPose = null;

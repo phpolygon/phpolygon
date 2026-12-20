@@ -2579,10 +2579,15 @@ $player->play('work_lift', blend: 0.4);
 - `PoseRig`: joints in FK order (parent before child; null parent = on the figure root), offset from the
   parent joint in its rest frame, rest orientation. `solve()` gives root-space position + rotation per
   joint: `rot = parentRot · rest · poseRot`, `pos = parentPos + parentRot · offset` (root joints: offset +
-  pose root offset). That is the local transform of a part whose parent is the figure root and whose mesh
+  pose root offset; a joint's pose translation is added to its offset, see below). That is the local transform of a part whose parent is the figure root and whose mesh
   origin sits at its joint (the flat part layout procedural figures use).
 - `Pose`: rotation per joint relative to rest (missing = rest) + optional root offset (bob, sitting);
   `Pose::degrees(['joint' => [x, y, z]])` in `Quaternion::fromEuler` order; `Pose::blend()` slerps.
+  **Translations** (sliding gates, pistons, trolleys): `new Pose(translations: ['leaf' => new Vec3(0, 2, 0)])`
+  or `Pose::degrees($angles, $rootOffset, $translations)`, per joint in the parent's frame (root joints:
+  the figure root's), added to the rig offset and lerped by `blend()` (missing = zero). In raw poses it is
+  index 2 (joint => [x, y, z]), absent when no joint is translated; anything that copies or keys a raw pose
+  must carry it (`SkinnedMeshRendererSystem::poseBytes()` does for the palette cache).
 - `PoseClip::keyframes(keys, loop, smooth)` (lasts until the last key; repeat the first pose as the last
   key for a seamless loop; `smooth` = smoothstep per segment) or `PoseClip::procedural(duration, loop,
   closure)` for maths-driven motion like a speed-scaled gait. `PoseLibrary` holds rigs and clips by id.
@@ -2598,6 +2603,38 @@ $player->play('work_lift', blend: 0.4);
   every frame (non-static `DrawMeshInstanced`) draws any pose in one draw per mesh + material, the same
   way a walk cycle is drawn today; a cached or static instanced batch freezes them, and
   `MeshRenderer::$batchable` keeps every moved part as its own draw.
+**Rigs and clips as data (`*.pose.json`, `PoseDocument`).** One file = one figure, so an editor can
+author what a game plays:
+
+```json
+{"_version": 1, "id": "gate",
+ "joints": [
+   {"name": "frame", "parent": null, "offset": [0, 0, 0], "part": {"mesh": "gate_frame", "material": "steel"}},
+   {"name": "leaf", "parent": "frame", "offset": [0, 1, 0], "rest": [0, 0, 0],
+    "part": {"mesh": "gate_leaf", "material": "steel", "offset": [0, 0.5, 0]}}
+ ],
+ "clips": {"open": {"loop": false, "smooth": true, "keys": [
+   {"time": 0},
+   {"time": 1.5, "translations": {"leaf": [0, 2, 0]}, "rotations": {"frame": [0, 0, 0]}, "rootOffset": [0, 0, 0]}
+ ]}}}
+```
+
+- `PoseAssetLoader::loadFile($path)` / `registerAll($dir, $onError)` register the rig as `<id>` and each clip
+  as `<id>/<clip>` in `PoseLibrary` (ids and names: non-empty, not integer-like, ids and clip names without `/`).
+  `PoseDocument::fromArray()/toArray()/fromJson()/toJson()/register()`.
+- Validation is strict (unknown fields, parent order, unknown joints, key times not decreasing, vector
+  lengths, finite numbers) and throws `InvalidArgumentException` naming the path
+  (`clips.open.keys[1].rotations.leaf[2]`). `toArray()` validates its own result.
+- Joints are listed parent first. `rest` is degrees (`PoseRig::jointDegrees()`), `restQuat` `[x, y, z, w]`
+  keeps a rig built from quaternions; neither = identity. Angles round-trip exactly as authored. Saving throws
+  `LogicException` for a procedural clip and for a pose built from quaternions (`Pose::authoredDegrees()` null).
+- `part` (optional per joint: mesh id, material id, offset in the joint's frame) is read by
+  `PoseFigure::spawn($world, $document, $position, $rotation, $clip)` (after `register()`): root with
+  `PosePlayer`, one bound child per joint, the `MeshRenderer` on the joint or, with an offset, on a child of it.
+- `PosePlayer::$bindings` (like `SkinnedMeshRenderer::$poseEntityId`) are entity ids: serialised as plain
+  numbers and NOT remapped by `PrefabInstantiator`, `WorldImporter` or `JsonSceneLoader`, so after loading
+  into another World they point at the wrong entities. Spawn figures from the document or rebind after load.
+
 - Measured 2026-11-03 (PHP 8.5.5 CLI, dev machine, `benchmarks/micro/System/PosePlayerBench.php` driven
   by a plain loop, median of 5 × 2000 updates): 10 figures × 14 joints, a crossfade always running on half
   of them: 0.50 ms per update without OPcache, 0.20 ms with tracing JIT. Same loop, signal motion bench

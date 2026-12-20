@@ -178,6 +178,18 @@ final class SkinnedMeshRendererSystemTest extends TestCase
         self::assertSame([0, 1], $draws[0]->paletteIndex);
     }
 
+    public function testPosesThatDifferOnlyInATranslationGetTheirOwnPalettes(): void
+    {
+        PoseLibrary::registerClip('slide', PoseClip::keyframes([[0.0, Pose::degrees([], translations: ['arm' => new Vec3(0.0, 0.2, 0.0)])]]));
+        PoseLibrary::registerClip('rest', PoseClip::keyframes([[0.0, new Pose()]]));
+        $this->figure(-1.0, -6.0, 'slide');
+        $this->figure(1.0, -6.0, 'rest');
+        $draws = $this->frame();
+
+        self::assertCount(2, $draws[0]->palettes);
+        self::assertNotSame($draws[0]->palettes[0], $draws[0]->palettes[1]);
+    }
+
     public function testAnUnchangedPoseIsNotSolvedAgainAndSendsNoPreviousPalettes(): void
     {
         $this->figure(0.0, -6.0);

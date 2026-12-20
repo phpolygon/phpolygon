@@ -100,7 +100,7 @@ final readonly class SkinnedMeshData
      * The bone palette for a raw pose ({@see \PHPolygon\Animation\Pose::raw()}): per joint
      * 16 floats, joint world matrix times inverse bind.
      *
-     * @param array{0: array<string, array{0: float, 1: float, 2: float, 3: float}>, 1: array{0: float, 1: float, 2: float}|null} $rawPose
+     * @param array{0: array<string, array{0: float, 1: float, 2: float, 3: float}>, 1: array{0: float, 1: float, 2: float}|null, 2?: array<string, array{0: float, 1: float, 2: float}>} $rawPose
      * @return list<float>
      */
     public function palette(PoseRig $rig, array $rawPose): array
@@ -111,7 +111,7 @@ final readonly class SkinnedMeshData
     /**
      * {@see palette()} from a skeleton alone (a packed mesh has no SkinnedMeshData to ask).
      *
-     * @param array{0: array<string, array{0: float, 1: float, 2: float, 3: float}>, 1: array{0: float, 1: float, 2: float}|null} $rawPose
+     * @param array{0: array<string, array{0: float, 1: float, 2: float, 3: float}>, 1: array{0: float, 1: float, 2: float}|null, 2?: array<string, array{0: float, 1: float, 2: float}>} $rawPose
      * @param list<string> $jointNames
      * @param list<list<float>> $inverseBind
      * @return list<float>
