@@ -122,16 +122,11 @@ final class PoseRig
     {
         $out = [];
         [$rotations, $root] = $pose;
-        $translations = $pose[2] ?? [];
         [$rx, $ry, $rz] = $root ?? [0.0, 0.0, 0.0];
-        foreach ($this->joints as $name => [$parent, $ox, $oy, $oz, $rest]) {
+        // Translations go into a copy of the offsets, so the loop costs the same without them.
+        $table = isset($pose[2]) ? $this->translated($pose[2]) : $this->joints;
+        foreach ($table as $name => [$parent, $ox, $oy, $oz, $rest]) {
             $local = isset($rotations[$name]) ? QuatMath::mul($rest, $rotations[$name]) : $rest;
-            if (isset($translations[$name])) {
-                [$tx, $ty, $tz] = $translations[$name];
-                $ox += $tx;
-                $oy += $ty;
-                $oz += $tz;
-            }
             $p = $parent === null ? null : ($out[$parent] ?? null);
             if ($p === null) {
                 $out[$name] = [$ox + $rx, $oy + $ry, $oz + $rz, $local[0], $local[1], $local[2], $local[3]];
@@ -143,5 +138,23 @@ final class PoseRig
             $out[$name] = [$p[0] + $dx, $p[1] + $dy, $p[2] + $dz, $q[0], $q[1], $q[2], $q[3]];
         }
         return $out;
+    }
+
+    /**
+     * The joint table with the pose's translations added to the offsets.
+     *
+     * @param array<string, array{0: float, 1: float, 2: float}> $translations
+     * @return array<string, array{0: ?string, 1: float, 2: float, 3: float, 4: array{0: float, 1: float, 2: float, 3: float}}>
+     */
+    private function translated(array $translations): array
+    {
+        $table = $this->joints;
+        foreach ($translations as $name => [$x, $y, $z]) {
+            if (isset($table[$name])) {
+                [$parent, $ox, $oy, $oz, $rest] = $table[$name];
+                $table[$name] = [$parent, $ox + $x, $oy + $y, $oz + $z, $rest];
+            }
+        }
+        return $table;
     }
 }
