@@ -351,7 +351,7 @@ class SkinnedMeshRendererSystem extends AbstractSystem
      * A pose as bytes, the identity figures share palettes by (serialize() formats every
      * float as text, an order of magnitude slower).
      *
-     * @param array{0: array<string, array{0: float, 1: float, 2: float, 3: float}>, 1: array{0: float, 1: float, 2: float}|null} $pose
+     * @param array{0: array<string, array{0: float, 1: float, 2: float, 3: float}>, 1: array{0: float, 1: float, 2: float}|null, 2?: array<string, array{0: float, 1: float, 2: float}>} $pose
      */
     private static function poseBytes(array $pose): string
     {
@@ -359,11 +359,15 @@ class SkinnedMeshRendererSystem extends AbstractSystem
         foreach ($pose[0] as $joint => $q) {
             $out .= "\0" . $joint . "\0" . pack('e4', $q[0], $q[1], $q[2], $q[3]);
         }
+        // "\1" sets translations apart from rotations, which start with "\0".
+        foreach ($pose[2] ?? [] as $joint => $t) {
+            $out .= "\1" . $joint . "\0" . pack('e3', $t[0], $t[1], $t[2]);
+        }
 
         return $out;
     }
 
-    /** @param array{0: array<string, array{0: float, 1: float, 2: float, 3: float}>, 1: array{0: float, 1: float, 2: float}|null} $pose */
+    /** @param array{0: array<string, array{0: float, 1: float, 2: float, 3: float}>, 1: array{0: float, 1: float, 2: float}|null, 2?: array<string, array{0: float, 1: float, 2: float}>} $pose */
     private function solve(string $meshId, PoseRig $rig, array $pose): string
     {
         return SkinnedMeshData::packPalette(SkinnedMeshData::paletteFor(

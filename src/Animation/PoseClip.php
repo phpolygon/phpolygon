@@ -23,7 +23,34 @@ final class PoseClip
         private readonly array $keys,
         private readonly bool $smooth,
         private readonly ?\Closure $sampler,
+        private readonly bool $authoredLoop,
     ) {
+    }
+
+    /**
+     * Key poses of a keyframe clip, sorted by time; [] for a procedural clip.
+     *
+     * @return list<array{0: float, 1: Pose}>
+     */
+    public function keys(): array
+    {
+        return $this->keys;
+    }
+
+    public function isSmooth(): bool
+    {
+        return $this->smooth;
+    }
+
+    public function isProcedural(): bool
+    {
+        return $this->sampler !== null;
+    }
+
+    /** The loop flag as given; {@see $loop} is false for a clip without duration. */
+    public function authoredLoop(): bool
+    {
+        return $this->authoredLoop;
     }
 
     /**
@@ -45,7 +72,7 @@ final class PoseClip
         }
         usort($sorted, static fn (array $a, array $b): int => $a[0] <=> $b[0]);
         $duration = $sorted[count($sorted) - 1][0];
-        return new self($duration, $loop && $duration > 0.0, $sorted, $smooth, null);
+        return new self($duration, $loop && $duration > 0.0, $sorted, $smooth, null, $loop);
     }
 
     /**
@@ -55,7 +82,7 @@ final class PoseClip
      */
     public static function procedural(float $duration, bool $loop, \Closure $sampler): self
     {
-        return new self(max(0.0, $duration), $loop && $duration > 0.0, [], false, $sampler);
+        return new self(max(0.0, $duration), $loop && $duration > 0.0, [], false, $sampler, $loop);
     }
 
     /** The pose at $time seconds (wrapped for a looping clip, clamped otherwise). */
@@ -70,7 +97,7 @@ final class PoseClip
     /**
      * {@see sample()} as a raw pose (the per-frame path).
      *
-     * @return array{0: array<string, array{0: float, 1: float, 2: float, 3: float}>, 1: array{0: float, 1: float, 2: float}|null}
+     * @return array{0: array<string, array{0: float, 1: float, 2: float, 3: float}>, 1: array{0: float, 1: float, 2: float}|null, 2?: array<string, array{0: float, 1: float, 2: float}>}
      */
     public function sampleRaw(float $time): array
     {
