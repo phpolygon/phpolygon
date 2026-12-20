@@ -15,17 +15,22 @@ final class PoseAssetLoader
     /** Read one file and register it. */
     public static function loadFile(string $path): PoseDocument
     {
+        $document = self::read($path);
+        $document->register();
+        return $document;
+    }
+
+    private static function read(string $path): PoseDocument
+    {
         $json = is_file($path) ? file_get_contents($path) : false;
         if ($json === false) {
             throw new \RuntimeException("PoseAssetLoader: cannot read '{$path}'");
         }
         try {
-            $document = PoseDocument::fromJson($json);
+            return PoseDocument::fromJson($json);
         } catch (\InvalidArgumentException $e) {
             throw new \InvalidArgumentException("{$path}: {$e->getMessage()}", 0, $e);
         }
-        $document->register();
-        return $document;
     }
 
     /**
@@ -47,8 +52,7 @@ final class PoseAssetLoader
         }
         foreach ($files as $path) {
             try {
-                $json = file_get_contents($path);
-                $document = PoseDocument::fromJson($json === false ? '' : $json);
+                $document = self::read($path);
                 if (isset($documents[$document->id])) {
                     throw new \InvalidArgumentException("{$path}: id '{$document->id}' is already taken");
                 }
