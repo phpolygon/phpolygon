@@ -28,7 +28,14 @@ use PHPolygon\Audio\Dsp\Voice\VoiceProfile;
  *   "device": "auto",
  *   "cpuThreads": null,
  *   "remoteRetries": 5,
- *   "synthesizer": "chatterbox"
+ *   "synthesizer": "chatterbox",
+ *   "text": {
+ *     "flatten": true, "close": true,
+ *     "replacements": { "*": { "&": "and" }, "en": { "AI": "A-I" }, "de": { "KI": "Ka I" } }
+ *   },
+ *   "lines": {
+ *     "de": { "dialog.robot.beep": { "seed": 11, "params": { "temperature": 0.5, "cfmSteps": null } } }
+ *   }
  * }
  * ```
  *
@@ -61,6 +68,14 @@ use PHPolygon\Audio\Dsp\Voice\VoiceProfile;
  *            / {@see MossParams}). VoxCPM2 and MOSS-TTS voices take no
  *            exaggeration/cfgWeight; VoxCPM2 needs a reference or `params.description`,
  *            MOSS-TTS a reference (neither has a built-in voice)
+ *   text     how lines are read ({@see SpeechText}), all off by default: `flatten` typography,
+ *            `close` sentences, `replacements` for pronunciation by locale, language or "*".
+ *            A voice may add its own `replacements` (same shape); they win over the shared ones
+ *   lines    per-line overrides by translation locale and key: `seed`, `exaggeration`,
+ *            `cfgWeight` (Chatterbox only) and `params` merged over the voice's, where null
+ *            drops a voice param. The key must be spoken and have a voice
+ *
+ * Only what changes a line's spoken text or voice settings makes it stale.
  */
 final readonly class SpeechConfig
 {
@@ -88,6 +103,7 @@ final readonly class SpeechConfig
      * @param list<SpeechVoice> $voices
      * @param list<string> $only
      * @param list<string> $workers one device (or WORKER_DEFAULT) per worker
+     * @param array<string, array<string, SpeechVoice>> $lineVoices locale => key => the voice with the line's override
      */
     public function __construct(
         public string $localesDir,
@@ -103,6 +119,8 @@ final readonly class SpeechConfig
         public ?int $cpuThreads = null,
         public int $remoteRetries = self::REMOTE_RETRIES,
         public string $synthesizer = SpeechSynthesizers::CHATTERBOX,
+        public SpeechText $text = new SpeechText(),
+        public array $lineVoices = [],
     ) {}
 
     /**
@@ -155,7 +173,7 @@ final readonly class SpeechConfig
         if (!is_array($data) || array_is_list($data)) {
             throw new \InvalidArgumentException('build.json speech must be an object like {"locales": "resources/lang", "keys": ["dialog.*"], "voices": {...}}');
         }
-        $known = ['locales', 'output', 'keys', 'only', 'voices', 'build', 'runner', 'gpu', 'workers', 'device', 'cpuThreads', 'remoteRetries', 'synthesizer'];
+        $known = ['locales', 'output', 'keys', 'only', 'voices', 'build', 'runner', 'gpu', 'workers', 'device', 'cpuThreads', 'remoteRetries', 'synthesizer', 'text', 'lines'];
         foreach (array_keys($data) as $key) {
             if (!in_array($key, $known, true)) {
                 throw new \InvalidArgumentException("build.json speech.{$key} is unknown (supported: " . implode(', ', $known) . ')');
@@ -174,8 +192,9 @@ final readonly class SpeechConfig
         $synthesizer = self::choice($data['synthesizer'] ?? SpeechSynthesizers::CHATTERBOX, 'synthesizer', SpeechSynthesizers::NAMES);
         $voices = [];
         foreach ($voicesData as $name => $voice) {
-            $voices[] = self::parseVoice((string) $name, $voice, $synthesizer);
+            $voices[] = self::parseVoice((string) $name, $voice, $synthesizer, "build.json speech.voices.{$name}");
         }
+        $lineVoices = self::parseLines($data['lines'] ?? null, $keys, $voices, $voicesData, $synthesizer);
 
         $build = self::choice($data['build'] ?? self::BUILD_GENERATE, 'build', [self::BUILD_GENERATE, self::BUILD_CHECK, self::BUILD_OFF]);
         $runner = self::choice($data['runner'] ?? self::RUNNER_AUTO, 'runner', [self::RUNNER_AUTO, self::RUNNER_NATIVE, self::RUNNER_DOCKER]);
@@ -212,6 +231,8 @@ final readonly class SpeechConfig
             $cpuThreads,
             $remoteRetries,
             $synthesizer,
+            SpeechText::fromArray($data['text'] ?? null),
+            $lineVoices,
         );
     }
 
@@ -226,10 +247,17 @@ final readonly class SpeechConfig
         return false;
     }
 
-    public function voiceFor(string $key): ?SpeechVoice
+    /** The voice that speaks a key; with a locale, including that line's `lines` override. */
+    public function voiceFor(string $key, ?string $locale = null): ?SpeechVoice
+    {
+        return ($locale !== null ? $this->lineVoices[$locale][$key] ?? null : null) ?? self::claimant($this->voices, $key);
+    }
+
+    /** @param list<SpeechVoice> $voices */
+    private static function claimant(array $voices, string $key): ?SpeechVoice
     {
         $fallback = null;
-        foreach ($this->voices as $voice) {
+        foreach ($voices as $voice) {
             if ($voice->claims($key)) {
                 return $voice;
             }
@@ -260,53 +288,123 @@ final readonly class SpeechConfig
         ];
     }
 
-    private static function parseVoice(string $name, mixed $voice, string $synthesizer): SpeechVoice
+    /**
+     * build.json `speech.lines`: each override is laid over its voice's settings
+     * and parsed like a voice, so it follows the same rules.
+     *
+     * @param list<string> $keys
+     * @param list<SpeechVoice> $voices
+     * @param array<mixed> $voicesData the voices as written
+     * @return array<string, array<string, SpeechVoice>>
+     */
+    private static function parseLines(mixed $data, array $keys, array $voices, array $voicesData, string $synthesizer): array
     {
-        if (!is_array($voice) || array_is_list($voice)) {
-            throw new \InvalidArgumentException("build.json speech.voices.{$name} must be an object (\"reference\": a WAV to clone, or null for the built-in voice)");
+        if ($data === null) {
+            return [];
         }
-        $known = ['reference', 'keys', 'seed', 'exaggeration', 'cfgWeight', 'profile', 'params'];
-        foreach (array_keys($voice) as $key) {
-            if (!in_array($key, $known, true)) {
-                throw new \InvalidArgumentException("build.json speech.voices.{$name}.{$key} is unknown (supported: " . implode(', ', $known) . ')');
+        $shape = 'build.json speech.lines must map a locale to {"<key>": {"seed": 11, ...}}';
+        if (!is_array($data) || ($data !== [] && array_is_list($data))) {
+            throw new \InvalidArgumentException($shape);
+        }
+        $paramsClass = SpeechSynthesizers::paramsClass($synthesizer);
+        $known = ['seed', 'exaggeration', 'cfgWeight', 'params'];
+        $lines = [];
+        foreach ($data as $locale => $entries) {
+            if (!is_array($entries) || ($entries !== [] && array_is_list($entries))) {
+                throw new \InvalidArgumentException($shape);
+            }
+            foreach ($entries as $key => $override) {
+                $key = (string) $key;
+                $at = "build.json speech.lines.{$locale}.{$key}";
+                if (!is_array($override) || ($override !== [] && array_is_list($override))) {
+                    throw new \InvalidArgumentException("{$at} must be an object (" . implode(', ', $known) . ')');
+                }
+                if (array_filter($keys, static fn (string $pattern): bool => fnmatch($pattern, $key)) === []) {
+                    throw new \InvalidArgumentException("{$at}: the key is not spoken (speech.keys)");
+                }
+                $voice = self::claimant($voices, $key) ?? throw new \InvalidArgumentException("{$at}: no voice speaks this key");
+                /** @var array<string, mixed> $merged the voice parsed above */
+                $merged = $voicesData[$voice->name];
+                foreach ($override as $field => $value) {
+                    if (!in_array($field, $known, true)) {
+                        throw new \InvalidArgumentException("{$at}.{$field} is unknown (supported: " . implode(', ', $known) . ')');
+                    }
+                    if ($value === null) {
+                        throw new \InvalidArgumentException("{$at}.{$field} must not be null (null only drops a voice param, inside params)");
+                    }
+                    if ($field !== 'params') {
+                        $merged[$field] = $value;
+                        continue;
+                    }
+                    if (!is_array($value) || ($value !== [] && array_is_list($value))) {
+                        throw new \InvalidArgumentException("{$at}.params must be an object of speech parameters");
+                    }
+                    $params = is_array($merged['params'] ?? null) ? $merged['params'] : [];
+                    foreach ($value as $param => $setting) {
+                        if ($setting !== null) {
+                            $params[$param] = $setting;
+                        } elseif (in_array($param, $paramsClass::names(), true)) {
+                            unset($params[$param]);
+                        } else {
+                            throw new \InvalidArgumentException("{$at}.params.{$param} is unknown (supported: " . implode(', ', $paramsClass::names()) . ')');
+                        }
+                    }
+                    $merged['params'] = $params;
+                }
+                $lines[(string) $locale][$key] = self::parseVoice($voice->name, $merged, $synthesizer, $at);
             }
         }
+        return $lines;
+    }
+
+    private static function parseVoice(string $name, mixed $voice, string $synthesizer, string $at): SpeechVoice
+    {
+        if (!is_array($voice) || array_is_list($voice)) {
+            throw new \InvalidArgumentException("{$at} must be an object (\"reference\": a WAV to clone, or null for the built-in voice)");
+        }
+        $known = ['reference', 'keys', 'seed', 'exaggeration', 'cfgWeight', 'profile', 'params', 'replacements'];
+        foreach (array_keys($voice) as $key) {
+            if (!in_array($key, $known, true)) {
+                throw new \InvalidArgumentException("{$at}.{$key} is unknown (supported: " . implode(', ', $known) . ')');
+            }
+        }
+        $path = substr($at, strlen('build.json speech.'));
         $paramsClass = SpeechSynthesizers::paramsClass($synthesizer);
         foreach (array_diff(SpeechParams::VOICE_FIELDS, $paramsClass::VOICE_FIELDS) as $field) {
             if (array_key_exists($field, $voice)) {
-                throw new \InvalidArgumentException("build.json speech.voices.{$name}.{$field} is a Chatterbox setting; synthesizer \"{$synthesizer}\" has none");
+                throw new \InvalidArgumentException("{$at}.{$field} is a Chatterbox setting; synthesizer \"{$synthesizer}\" has none");
             }
         }
         $seed = $voice['seed'] ?? SpeechParams::FIELDS['seed']['default'];
         if (!is_int($seed)) {
-            throw new \InvalidArgumentException("build.json speech.voices.{$name}.seed must be an integer");
+            throw new \InvalidArgumentException("{$at}.seed must be an integer");
         }
-        SpeechParams::check('seed', $seed, "build.json speech.voices.{$name}.seed");
+        SpeechParams::check('seed', $seed, "{$at}.seed");
         $params = null;
         if (isset($voice['params'])) {
             if (!is_array($voice['params']) || ($voice['params'] !== [] && array_is_list($voice['params']))) {
-                throw new \InvalidArgumentException("build.json speech.voices.{$name}.params must be an object of speech parameters");
+                throw new \InvalidArgumentException("{$at}.params must be an object of speech parameters");
             }
-            $params = $paramsClass::fromArray($voice['params'], "build.json speech.voices.{$name}.params");
+            $params = $paramsClass::fromArray($voice['params'], "{$at}.params");
             if (!isset($voice['reference']) && $params->usesReference()) {
-                throw new \InvalidArgumentException("build.json speech.voices.{$name}.params: " . implode(', ', $paramsClass::REFERENCE_FIELDS) . ' need a reference WAV; the built-in voice has none');
+                throw new \InvalidArgumentException("{$at}.params: " . implode(', ', $paramsClass::REFERENCE_FIELDS) . ' need a reference WAV; the built-in voice has none');
             }
         }
         if ($synthesizer === SpeechSynthesizers::VOXCPM && !isset($voice['reference']) && !($params instanceof VoxCpmParams && $params->description !== null)) {
-            throw new \InvalidArgumentException("build.json speech.voices.{$name}: VoxCPM2 has no built-in voice - give it a reference WAV (designed once with speech:design) or params.description");
+            throw new \InvalidArgumentException("{$at}: VoxCPM2 has no built-in voice - give it a reference WAV (designed once with speech:design) or params.description");
         }
         if ($synthesizer === SpeechSynthesizers::MOSS && !isset($voice['reference'])) {
-            throw new \InvalidArgumentException("build.json speech.voices.{$name}: MOSS-TTS has no built-in voice - give it a reference WAV (e.g. designed once with speech:design)");
+            throw new \InvalidArgumentException("{$at}: MOSS-TTS has no built-in voice - give it a reference WAV (e.g. designed once with speech:design)");
         }
         $profile = null;
         if (isset($voice['profile'])) {
             if (!is_array($voice['profile']) || array_is_list($voice['profile'])) {
-                throw new \InvalidArgumentException("build.json speech.voices.{$name}.profile must be an object of VoiceProfile fields");
+                throw new \InvalidArgumentException("{$at}.profile must be an object of VoiceProfile fields");
             }
             $overrides = [];
             foreach ($voice['profile'] as $field => $value) {
                 if ($value !== null && !is_int($value) && !is_float($value)) {
-                    throw new \InvalidArgumentException("build.json speech.voices.{$name}.profile.{$field} must be a number");
+                    throw new \InvalidArgumentException("{$at}.profile.{$field} must be a number");
                 }
                 $overrides[(string) $field] = $value;
             }
@@ -315,13 +413,14 @@ final readonly class SpeechConfig
 
         return new SpeechVoice(
             $name,
-            isset($voice['reference']) ? self::path($voice['reference'], "voices.{$name}.reference") : null,
-            self::stringList($voice['keys'] ?? null, "voices.{$name}.keys"),
+            isset($voice['reference']) ? self::path($voice['reference'], "{$path}.reference") : null,
+            self::stringList($voice['keys'] ?? null, "{$path}.keys"),
             $seed,
-            self::number($voice['exaggeration'] ?? SpeechParams::FIELDS['exaggeration']['default'], 'exaggeration', "voices.{$name}.exaggeration"),
-            self::number($voice['cfgWeight'] ?? SpeechParams::FIELDS['cfgWeight']['default'], 'cfgWeight', "voices.{$name}.cfgWeight"),
+            self::number($voice['exaggeration'] ?? SpeechParams::FIELDS['exaggeration']['default'], 'exaggeration', "{$path}.exaggeration"),
+            self::number($voice['cfgWeight'] ?? SpeechParams::FIELDS['cfgWeight']['default'], 'cfgWeight', "{$path}.cfgWeight"),
             $profile,
             $params,
+            SpeechText::parseReplacements($voice['replacements'] ?? null, "{$at}.replacements"),
         );
     }
 

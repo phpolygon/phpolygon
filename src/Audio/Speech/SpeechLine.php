@@ -12,6 +12,8 @@ final readonly class SpeechLine
     /**
      * @param string|null $language the synthesizer's language id, null = not spoken
      * @param string $cacheKey empty unless the line can be generated
+     * @param SpeechVoice|null $voice the voice with the line's `speech.lines` override applied
+     * @param string $spokenText what the synthesizer reads ({@see SpeechText}); empty unless the line can be generated
      */
     public function __construct(
         public string $key,
@@ -22,5 +24,6 @@ final readonly class SpeechLine
         public string $cacheKey,
         public string $path,
         public SpeechStatus $status,
+        public string $spokenText = '',
     ) {}
 }
