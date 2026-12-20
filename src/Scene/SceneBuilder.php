@@ -175,9 +175,12 @@ class SceneBuilder
 
     /**
      * A prefab's build() is code, not part of the document placing it: only the anchor it returns
-     * belongs to the document, the parts keep whatever ids build() gave them.
+     * belongs to that document. A build() whose parts refer to each other declares them in a
+     * document of its own ({@see beginDocument()}), which the anchor stays a member of.
+     *
+     * @internal Also called by {@see Prefab::place()}.
      */
-    private function buildPrefab(PrefabInterface $prefab): EntityDeclaration
+    public function buildPrefab(PrefabInterface $prefab): EntityDeclaration
     {
         $open = $this->openDocuments;
         $this->openDocuments = [];
@@ -186,7 +189,7 @@ class SceneBuilder
         } finally {
             $this->openDocuments = $open;
         }
-        $decl->setDocument($this->currentDocument());
+        $decl->placeInDocument($this->currentDocument(), $prefab instanceof Prefab ? $prefab->getAuthored() : []);
 
         return $decl;
     }
@@ -289,6 +292,9 @@ class SceneBuilder
         if ($document !== null) {
             $this->documentIds[$document][] = [$decl->getSourceId(), $id];
         }
+        foreach ($decl->getPrefabDocuments() as [$prefabDocument, $sourceId]) {
+            $this->documentIds[$prefabDocument][] = [$sourceId, $id];
+        }
 
         // Auto-attach NameTag
         $hasNameTag = false;
@@ -298,8 +304,9 @@ class SceneBuilder
             }
             $clone = clone $component;
             $entity->attach($clone);
-            if ($document !== null && EntityReferences::properties($clone::class) !== []) {
-                $this->documentComponents[] = [$document, $clone, $decl->getName()];
+            $componentDocument = $decl->documentOf($component);
+            if ($componentDocument !== null && EntityReferences::properties($clone::class) !== []) {
+                $this->documentComponents[] = [$componentDocument, $clone, $decl->getName()];
             }
         }
         if (!$hasNameTag) {

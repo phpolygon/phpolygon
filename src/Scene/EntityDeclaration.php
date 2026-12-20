@@ -45,6 +45,14 @@ class EntityDeclaration
     /** The id this entity has in its source document, see {@see sourceId()}. */
     private ?int $sourceId = null;
 
+    /**
+     * Documents the prefab build()s behind this anchor declared it in, innermost first: the id it has
+     * there and the components that build() attached, see {@see placeInDocument()}.
+     *
+     * @var list<array{int, ?int, list<ComponentInterface>}>
+     */
+    private array $prefabDocuments = [];
+
     public function __construct(
         private readonly string $name,
         private readonly SceneBuilder $builder,
@@ -73,10 +81,56 @@ class EntityDeclaration
         return $this->document;
     }
 
-    /** @internal */
-    public function setDocument(?int $document): void
+    /**
+     * @internal Hand the anchor a prefab's build() returned over to the document placing the prefab.
+     * If build() declared it in a document of its own, the anchor stays a member of that one too:
+     * references between it and the prefab's parts resolve there, while the id and the components
+     * the placing side gives it (authored input, overrides) belong to the placing document.
+     *
+     * @param list<ComponentInterface> $authored input of the placing side that build() may have attached
+     */
+    public function placeInDocument(?int $document, array $authored = []): void
     {
+        if ($this->document !== null) {
+            $claimed = $authored;
+            foreach ($this->prefabDocuments as [, , $components]) {
+                array_push($claimed, ...$components);
+            }
+            $this->prefabDocuments[] = [$this->document, $this->sourceId, array_values(array_filter(
+                $this->components,
+                static fn(ComponentInterface $component): bool => !in_array($component, $claimed, true),
+            ))];
+            $this->sourceId = null;
+        }
         $this->document = $document;
+    }
+
+    /** @internal The document the references of one of this declaration's components belong to. */
+    public function documentOf(ComponentInterface $component): ?int
+    {
+        foreach ($this->prefabDocuments as [$document, , $components]) {
+            if (in_array($component, $components, true)) {
+                return $document;
+            }
+        }
+
+        return $this->document;
+    }
+
+    /**
+     * @internal
+     *
+     * @return list<array{int, ?int}> document and the id the anchor has in it
+     */
+    public function getPrefabDocuments(): array
+    {
+        return array_map(static fn(array $layer): array => [$layer[0], $layer[1]], $this->prefabDocuments);
+    }
+
+    /** The id a prefab's build() gave its anchor inside its own document, if it declared one. */
+    public function getPrefabSourceId(): ?int
+    {
+        return $this->prefabDocuments[0][1] ?? null;
     }
 
     public function with(ComponentInterface $component): self
@@ -162,6 +216,7 @@ class EntityDeclaration
         $this->components = [];
         $this->tags = [];
         $this->prefabAuthored = null;
+        $this->prefabDocuments = [];
         $this->parent = null;
     }
 

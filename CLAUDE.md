@@ -2016,6 +2016,11 @@ Every load path replaces document ids by the ids of the entities it created:
   importer, instantiator, exporter and builder. A `?int` `source` cleared to null falls back to its own/ancestor `Signals`.
 - Components declared outside a document keep their ids (live ids, set by code). A prefab's `build()` is code: only the
   anchor it returns belongs to the placing document.
+- A `build()` whose entities refer to each other declares them between `beginDocument()` / `endDocument()` with
+  `->sourceId(n)`. The anchor then is a member of both documents: the components `build()` attached and references to
+  `n` from the prefab's parts resolve in the prefab's document, the id the placing side gives it and authored or
+  overriding components in the placing one (`EntityDeclaration::getPrefabSourceId()` reads the inner id). This holds
+  for `prefab()`, `prefabInstance()` and `spawn()->place()`.
 - PHP scenes generated before this carry raw ids and no `beginDocument()`: they load as before; regenerate them.
 - `JsonSceneLoader` does not load `children` of a plain entity (unchanged), so references to them are reported.
 

@@ -141,7 +141,7 @@ abstract class Prefab implements PrefabInterface
         if ($position !== null) {
             $this->position = $position;
         }
-        return $this->build($this->boundBuilder);
+        return $this->boundBuilder->buildPrefab($this);
     }
 
     abstract public function build(SceneBuilder $builder): EntityDeclaration;
