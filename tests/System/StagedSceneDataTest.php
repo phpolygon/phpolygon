@@ -117,6 +117,8 @@ final class StagedSceneDataTest extends TestCase
             $data = json_decode(json_encode($serializer->toArray($component), JSON_THROW_ON_ERROR), true, 512, JSON_THROW_ON_ERROR);
             $entities[] = ['name' => "E{$i}", 'components' => [$data]];
         }
+        // The signal source is an entity reference, so the document has to hold that entity.
+        $entities[0]['id'] = 7;
         $class = 'StagedGenerated' . bin2hex(random_bytes(4));
         $code = (new PhpCodeGenerator())->generate(['name' => 'staged', '_scene' => "PHPolygon\\Tests\\Generated\\{$class}", 'entities' => $entities]);
         eval(substr($code, strlen('<?php')));
@@ -127,10 +129,16 @@ final class StagedSceneDataTest extends TestCase
         $world = new World();
         $ids = $builder->materialize($world);
 
+        self::assertSame([], $builder->unresolvedReferences());
+
         foreach ($this->components() as $i => $component) {
+            $expected = $serializer->toArray($component);
+            if (($expected['source'] ?? null) === 7) {
+                $expected['source'] = $ids['E0'];
+            }
             // The generator prints floats with PHP's `precision`, so the last digits may differ.
             self::assertEqualsWithDelta(
-                $serializer->toArray($component),
+                $expected,
                 $serializer->toArray($world->getComponent($ids["E{$i}"], $component::class)),
                 1e-9,
                 $code,
