@@ -44,6 +44,15 @@ final class HeightfieldGrid
     private const float BARY_TOLERANCE = 1.0e-6;
 
     /**
+     * The corners of the two triangles of a cell as offsets (u, v) from its lower corner, the order of {@see triangleCorners()}:
+     * index 0 = the diagonal from (i + 1, j) to (i, j + 1), index 1 = the rising diagonal from (i, j) to (i + 1, j + 1).
+     */
+    private const array TRIANGLE_OFFSETS = [
+        [[[0, 0], [0, 1], [1, 0]], [[1, 0], [0, 1], [1, 1]]],
+        [[[0, 0], [0, 1], [1, 1]], [[0, 0], [1, 1], [1, 0]]],
+    ];
+
+    /**
      * @param int $i0 lattice index of the first corner column (corner x = $i0 * $cell)
      * @param int $j0 lattice index of the first corner row (corner z = $j0 * $cell)
      * @param int $nx cells along X (corners: $nx + 1, plus the halo)
@@ -149,12 +158,20 @@ final class HeightfieldGrid
             for ($r = 1; $r <= self::FILL_RINGS; $r++) {
                 $sum = 0.0;
                 $n = 0;
+                // Only the ring at Chebyshev distance $r, row by row, in the order of a full scan of the square: a full row on the
+                // two outer rows, just the two end columns between them.
                 for ($dj = -$r; $dj <= $r; $dj++) {
-                    for ($di = -$r; $di <= $r; $di++) {
-                        if (max(abs($di), abs($dj)) !== $r) {
-                            continue;
+                    $step = abs($dj) === $r ? 1 : 2 * $r;
+                    for ($di = -$r; $di <= $r; $di += $step) {
+                        $ci = $i + $di - $i0 + 1;
+                        $cj = $j + $dj - $j0 + 1;
+                        if ($ci >= 0 && $cj >= 0 && $ci < $width && $cj < $nz + 3) {
+                            // inside the array: what $raw() answers there, without the call
+                            $k = $cj * $width + $ci;
+                            $q = isset($void[$k]) ? null : $heights[$k];
+                        } else {
+                            $q = $raw($i + $di, $j + $dj);
                         }
-                        $q = $raw($i + $di, $j + $dj);
                         if ($q !== null) {
                             $sum += $q;
                             $n++;
@@ -464,7 +481,7 @@ final class HeightfieldGrid
     public function groundHeightAt(float $x, float $z, array $holes = []): ?float
     {
         foreach ($holes as $hole) {
-            if ($hole->signedDistance($x, $z) < 0.0) {
+            if ($hole->containsInterior($x, $z)) {
                 return null;
             }
         }
@@ -473,20 +490,33 @@ final class HeightfieldGrid
         $ia1 = min($this->i0 + $this->nx - 1, (int) floor(($x + self::EDGE_PAD) / $c));
         $ja0 = max($this->j0, (int) floor(($z - self::EDGE_PAD) / $c));
         $ja1 = min($this->j0 + $this->nz - 1, (int) floor(($z + self::EDGE_PAD) / $c));
+        // The loops below are triangleHasGround() / triangleCorners() / cornerHeight() worked out by offset in the flat arrays: this is
+        // asked millions of times per scene, and building the corner lists for every triangle was most of its cost. The arithmetic and
+        // its order are the old ones, so the answers are bit for bit the same.
+        $width = $this->nx + 3;
+        $ground = $this->ground;
+        $diagonals = $this->diagonals;
+        $heights = $this->heights;
         $best = null;
         for ($ja = $ja0; $ja <= $ja1; $ja++) {
             for ($ia = $ia0; $ia <= $ia1; $ia++) {
+                $base = ($ja - $this->j0 + 1) * $width + ($ia - $this->i0 + 1);
+                $rising = $diagonals === null ? ((($ia + $ja) & 1) === 0) : $diagonals[$base] === "\x01";
+                $corners = self::TRIANGLE_OFFSETS[$rising ? 1 : 0];
                 for ($which = 0; $which < 2; $which++) {
-                    if (!$this->triangleHasGround($ia, $ja, $which)) {
+                    [[$au, $av], [$bu, $bv], [$du, $dv]] = $corners[$which];
+                    $ka = $base + $av * $width + $au;
+                    $kb = $base + $bv * $width + $bu;
+                    $kd = $base + $dv * $width + $du;
+                    if ($ground !== null && ($ground[$ka] !== "\x01" || $ground[$kb] !== "\x01" || $ground[$kd] !== "\x01")) {
                         continue;
                     }
-                    [$a, $b, $d] = self::triangleCorners($ia, $ja, $which, $this->risingAt($ia, $ja));
-                    $ax = $a[0] * $c;
-                    $az = $a[1] * $c;
-                    $bx = $b[0] * $c;
-                    $bz = $b[1] * $c;
-                    $dx = $d[0] * $c;
-                    $dz = $d[1] * $c;
+                    $ax = ($ia + $au) * $c;
+                    $az = ($ja + $av) * $c;
+                    $bx = ($ia + $bu) * $c;
+                    $bz = ($ja + $bv) * $c;
+                    $dx = ($ia + $du) * $c;
+                    $dz = ($ja + $dv) * $c;
                     $den = ($bz - $dz) * ($ax - $dx) + ($dx - $bx) * ($az - $dz);
                     if (abs($den) < 1e-12) {
                         continue;
@@ -497,7 +527,7 @@ final class HeightfieldGrid
                     if ($w1 < -self::BARY_TOLERANCE || $w2 < -self::BARY_TOLERANCE || $w3 < -self::BARY_TOLERANCE) {
                         continue;
                     }
-                    $y = $w1 * $this->cornerHeight($a[0], $a[1]) + $w2 * $this->cornerHeight($b[0], $b[1]) + $w3 * $this->cornerHeight($d[0], $d[1]);
+                    $y = $w1 * $heights[$ka] + $w2 * $heights[$kb] + $w3 * $heights[$kd];
                     if ($best === null || $y > $best) {
                         $best = $y;
                     }

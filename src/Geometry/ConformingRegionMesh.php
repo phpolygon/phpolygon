@@ -591,14 +591,17 @@ final class ConformingRegionMesh
             foreach ($pieces as $piece) {
                 // A piece wholly on one side of the line stays as it is (the two clips would
                 // leave it whole and empty).
-                $a = self::clip($piece, $field, 1);
-                $b = self::clip($piece, $field, -1);
-                if (self::straddles($piece, $field) && count($a) >= 3 && count($b) >= 3) {
-                    $next[] = $a;
-                    $next[] = $b;
-                } else {
-                    $next[] = $piece;
+                // straddles() first: clip() is pure, so a piece that cannot straddle needs neither clip.
+                if (self::straddles($piece, $field)) {
+                    $a = self::clip($piece, $field, 1);
+                    $b = self::clip($piece, $field, -1);
+                    if (count($a) >= 3 && count($b) >= 3) {
+                        $next[] = $a;
+                        $next[] = $b;
+                        continue;
+                    }
                 }
+                $next[] = $piece;
             }
             $pieces = $next;
         }
