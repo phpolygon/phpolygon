@@ -10,6 +10,8 @@ use PHPolygon\Component\Transform2D;
 use PHPolygon\Component\Transform3D;
 use PHPolygon\ECS\ComponentInterface;
 use PHPolygon\ECS\Entity;
+use PHPolygon\ECS\EntityReferences;
+use PHPolygon\ECS\UnresolvedReference;
 use PHPolygon\ECS\World;
 
 class SceneBuilder
@@ -19,10 +21,57 @@ class SceneBuilder
 
     private ?PrefabRegistry $prefabRegistry = null;
 
+    /** Documents opened so far; 0 = every declaration was written by code. */
+    private int $documentCount = 0;
+
+    /** @var list<int> */
+    private array $openDocuments = [];
+
+    /** @var list<array{int, ComponentInterface, string}> document, live component, entity name */
+    private array $documentComponents = [];
+
+    /** @var array<int, list<array{?int, int}>> document => [source id, live id] */
+    private array $documentIds = [];
+
+    /** @var list<array{int, int}> parent/child links held back until the document ids are resolved */
+    private array $pendingLinks = [];
+
+    /** @var list<UnresolvedReference> */
+    private array $unresolved = [];
+
+    /**
+     * Declare what follows as one authored document (a scene or prefab file): the entity ids its
+     * components hold are document ids, matched against {@see EntityDeclaration::sourceId()} and
+     * replaced by live ids on materialization. One that matches nothing is cleared and reported.
+     * Components declared outside of a document keep their ids as they are (live ids).
+     */
+    public function beginDocument(): void
+    {
+        $this->openDocuments[] = ++$this->documentCount;
+    }
+
+    public function endDocument(): void
+    {
+        if (array_pop($this->openDocuments) === null) {
+            throw new \LogicException('SceneBuilder::endDocument() without beginDocument().');
+        }
+    }
+
+    /** @return list<UnresolvedReference> of the last materialization */
+    public function unresolvedReferences(): array
+    {
+        return $this->unresolved;
+    }
+
+    private function currentDocument(): ?int
+    {
+        return $this->openDocuments === [] ? null : $this->openDocuments[count($this->openDocuments) - 1];
+    }
+
     public function entity(string $name): EntityDeclaration
     {
         Heartbeat::beat();
-        $decl = new EntityDeclaration($name, $this);
+        $decl = new EntityDeclaration($name, $this, $this->currentDocument());
         $this->declarations[] = $decl;
         return $decl;
     }
@@ -34,7 +83,7 @@ class SceneBuilder
     {
         /** @var PrefabInterface $prefab */
         $prefab = new $prefabClass();
-        $decl = $prefab->build($this);
+        $decl = $this->buildPrefab($prefab);
         $decl->setPrefabSource($prefabClass);
         return $decl;
     }
@@ -92,7 +141,7 @@ class SceneBuilder
         }
 
         $startIndex = count($this->declarations);
-        $decl = $prefab->build($this);
+        $decl = $this->buildPrefab($prefab);
         $decl->setPrefabSource($prefab::class);
 
         // Flag every OTHER declaration build() emitted (the geometry parts) as
@@ -125,6 +174,24 @@ class SceneBuilder
     }
 
     /**
+     * A prefab's build() is code, not part of the document placing it: only the anchor it returns
+     * belongs to the document, the parts keep whatever ids build() gave them.
+     */
+    private function buildPrefab(PrefabInterface $prefab): EntityDeclaration
+    {
+        $open = $this->openDocuments;
+        $this->openDocuments = [];
+        try {
+            $decl = $prefab->build($this);
+        } finally {
+            $this->openDocuments = $open;
+        }
+        $decl->setDocument($this->currentDocument());
+
+        return $decl;
+    }
+
+    /**
      * Bind a Prefab instance to this builder so its modifier chain can finish
      * with `->place(...)`. Returns the same instance for fluent chaining.
      *
@@ -152,10 +219,12 @@ class SceneBuilder
     public function materialize(World $world): array
     {
         $map = [];
+        $this->resetReferences();
         foreach ($this->declarations as $decl) {
             $this->materializeDeclaration($decl, $world, null, $map);
             Heartbeat::beat();
         }
+        $this->resolveReferences($world);
         return $map;
     }
 
@@ -177,6 +246,7 @@ class SceneBuilder
         // Popped from the end of a reversed copy: each declaration is let go of as it is done, in declaration order.
         $pending = array_reverse($this->declarations);
         $this->declarations = [];
+        $this->resetReferences();
         while (($decl = array_pop($pending)) !== null) {
             $this->materializeDeclaration($decl, $world, null, $map);
             if ($decl->isPersistent()) {
@@ -185,6 +255,7 @@ class SceneBuilder
             $decl->dispose();
             Heartbeat::beat();
         }
+        $this->resolveReferences($world);
 
         return $map;
     }
@@ -214,36 +285,34 @@ class SceneBuilder
         $id = $entity->id;
         $map[$decl->getName()] = $id;
 
+        $document = $decl->getDocument();
+        if ($document !== null) {
+            $this->documentIds[$document][] = [$decl->getSourceId(), $id];
+        }
+
         // Auto-attach NameTag
         $hasNameTag = false;
         foreach ($decl->getComponents() as $component) {
             if ($component instanceof NameTag) {
                 $hasNameTag = true;
             }
-            $entity->attach(clone $component);
+            $clone = clone $component;
+            $entity->attach($clone);
+            if ($document !== null && EntityReferences::properties($clone::class) !== []) {
+                $this->documentComponents[] = [$document, $clone, $decl->getName()];
+            }
         }
         if (!$hasNameTag) {
             $entity->attach(new NameTag($decl->getName()));
         }
 
-        // Wire up parent/child links on whichever transform component exists.
+        // Wire up parent/child links on whichever transform component exists. With documents in
+        // play that waits until their ids are resolved, or live and document ids would mix.
         if ($parentId !== null) {
-            $transform2D = $world->tryGetComponent($id, Transform2D::class);
-            if ($transform2D instanceof Transform2D) {
-                $transform2D->parentEntityId = $parentId;
-            }
-            $parentTransform2D = $world->tryGetComponent($parentId, Transform2D::class);
-            if ($parentTransform2D instanceof Transform2D) {
-                $parentTransform2D->childEntityIds[] = $id;
-            }
-
-            $transform3D = $world->tryGetComponent($id, Transform3D::class);
-            if ($transform3D instanceof Transform3D) {
-                $transform3D->parentEntityId = $parentId;
-            }
-            $parentTransform3D = $world->tryGetComponent($parentId, Transform3D::class);
-            if ($parentTransform3D instanceof Transform3D) {
-                $parentTransform3D->childEntityIds[] = $id;
+            if ($this->documentCount === 0) {
+                $this->link($world, $parentId, $id);
+            } else {
+                $this->pendingLinks[] = [$parentId, $id];
             }
         }
 
@@ -253,5 +322,47 @@ class SceneBuilder
         }
 
         return $id;
+    }
+
+    private function link(World $world, int $parentId, int $id): void
+    {
+        $transform2D = $world->tryGetComponent($id, Transform2D::class);
+        if ($transform2D instanceof Transform2D) {
+            $transform2D->parentEntityId = $parentId;
+        }
+        $parentTransform2D = $world->tryGetComponent($parentId, Transform2D::class);
+        if ($parentTransform2D instanceof Transform2D && !in_array($id, $parentTransform2D->childEntityIds, true)) {
+            $parentTransform2D->childEntityIds[] = $id;
+        }
+
+        $transform3D = $world->tryGetComponent($id, Transform3D::class);
+        if ($transform3D instanceof Transform3D) {
+            $transform3D->parentEntityId = $parentId;
+        }
+        $parentTransform3D = $world->tryGetComponent($parentId, Transform3D::class);
+        if ($parentTransform3D instanceof Transform3D && !in_array($id, $parentTransform3D->childEntityIds, true)) {
+            $parentTransform3D->childEntityIds[] = $id;
+        }
+    }
+
+    private function resetReferences(): void
+    {
+        $this->documentComponents = [];
+        $this->documentIds = [];
+        $this->pendingLinks = [];
+        $this->unresolved = [];
+    }
+
+    private function resolveReferences(World $world): void
+    {
+        $maps = array_map(EntityReferences::idMap(...), $this->documentIds);
+        foreach ($this->documentComponents as [$document, $component, $name]) {
+            array_push($this->unresolved, ...EntityReferences::remap($component, $maps[$document] ?? [], $name));
+        }
+        foreach ($this->pendingLinks as [$parentId, $id]) {
+            $this->link($world, $parentId, $id);
+        }
+        $this->documentComponents = $this->documentIds = $this->pendingLinks = [];
+        EntityReferences::report($this->unresolved);
     }
 }

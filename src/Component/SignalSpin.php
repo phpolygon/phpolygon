@@ -7,6 +7,7 @@ namespace PHPolygon\Component;
 use PHPolygon\ECS\AbstractComponent;
 use PHPolygon\ECS\Attribute\Category;
 use PHPolygon\ECS\Attribute\Hidden;
+use PHPolygon\ECS\Attribute\EntityRef;
 use PHPolygon\ECS\Attribute\Property;
 use PHPolygon\ECS\Attribute\Serializable;
 use PHPolygon\Math\Quaternion;
@@ -38,6 +39,7 @@ class SignalSpin extends AbstractComponent
 {
     /** Entity holding the {@see Signals}; null = this entity, or its nearest ancestor that has them. */
     #[Property]
+    #[EntityRef]
     public ?int $source = null;
 
     #[Property(editorHint: 'vec3')]
@@ -64,6 +66,7 @@ class SignalSpin extends AbstractComponent
 
     /** Entity with a {@see SignalTrack} whose travel this part follows; null = own drive. */
     #[Property]
+    #[EntityRef]
     public ?int $followTrack = null;
 
     /** Follow the distance of the nearest {@see RouteFollower} (this entity or an ancestor). */

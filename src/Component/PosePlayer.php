@@ -7,6 +7,7 @@ namespace PHPolygon\Component;
 use PHPolygon\ECS\AbstractComponent;
 use PHPolygon\ECS\Attribute\Category;
 use PHPolygon\ECS\Attribute\Hidden;
+use PHPolygon\ECS\Attribute\EntityRef;
 use PHPolygon\ECS\Attribute\Property;
 use PHPolygon\ECS\Attribute\Serializable;
 
@@ -45,6 +46,7 @@ class PosePlayer extends AbstractComponent
 
     /** @var array<string, int> joint name => part entity id */
     #[Property]
+    #[EntityRef]
     public array $bindings = [];
 
     /** @var list<string> idle variants while in idle mode */

@@ -7,6 +7,7 @@ namespace PHPolygon\Component;
 use PHPolygon\ECS\AbstractComponent;
 use PHPolygon\ECS\Attribute\Category;
 use PHPolygon\ECS\Attribute\Hidden;
+use PHPolygon\ECS\Attribute\EntityRef;
 use PHPolygon\ECS\Attribute\Property;
 use PHPolygon\ECS\Attribute\Range;
 use PHPolygon\ECS\Attribute\Serializable;
@@ -28,10 +29,12 @@ class Transform2D extends AbstractComponent
     public Vec2 $scale;
 
     #[Property]
+    #[EntityRef]
     public ?int $parentEntityId = null;
 
     /** @var list<int> */
     #[Property]
+    #[EntityRef]
     public array $childEntityIds = [];
 
     #[Hidden]

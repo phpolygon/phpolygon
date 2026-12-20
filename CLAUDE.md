@@ -1994,6 +1994,31 @@ $lines = $system->linesOf($world, $id);   // plain strings for the game's own di
   returns the ids for a game without an event dispatcher.
 - Scene content: `ProgressBoard` is serialisable (lines, progress, track width).
 
+### Entity references (`#[EntityRef]`)
+
+An entity id only means something in the World or document it came from. A serialised property that holds one
+carries `#[PHPolygon\ECS\Attribute\EntityRef]` (`int`, `?int`, or an array whose values are ids; `positional: true`
+when the list positions mean something, as in `TransportRun::$items`). 0 and null mean "no entity".
+`tests/ECS/EntityRefMarkerTest.php` fails on a serialised id-like property without the marker.
+
+Every load path replaces document ids by the ids of the entities it created:
+
+| Path | Where the document id comes from |
+|---|---|
+| `WorldImporter::apply()` | entity `id` (`WorldExporter` writes it) |
+| `PrefabExporter` / `PrefabInstantiator` | node `id`, written only on referenced nodes |
+| `JsonSceneLoader::load()` | entity `id`; each call is its own document |
+| `SceneBuilder::materialize[AndRelease]()` | `->sourceId(n)` between `beginDocument()` / `endDocument()` (generated PHP scenes) |
+
+- A document without ids falls back to `entity_<n>` names (what the exporters call unnamed entities).
+- A reference that names no entity of its document, or an id two entities claim, is cleared (`?int` -> null, `int` -> 0,
+  array entry removed or 0 when positional), logged with `Log::warning` and listed by `unresolvedReferences()` on the
+  importer, instantiator, exporter and builder. A `?int` `source` cleared to null falls back to its own/ancestor `Signals`.
+- Components declared outside a document keep their ids (live ids, set by code). A prefab's `build()` is code: only the
+  anchor it returns belongs to the placing document.
+- PHP scenes generated before this carry raw ids and no `beginDocument()`: they load as before; regenerate them.
+- `JsonSceneLoader` does not load `children` of a plain entity (unchanged), so references to them are reported.
+
 ### Signal motion — machines driven by channels (`Signals` + `SignalMotionSystem`)
 
 Parametric motion for machines, doors and displays, driven by named channels the game writes
@@ -2027,7 +2052,7 @@ $signals->pulse('spawn', 4.0);                                       // one more
   `TrackEnd::Loop` makes the track a circuit (items wrap, all move alike, each wrap is an arrival; close
   the polyline). `$startDistances` seats the first items before the track ever runs, so a halted or
   reduced-motion circuit shows its load.
-- **Scene content** has no entity ids yet: a track without `$items` takes its direct children marked
+- **Scene content** needs no entity ids: a track without `$items` takes its direct children marked
   `SignalTrackItem` (declared order; points local to the track's entity), and a `SignalTrack` / `SignalSpin` /
   `SignalSwitch` / `StagedSignal` with `source` null and no `Signals` of its own uses those of its nearest
   ancestor (`Motion\SignalSource`, resolved when read, never stored).

@@ -7,6 +7,7 @@ namespace PHPolygon\Component;
 use PHPolygon\ECS\AbstractComponent;
 use PHPolygon\ECS\Attribute\Category;
 use PHPolygon\ECS\Attribute\Hidden;
+use PHPolygon\ECS\Attribute\EntityRef;
 use PHPolygon\ECS\Attribute\Property;
 use PHPolygon\ECS\Attribute\Serializable;
 use PHPolygon\Math\Vec3;
@@ -32,6 +33,7 @@ class HaulLink extends AbstractComponent
 {
     /** Entity that carries the load; needs a {@see Transform3D}. */
     #[Property]
+    #[EntityRef]
     public int $carrierId;
 
     /** Where the figure's own right hand (part Hand_0) goes, in the carrier's frame. */
@@ -80,6 +82,7 @@ class HaulLink extends AbstractComponent
 
     /** Entity to rest looking at ('entity'); its world position is read every tick, a gone entity keeps the last heading. */
     #[Property]
+    #[EntityRef]
     public int $restEntity = 0;
 
     /** Where to stand while resting, in the carrier's frame (null = where it carries). */

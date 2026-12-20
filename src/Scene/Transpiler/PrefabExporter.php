@@ -6,8 +6,10 @@ namespace PHPolygon\Scene\Transpiler;
 
 use PHPolygon\Component\NameTag;
 use PHPolygon\Component\Transform3D;
+use PHPolygon\ECS\EntityReferences;
 use PHPolygon\ECS\Serializer\AttributeSerializer;
 use PHPolygon\ECS\Serializer\SerializerInterface;
+use PHPolygon\ECS\UnresolvedReference;
 use PHPolygon\ECS\World;
 
 /**
@@ -18,15 +20,33 @@ use PHPolygon\ECS\World;
  * nested `{ name, components, children }` tree. An entity's NameTag becomes the
  * node `name` (not duplicated as a component), and Transform3D's runtime
  * parent/child ids are stripped — the hierarchy is captured by the nesting so
- * the prefab is position-/id-independent.
+ * the prefab is position-/id-independent. Other entity references
+ * ({@see \PHPolygon\ECS\Attribute\EntityRef}) keep their value and the node they
+ * point at carries it as its `id`; one that leaves the subtree cannot be part of
+ * a prefab, it is cleared and reported.
  */
 final class PrefabExporter
 {
     private SerializerInterface $serializer;
 
+    /** @var list<UnresolvedReference> */
+    private array $unresolved = [];
+
+    /** @var array<int, int> the subtree's entity ids, mapped to themselves */
+    private array $subtree = [];
+
+    /** @var array<int, true> entity ids some exported component refers to */
+    private array $referenced = [];
+
     public function __construct(?SerializerInterface $serializer = null)
     {
         $this->serializer = $serializer ?? new AttributeSerializer();
+    }
+
+    /** @return list<UnresolvedReference> of the last {@see export()} */
+    public function unresolvedReferences(): array
+    {
+        return $this->unresolved;
     }
 
     /**
@@ -34,13 +54,49 @@ final class PrefabExporter
      */
     public function export(World $world, int $rootEntityId, ?string $name = null): array
     {
+        $this->unresolved = [];
+        $this->referenced = [];
+        $this->subtree = [];
+        $this->collectSubtree($world, $rootEntityId);
+
         $root = $this->exportNode($world, $rootEntityId);
+        $this->markReferenced($root);
+        EntityReferences::report($this->unresolved);
 
         return [
             '_version' => PrefabDocument::VERSION,
             'name' => $name ?? (is_string($root['name']) ? $root['name'] : 'prefab'),
             'root' => $root,
         ];
+    }
+
+    private function collectSubtree(World $world, int $entityId): void
+    {
+        $this->subtree[$entityId] = $entityId;
+        foreach ($world->tryGetComponent($entityId, Transform3D::class)->childEntityIds ?? [] as $childId) {
+            if ($world->isAlive($childId)) {
+                $this->collectSubtree($world, $childId);
+            }
+        }
+    }
+
+    /**
+     * Keep the `id` of referenced nodes only, so a prefab without references does
+     * not depend on the world it came from.
+     *
+     * @param array<string, mixed> $node
+     */
+    private function markReferenced(array &$node): void
+    {
+        if (!is_int($node['id']) || !isset($this->referenced[$node['id']])) {
+            unset($node['id']);
+        }
+        if (isset($node['children']) && is_array($node['children'])) {
+            foreach ($node['children'] as &$child) {
+                /** @var array<string, mixed> $child */
+                $this->markReferenced($child);
+            }
+        }
     }
 
     /**
@@ -58,6 +114,14 @@ final class PrefabExporter
                 continue;
             }
 
+            if (!$component instanceof Transform3D && EntityReferences::properties($component::class) !== []) {
+                $component = clone $component;
+                array_push($this->unresolved, ...EntityReferences::remap($component, $this->subtree, $name));
+                foreach (EntityReferences::idsOf($component) as $id) {
+                    $this->referenced[$id] = true;
+                }
+            }
+
             $data = $this->serializer->toArray($component);
 
             if ($component instanceof Transform3D) {
@@ -70,6 +134,7 @@ final class PrefabExporter
         }
 
         $node = [
+            'id' => $entityId,
             'name' => $name,
             'components' => $components,
         ];

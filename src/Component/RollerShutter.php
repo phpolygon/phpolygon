@@ -7,6 +7,7 @@ namespace PHPolygon\Component;
 use PHPolygon\ECS\AbstractComponent;
 use PHPolygon\ECS\Attribute\Category;
 use PHPolygon\ECS\Attribute\Hidden;
+use PHPolygon\ECS\Attribute\EntityRef;
 use PHPolygon\ECS\Attribute\Property;
 use PHPolygon\ECS\Attribute\Serializable;
 
@@ -150,6 +151,7 @@ class RollerShutter extends AbstractComponent
 
     /** Entity holding the {@see Signals}; null = this entity, or its nearest ancestor that has them. */
     #[Property]
+    #[EntityRef]
     public ?int $source = null;
 
     /** Ignores every trigger. */

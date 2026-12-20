@@ -7,6 +7,7 @@ namespace PHPolygon\Component;
 use PHPolygon\ECS\AbstractComponent;
 use PHPolygon\ECS\Attribute\Category;
 use PHPolygon\ECS\Attribute\Hidden;
+use PHPolygon\ECS\Attribute\EntityRef;
 use PHPolygon\ECS\Attribute\Property;
 use PHPolygon\ECS\Attribute\Serializable;
 use PHPolygon\Math\Mat4;
@@ -56,6 +57,7 @@ class Transform3D extends AbstractComponent
     }
 
     #[Property]
+    #[EntityRef]
     public ?int $parentEntityId = null {
         set {
             $this->parentEntityId = $value;
@@ -65,6 +67,7 @@ class Transform3D extends AbstractComponent
 
     /** @var list<int> */
     #[Property]
+    #[EntityRef]
     public array $childEntityIds = [];
 
     /**

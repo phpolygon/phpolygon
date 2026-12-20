@@ -7,6 +7,7 @@ namespace PHPolygon\Component;
 use PHPolygon\ECS\AbstractComponent;
 use PHPolygon\ECS\Attribute\Category;
 use PHPolygon\ECS\Attribute\Hidden;
+use PHPolygon\ECS\Attribute\EntityRef;
 use PHPolygon\ECS\Attribute\Property;
 use PHPolygon\ECS\Attribute\Serializable;
 use PHPolygon\Math\Polyline;
@@ -55,6 +56,7 @@ class SignalTrack extends AbstractComponent
 {
     /** Entity holding the {@see Signals}; null = this entity, or its nearest ancestor that has them. */
     #[Property]
+    #[EntityRef]
     public ?int $source = null;
 
     /** @var list<float> polyline, flat x, y, z per point (at least two points); change it through setPoints() */
@@ -63,6 +65,7 @@ class SignalTrack extends AbstractComponent
 
     /** @var list<int> entity ids of the item pool */
     #[Property]
+    #[EntityRef]
     public array $items = [];
 
     #[Property]

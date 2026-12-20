@@ -7,6 +7,7 @@ namespace PHPolygon\Component;
 use PHPolygon\ECS\AbstractComponent;
 use PHPolygon\ECS\Attribute\Category;
 use PHPolygon\ECS\Attribute\Hidden;
+use PHPolygon\ECS\Attribute\EntityRef;
 use PHPolygon\ECS\Attribute\Property;
 use PHPolygon\ECS\Attribute\Serializable;
 use PHPolygon\Math\Vec3;
@@ -36,6 +37,7 @@ class HaulerBrain extends AbstractComponent
 
     /** The figure that walks with a cart (it carries the {@see HaulLink}); null = the lead root is the figure. */
     #[Property]
+    #[EntityRef]
     public ?int $figureId = null;
 
     /** Added to every route point of every job (the jobs are in a local space). */

@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace PHPolygon\Scene\Transpiler;
 
+use PHPolygon\ECS\ComponentInterface;
+use PHPolygon\ECS\EntityReferences;
 use PHPolygon\ECS\Serializer\AttributeSerializer;
 use PHPolygon\Scene\EntityDeclaration;
 use PHPolygon\Scene\Scene;
@@ -30,22 +32,64 @@ class SceneTranspiler
         $builder = new SceneBuilder();
         $scene->build($builder);
 
+        // Skip declarations a prefab's build() emitted: the anchor carries
+        // the prefab reference and regenerates them on load.
+        $declarations = array_values(array_filter(
+            $builder->getDeclarations(),
+            static fn(EntityDeclaration $decl): bool => !$decl->isGeneratedByPrefab(),
+        ));
+        $renumber = $this->renumberDocuments($declarations);
+
         return [
             '_version' => JsonSceneFormat::VERSION,
             '_scene' => get_class($scene),
             'name' => $scene->getName(),
             'config' => $this->serializer->toArray($scene->getConfig()),
             'systems' => $scene->getSystems(),
-            'entities' => array_values(array_map(
-                fn(EntityDeclaration $decl) => $this->declarationToArray($decl),
-                // Skip declarations a prefab's build() emitted: the anchor carries
-                // the prefab reference and regenerates them on load.
-                array_filter(
-                    $builder->getDeclarations(),
-                    static fn(EntityDeclaration $decl): bool => !$decl->isGeneratedByPrefab(),
-                ),
-            )),
+            'entities' => array_map(
+                fn(EntityDeclaration $decl) => $this->declarationToArray($decl, $renumber),
+                $declarations,
+            ),
         ];
+    }
+
+    /**
+     * A scene that loads several documents may use one source id in each, and the
+     * result is one document. Only then are ids renumbered.
+     *
+     * @param list<EntityDeclaration> $declarations
+     * @return array<int, array<int, int>> document => source id => id written, empty when no renumbering is needed
+     */
+    private function renumberDocuments(array $declarations): array
+    {
+        $pairs = [];
+        $queue = $declarations;
+        for ($i = 0; $i < count($queue); $i++) {
+            array_push($queue, ...$queue[$i]->getChildren());
+            $document = $queue[$i]->getDocument();
+            $id = $queue[$i]->getSourceId();
+            if ($document !== null && $id !== null) {
+                $pairs[] = [$document, $id];
+            }
+        }
+        $ids = array_column($pairs, 1);
+        $documents = [];
+        foreach ($pairs as [$document, $id]) {
+            $documents[$id][$document] = true;
+        }
+        if ($ids === [] || array_filter($documents, static fn(array $owners): bool => count($owners) > 1) === []) {
+            return [];
+        }
+
+        $next = max($ids);
+        $renumber = [];
+        $taken = [];
+        foreach ($pairs as [$document, $id]) {
+            $renumber[$document][$id] ??= isset($taken[$id]) ? ++$next : $id;
+            $taken[$id] = true;
+        }
+
+        return $renumber;
     }
 
     /**
@@ -107,9 +151,10 @@ class SceneTranspiler
     }
 
     /**
+     * @param array<int, array<int, int>> $renumber see {@see renumberDocuments()}
      * @return array<string, mixed>
      */
-    private function declarationToArray(EntityDeclaration $decl): array
+    private function declarationToArray(EntityDeclaration $decl, array $renumber): array
     {
         // A prefab anchor serializes its authored INPUT (placement + variant /
         // gameplay components), NOT build()'s derived output — the geometry is
@@ -118,16 +163,26 @@ class SceneTranspiler
         $sourceComponents = $authored ?? $decl->getComponents();
 
         $components = [];
+        $document = $decl->getDocument();
         foreach ($sourceComponents as $component) {
+            if ($document !== null && $renumber !== []) {
+                $component = $this->renumbered($component, $renumber[$document] ?? [], $decl->getName());
+            }
             $components[] = $this->serializer->toArray($component);
         }
 
         $children = [];
         foreach ($decl->getChildren() as $child) {
-            $children[] = $this->declarationToArray($child);
+            $children[] = $this->declarationToArray($child, $renumber);
+        }
+
+        $id = $decl->getSourceId();
+        if ($id !== null && $document !== null) {
+            $id = $renumber[$document][$id] ?? $id;
         }
 
         return array_filter([
+            'id' => $id,
             'name' => $decl->getName(),
             'persistent' => $decl->isPersistent() ?: null,
             'prefab' => $decl->getPrefabSource(),
@@ -135,5 +190,17 @@ class SceneTranspiler
             'components' => $components,
             'children' => $children ?: null,
         ], fn($v) => $v !== null);
+    }
+
+    /** @param array<int, int> $ids */
+    private function renumbered(ComponentInterface $component, array $ids, string $owner): ComponentInterface
+    {
+        if (EntityReferences::properties($component::class) === []) {
+            return $component;
+        }
+        $copy = clone $component;
+        EntityReferences::report(EntityReferences::remap($copy, $ids, $owner));
+
+        return $copy;
     }
 }
