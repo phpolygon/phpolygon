@@ -90,7 +90,9 @@ class EntityDeclaration
 
     public function tag(string ...$tags): self
     {
-        array_push($this->tags, ...$tags);
+        // A prefab that tags its root and the generated scene that restates the
+        // tag must not add up from one save to the next.
+        $this->tags = array_values(array_unique([...$this->tags, ...$tags]));
         return $this;
     }
 

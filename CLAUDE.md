@@ -96,6 +96,15 @@ of ticks, with an inline fallback without ext-parallel that gives the same answe
   New components must never implement manual `toJson()` / `fromJson()` methods —
   the serialiser handles this automatically.
 - Scene PHP files are version-controlled as code. JSON files are derived artefacts.
+- **The generated PHP carries exactly the document's values** (`PhpCodeGenerator`). A constructor
+  argument is written only where the parameter means the same as the property of its name (a promoted
+  one, or the same non-array type); everything else is assigned after construction, as
+  `AttributeSerializer::fromArray()` does. So a constructor may take `list<Vec3>` or a value object
+  over a flat property (`RouteFollower`, `SignalTrack`, `TransportRun`). A value that cannot be
+  written throws instead of being skipped.
+  `tests/Scene/Transpiler/ComponentCodegenRoundTripTest.php` round-trips every component found in
+  `src/`: a new array property needs a realistic value there unless its `@var` element type is plain,
+  and a property a constructor validates, clamps or normalises needs a valid one.
 
 ### Layout sockets — how level parts fit together
 When a room, hall or yard is built from independent parts (walls, ceiling, doors,
