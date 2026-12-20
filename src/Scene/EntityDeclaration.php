@@ -42,10 +42,42 @@ class EntityDeclaration
 
     private ?EntityDeclaration $parent = null;
 
+    /** The id this entity has in its source document, see {@see sourceId()}. */
+    private ?int $sourceId = null;
+
     public function __construct(
         private readonly string $name,
         private readonly SceneBuilder $builder,
+        private ?int $document = null,
     ) {}
+
+    /**
+     * The id this entity goes by inside its document ({@see SceneBuilder::beginDocument()}):
+     * what another component of the same document holds in an {@see \PHPolygon\ECS\Attribute\EntityRef}
+     * property to mean this entity. Replaced by the live entity id when the document is materialized.
+     */
+    public function sourceId(int $id): self
+    {
+        $this->sourceId = $id;
+        return $this;
+    }
+
+    public function getSourceId(): ?int
+    {
+        return $this->sourceId;
+    }
+
+    /** @internal The document this declaration belongs to, null for one declared by code. */
+    public function getDocument(): ?int
+    {
+        return $this->document;
+    }
+
+    /** @internal */
+    public function setDocument(?int $document): void
+    {
+        $this->document = $document;
+    }
 
     public function with(ComponentInterface $component): self
     {
@@ -74,7 +106,7 @@ class EntityDeclaration
 
     public function child(string $name): EntityDeclaration
     {
-        $child = new EntityDeclaration($name, $this->builder);
+        $child = new EntityDeclaration($name, $this->builder, $this->document);
         $child->parent = $this;
         $this->children[] = $child;
         return $child;

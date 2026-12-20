@@ -7,6 +7,7 @@ namespace PHPolygon\Component;
 use PHPolygon\ECS\AbstractComponent;
 use PHPolygon\ECS\Attribute\Category;
 use PHPolygon\ECS\Attribute\Hidden;
+use PHPolygon\ECS\Attribute\EntityRef;
 use PHPolygon\ECS\Attribute\Property;
 use PHPolygon\ECS\Attribute\Serializable;
 use PHPolygon\Math\Vec3;
@@ -22,6 +23,7 @@ use PHPolygon\Math\Vec3;
 class SquadMember extends AbstractComponent
 {
     #[Property]
+    #[EntityRef]
     public int $leaderId;
 
     /** Place in the formation, counted from 0. */

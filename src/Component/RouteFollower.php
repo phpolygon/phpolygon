@@ -7,6 +7,7 @@ namespace PHPolygon\Component;
 use PHPolygon\ECS\AbstractComponent;
 use PHPolygon\ECS\Attribute\Category;
 use PHPolygon\ECS\Attribute\Hidden;
+use PHPolygon\ECS\Attribute\EntityRef;
 use PHPolygon\ECS\Attribute\Property;
 use PHPolygon\ECS\Attribute\Serializable;
 use PHPolygon\Math\Polyline;
@@ -95,6 +96,7 @@ class RouteFollower extends AbstractComponent
 
     /** Entity holding the {@see Signals}; null = this entity, or its nearest ancestor that has them. */
     #[Property]
+    #[EntityRef]
     public ?int $source = null;
 
     #[Property]
@@ -178,6 +180,7 @@ class RouteFollower extends AbstractComponent
 
     /** @var list<int> entities that are never in this follower's way, see addCrew() */
     #[Property]
+    #[EntityRef]
     public array $crew = [];
 
     /** @var array<int, Transform3D> crew id => the transform it was seen with, to notice a reused id */
@@ -186,6 +189,7 @@ class RouteFollower extends AbstractComponent
 
     /** @var list<int> entities whose mesh was hidden because the follower is far */
     #[Property]
+    #[EntityRef]
     public array $hiddenMeshes = [];
 
     /** Where the plan is, as of the last update. */

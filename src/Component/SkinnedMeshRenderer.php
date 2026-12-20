@@ -6,6 +6,7 @@ namespace PHPolygon\Component;
 
 use PHPolygon\ECS\AbstractComponent;
 use PHPolygon\ECS\Attribute\Category;
+use PHPolygon\ECS\Attribute\EntityRef;
 use PHPolygon\ECS\Attribute\Property;
 use PHPolygon\ECS\Attribute\Serializable;
 use PHPolygon\Geometry\SkinnedMeshData;
@@ -53,6 +54,7 @@ class SkinnedMeshRenderer extends AbstractComponent
 
     /** Entity whose {@see PosePlayer} poses this figure; null = this entity's own. */
     #[Property]
+    #[EntityRef]
     public ?int $poseEntityId = null;
 
     /** Packed palette set by the game; runtime state, not saved. */

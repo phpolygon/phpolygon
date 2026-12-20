@@ -7,6 +7,7 @@ namespace PHPolygon\Component;
 use PHPolygon\ECS\AbstractComponent;
 use PHPolygon\ECS\Attribute\Category;
 use PHPolygon\ECS\Attribute\Hidden;
+use PHPolygon\ECS\Attribute\EntityRef;
 use PHPolygon\ECS\Attribute\Property;
 use PHPolygon\ECS\Attribute\Serializable;
 use PHPolygon\Math\Polyline;
@@ -88,6 +89,7 @@ class TransportRun extends AbstractComponent
 
     /** @var list<int> item entity per cargo slot */
     #[Property]
+    #[EntityRef(positional: true)]
     public array $items = [];
 
     /** As of the last update. */

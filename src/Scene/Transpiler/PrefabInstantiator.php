@@ -7,8 +7,11 @@ namespace PHPolygon\Scene\Transpiler;
 use PHPolygon\Component\NameTag;
 use PHPolygon\Component\Transform3D;
 use PHPolygon\ECS\ComponentInterface;
+use PHPolygon\ECS\Entity;
+use PHPolygon\ECS\EntityReferences;
 use PHPolygon\ECS\Serializer\AttributeSerializer;
 use PHPolygon\ECS\Serializer\SerializerInterface;
+use PHPolygon\ECS\UnresolvedReference;
 use PHPolygon\ECS\World;
 use ReflectionClass;
 use PHPolygon\ECS\Attribute\Serializable;
@@ -20,16 +23,27 @@ use PHPolygon\ECS\Attribute\Serializable;
  *
  * Each node becomes an entity with its deserialized components; the tree's
  * parent/child links are rewired with fresh entity ids through Transform3D so
- * a prefab can be stamped in any number of times. Pass a $namePrefix to keep
+ * a prefab can be stamped in any number of times. Other entity references
+ * ({@see \PHPolygon\ECS\Attribute\EntityRef}) are resolved through the nodes'
+ * `id`s; one that names no node is cleared and reported. Pass a $namePrefix to keep
  * NameTags unique across copies.
  */
 final class PrefabInstantiator
 {
     private SerializerInterface $serializer;
 
+    /** @var list<UnresolvedReference> */
+    private array $unresolved = [];
+
     public function __construct(?SerializerInterface $serializer = null)
     {
         $this->serializer = $serializer ?? new AttributeSerializer();
+    }
+
+    /** @return list<UnresolvedReference> of the last {@see instantiate()} */
+    public function unresolvedReferences(): array
+    {
+        return $this->unresolved;
     }
 
     /**
@@ -43,15 +57,58 @@ final class PrefabInstantiator
         /** @var array<string, mixed> $root */
         $root = $prefab['root'];
 
-        return $this->instantiateNode($world, $root, null, $namePrefix);
+        // All entities first: a component may refer to a node further down.
+        $nodes = [];
+        $parents = [];
+        $this->collectNodes($root, null, $nodes, $parents);
+        $spawned = [];
+        $pairs = [];
+        $sourceIds = EntityReferences::documentIds($nodes);
+        foreach ($nodes as $i => $node) {
+            $spawned[$i] = $world->createEntity();
+            $pairs[] = [$sourceIds[$i], $spawned[$i]->id];
+        }
+        $ids = EntityReferences::idMap($pairs);
+
+        $this->unresolved = [];
+        foreach ($nodes as $i => $node) {
+            $parent = $parents[$i];
+            $this->instantiateNode($world, $spawned[$i], $node, $parent === null ? null : $spawned[$parent]->id, $ids, $namePrefix);
+        }
+        EntityReferences::report($this->unresolved);
+
+        return $spawned[0]->id;
+    }
+
+    /**
+     * Flatten the node tree, parents before children.
+     *
+     * @param array<string, mixed> $node
+     * @param list<array<string, mixed>> $nodes
+     * @param list<?int> $parents index of each node's parent in $nodes
+     */
+    private function collectNodes(array $node, ?int $parent, array &$nodes, array &$parents): void
+    {
+        $index = count($nodes);
+        $nodes[] = $node;
+        $parents[] = $parent;
+
+        /** @var list<mixed> $children */
+        $children = is_array($node['children'] ?? null) ? $node['children'] : [];
+        foreach ($children as $childNode) {
+            if (is_array($childNode)) {
+                /** @var array<string, mixed> $childNode */
+                $this->collectNodes($childNode, $index, $nodes, $parents);
+            }
+        }
     }
 
     /**
      * @param array<string, mixed> $node
+     * @param array<int, int> $ids source id => live id
      */
-    private function instantiateNode(World $world, array $node, ?int $parentEntityId, string $namePrefix): int
+    private function instantiateNode(World $world, Entity $entity, array $node, ?int $parentEntityId, array $ids, string $namePrefix): void
     {
-        $entity = $world->createEntity();
         $name = is_string($node['name'] ?? null) ? $node['name'] : 'entity_' . $entity->id;
 
         $transform = null;
@@ -80,6 +137,7 @@ final class PrefabInstantiator
                 $transform = $component;
             }
 
+            array_push($this->unresolved, ...EntityReferences::remap($component, $ids, $namePrefix . $name));
             $entity->attach($component);
         }
 
@@ -93,17 +151,6 @@ final class PrefabInstantiator
                 $parentTransform->addChild($transform, $entity->id, $parentEntityId);
             }
         }
-
-        /** @var list<mixed> $children */
-        $children = is_array($node['children'] ?? null) ? $node['children'] : [];
-        foreach ($children as $childNode) {
-            if (is_array($childNode)) {
-                /** @var array<string, mixed> $childNode */
-                $this->instantiateNode($world, $childNode, $entity->id, $namePrefix);
-            }
-        }
-
-        return $entity->id;
     }
 
     /**

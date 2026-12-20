@@ -7,8 +7,10 @@ namespace PHPolygon\Scene\Transpiler;
 use PHPolygon\Component\NameTag;
 use PHPolygon\ECS\Attribute\Serializable;
 use PHPolygon\ECS\ComponentInterface;
+use PHPolygon\ECS\EntityReferences;
 use PHPolygon\ECS\Serializer\AttributeSerializer;
 use PHPolygon\ECS\Serializer\SerializerInterface;
+use PHPolygon\ECS\UnresolvedReference;
 use PHPolygon\ECS\World;
 use ReflectionClass;
 
@@ -25,12 +27,24 @@ final class WorldImporter
 {
     private SerializerInterface $serializer;
 
+    /** @var list<UnresolvedReference> */
+    private array $unresolved = [];
+
     public function __construct(?SerializerInterface $serializer = null)
     {
         $this->serializer = $serializer ?? new AttributeSerializer;
     }
 
+    /** @return list<UnresolvedReference> of the last {@see apply()} */
+    public function unresolvedReferences(): array
+    {
+        return $this->unresolved;
+    }
+
     /**
+     * Entity references ({@see \PHPolygon\ECS\Attribute\EntityRef}) are read as the `id`s of this
+     * document and replaced by the created entities' ids.
+     *
      * @param  array<string, mixed>  $data  Scene-JSON snapshot (from the editor / WorldExporter).
      * @return array<string, int>  Created entities keyed by name.
      */
@@ -40,8 +54,19 @@ final class WorldImporter
         /** @var list<array<string, mixed>> $entities */
         $entities = is_array($data['entities'] ?? null) ? $data['entities'] : [];
 
-        foreach ($entities as $entityData) {
-            $entity = $world->createEntity();
+        // All entities first: a component may refer to one declared later.
+        $sourceIds = EntityReferences::documentIds($entities);
+        $spawned = [];
+        $pairs = [];
+        foreach ($entities as $i => $entityData) {
+            $spawned[$i] = $world->createEntity();
+            $pairs[] = [$sourceIds[$i], $spawned[$i]->id];
+        }
+        $ids = EntityReferences::idMap($pairs);
+        $this->unresolved = [];
+
+        foreach ($entities as $i => $entityData) {
+            $entity = $spawned[$i];
             $name = is_string($entityData['name'] ?? null) ? $entityData['name'] : 'entity_'.$entity->id;
 
             $hasNameTag = false;
@@ -54,6 +79,7 @@ final class WorldImporter
                 }
                 $component = $this->serializer->fromArray($componentData, $class);
                 if ($component instanceof ComponentInterface) {
+                    array_push($this->unresolved, ...EntityReferences::remap($component, $ids, $name));
                     $entity->attach($component);
                     $hasNameTag = $hasNameTag || $component instanceof NameTag;
                 }
@@ -66,6 +92,7 @@ final class WorldImporter
 
             $created[$name] = $entity->id;
         }
+        EntityReferences::report($this->unresolved);
 
         return $created;
     }

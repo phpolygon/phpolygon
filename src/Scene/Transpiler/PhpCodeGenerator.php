@@ -7,6 +7,7 @@ namespace PHPolygon\Scene\Transpiler;
 use PHPolygon\Component\Transform3D;
 use PHPolygon\ECS\Attribute\Property;
 use PHPolygon\ECS\Attribute\Serializable;
+use PHPolygon\ECS\EntityReferences;
 use PHPolygon\Math\Quaternion;
 use PHPolygon\Math\Rect;
 use PHPolygon\Math\Vec2;
@@ -26,6 +27,9 @@ use RuntimeException;
 class PhpCodeGenerator
 {
     private const VALUE_TYPES = [Vec2::class, Vec3::class, Vec4::class, Quaternion::class, Color::class, Rect::class];
+
+    /** @var array<int, true> source ids some component of the scene being generated refers to */
+    private array $referencedIds = [];
 
     public function __construct() {}
 
@@ -111,15 +115,98 @@ class PhpCodeGenerator
         if ($buildPrelude !== '') {
             $code .= rtrim($buildPrelude, "\n") . "\n\n";
         }
+        // Entity references need the document scope and the ids they name; a scene
+        // without references is written as before.
+        $entities = $this->assignSourceIds($entities);
+        if ($this->referencedIds !== []) {
+            $code .= "        \$builder->beginDocument();\n\n";
+        }
         foreach ($entities as $entity) {
             $code .= $this->generateEntityCode($entity, '        ', '$builder');
             $code .= "\n";
+        }
+        if ($this->referencedIds !== []) {
+            $code .= "        \$builder->endDocument();\n";
         }
         $code .= "    }\n";
 
         $code .= "}\n";
 
         return $code;
+    }
+
+    /**
+     * Note every entity's source id under `_sourceId` and collect the ids referred to.
+     * The children of a prefab entity are not written, so they count for neither.
+     *
+     * @param list<array<string, mixed>> $entities
+     * @return list<array<string, mixed>>
+     */
+    private function assignSourceIds(array $entities): array
+    {
+        $this->referencedIds = [];
+        $nodes = [];
+        $this->collectWritten($entities, $nodes);
+        $ids = EntityReferences::documentIds($nodes);
+        $next = 0;
+
+        return $this->withSourceIds($entities, $ids, $next);
+    }
+
+    /**
+     * @param list<array<string, mixed>> $entities
+     * @param list<array<string, mixed>> $nodes out: every entity written, parents first
+     */
+    private function collectWritten(array $entities, array &$nodes): void
+    {
+        foreach ($entities as $entity) {
+            $nodes[] = $entity;
+            $prefab = isset($entity['prefab']) && is_string($entity['prefab']);
+            /** @var list<array<string, mixed>> $components */
+            $components = is_array($entity['components'] ?? null) ? $entity['components'] : [];
+            foreach ($components as $component) {
+                // A prefab's placement keeps position, rotation and scale only.
+                if ($prefab && ($component['_class'] ?? null) === Transform3D::class) {
+                    continue;
+                }
+                foreach (EntityReferences::idsIn($component) as $id) {
+                    $this->referencedIds[$id] = true;
+                }
+            }
+            if (!$prefab && is_array($entity['children'] ?? null)) {
+                /** @var list<array<string, mixed>> $children */
+                $children = $entity['children'];
+                $this->collectWritten($children, $nodes);
+            }
+        }
+    }
+
+    /**
+     * @param list<array<string, mixed>> $entities
+     * @param list<?int> $ids in the order of {@see collectWritten()}
+     * @return list<array<string, mixed>>
+     */
+    private function withSourceIds(array $entities, array $ids, int &$next): array
+    {
+        foreach ($entities as $i => $entity) {
+            $entity['_sourceId'] = $ids[$next++];
+            if (!(isset($entity['prefab']) && is_string($entity['prefab'])) && is_array($entity['children'] ?? null)) {
+                /** @var list<array<string, mixed>> $children */
+                $children = $entity['children'];
+                $entity['children'] = $this->withSourceIds($children, $ids, $next);
+            }
+            $entities[$i] = $entity;
+        }
+
+        return $entities;
+    }
+
+    /** @param array<string, mixed> $entity */
+    private function sourceIdCall(array $entity, string $indent): string
+    {
+        $id = $entity['_sourceId'] ?? null;
+
+        return is_int($id) && isset($this->referencedIds[$id]) ? "\n{$indent}    ->sourceId({$id})" : '';
     }
 
     /**
@@ -150,6 +237,8 @@ class PhpCodeGenerator
                 $code .= "\n{$indent}    ->with({$componentCode})";
             }
         }
+
+        $code .= $this->sourceIdCall($entity, $indent);
 
         if ($persistent) {
             $code .= "\n{$indent}    ->persist()";
@@ -239,6 +328,8 @@ class PhpCodeGenerator
             $componentCode = $this->generateComponentConstructor($component);
             $code .= "\n{$indent}    ->with({$componentCode})";
         }
+
+        $code .= $this->sourceIdCall($child, $indent);
 
         if ($child['persistent'] ?? false) {
             $code .= "\n{$indent}    ->persist()";

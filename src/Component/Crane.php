@@ -7,6 +7,7 @@ namespace PHPolygon\Component;
 use PHPolygon\ECS\AbstractComponent;
 use PHPolygon\ECS\Attribute\Category;
 use PHPolygon\ECS\Attribute\Hidden;
+use PHPolygon\ECS\Attribute\EntityRef;
 use PHPolygon\ECS\Attribute\Property;
 use PHPolygon\ECS\Attribute\Serializable;
 use PHPolygon\Math\Vec3;
@@ -28,18 +29,23 @@ use PHPolygon\Transport\CraneCycle;
 class Crane extends AbstractComponent
 {
     #[Property]
+    #[EntityRef]
     public ?int $bridge = null;
 
     #[Property]
+    #[EntityRef]
     public ?int $trolley = null;
 
     #[Property]
+    #[EntityRef]
     public ?int $hook = null;
 
     #[Property]
+    #[EntityRef]
     public ?int $rope = null;
 
     #[Property]
+    #[EntityRef]
     public ?int $load = null;
 
     /** Height of the trolley above the crane's origin (m). */

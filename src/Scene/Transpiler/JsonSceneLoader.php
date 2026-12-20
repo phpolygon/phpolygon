@@ -7,6 +7,7 @@ namespace PHPolygon\Scene\Transpiler;
 use PHPolygon\Component\Transform3D;
 use PHPolygon\ECS\Attribute\Serializable;
 use PHPolygon\ECS\ComponentInterface;
+use PHPolygon\ECS\EntityReferences;
 use PHPolygon\ECS\Serializer\AttributeSerializer;
 use PHPolygon\ECS\Serializer\SerializerInterface;
 use PHPolygon\Scene\EntityDeclaration;
@@ -57,8 +58,19 @@ final class JsonSceneLoader
         $entities = is_array($sceneJson['entities'] ?? null) ? $sceneJson['entities'] : [];
 
         $result = [];
-        foreach ($entities as $entityData) {
-            $result[] = $this->loadEntity($builder, $entityData, $registry);
+        $ids = EntityReferences::documentIds($entities);
+        // One document per load: entity references resolve within it, at materialization.
+        $builder->beginDocument();
+        try {
+            foreach ($entities as $i => $entityData) {
+                $decl = $this->loadEntity($builder, $entityData, $registry);
+                if ($ids[$i] !== null) {
+                    $decl->sourceId($ids[$i]);
+                }
+                $result[] = $decl;
+            }
+        } finally {
+            $builder->endDocument();
         }
 
         return $result;
