@@ -53,7 +53,7 @@ final readonly class SpeechText
 
     /**
      * @param bool $flatten flatten typography (quotes, brackets, dashes, ellipsis)
-     * @param bool $close end every line with `.` (`。` for Chinese and Japanese) unless it already ends a sentence
+     * @param bool $close end every line with `.` (`。` for Chinese, Cantonese included, and Japanese) unless it already ends a sentence
      * @param array<string, array<array-key, string>> $replacements locale, language or `*` => written => spoken, applied in order
      */
     public function __construct(
@@ -178,6 +178,6 @@ final readonly class SpeechText
         if (str_contains(self::FINAL_MARKS, mb_substr($core, -1))) {
             return $text;
         }
-        return $text . (in_array($language, ['zh', 'ja'], true) ? '。' : '.');
+        return $text . (in_array($language, ['zh', 'yue', 'ja'], true) ? '。' : '.');
     }
 }

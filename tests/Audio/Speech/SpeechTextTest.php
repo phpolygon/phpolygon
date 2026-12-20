@@ -4,12 +4,15 @@ declare(strict_types=1);
 
 namespace PHPolygon\Tests\Audio\Speech;
 
+use PHPolygon\Audio\Speech\ChatterboxSynthesizer;
+use PHPolygon\Audio\Speech\MossTtsSynthesizer;
 use PHPolygon\Audio\Speech\SpeechConfig;
 use PHPolygon\Audio\Speech\SpeechLine;
 use PHPolygon\Audio\Speech\SpeechParams;
 use PHPolygon\Audio\Speech\SpeechStatus;
 use PHPolygon\Audio\Speech\SpeechSync;
 use PHPolygon\Audio\Speech\SpeechText;
+use PHPolygon\Audio\Speech\VoxCpmSynthesizer;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
@@ -178,6 +181,40 @@ final class SpeechTextTest extends TestCase
     public function testWithoutSettingsTheTextIsUntouched(): void
     {
         self::assertSame(" a  „b“ …,\n", (new SpeechText())->prepare(" a  „b“ …,\n", 'en', 'en'));
+    }
+
+    public function testNumericKeysFromJsonAreRules(): void
+    {
+        $json = '{"replacements": {"de": {"0": "null"}, "en": {"1947": "nineteen forty-seven"}}}';
+        $text = SpeechText::fromArray(json_decode($json, true));
+
+        self::assertSame('null', $text->prepare('0', 'de', 'de'));
+        self::assertSame('nineteen forty-seven', $text->prepare('1947', 'en', 'en'));
+    }
+
+    public function testEverySynthesizerClosesChineseAndJapaneseWithTheirMark(): void
+    {
+        $text = new SpeechText(close: true);
+        foreach ([new ChatterboxSynthesizer(''), new VoxCpmSynthesizer(''), new MossTtsSynthesizer('')] as $synthesizer) {
+            foreach (['zh_CN', 'schinese', 'zh-TW', 'ja', 'yue'] as $locale) {
+                $language = $synthesizer->language($locale);
+                if ($language !== null) {
+                    self::assertSame('x。', $text->prepare('x', $locale, $language), $synthesizer::class . " {$locale}");
+                }
+            }
+        }
+    }
+
+    public function testLineOverrideDropsTheReferenceTranscript(): void
+    {
+        $config = SpeechConfig::fromBuildJson([
+            'keys' => ['dialog.*'], 'synthesizer' => 'moss',
+            'voices' => ['one' => ['reference' => 'ref/a.wav', 'params' => ['referenceText' => 'Transcript.', 'audioTopK' => 20]]],
+            'lines' => ['de' => ['dialog.plain' => ['params' => ['referenceText' => null]]]],
+        ]);
+
+        self::assertSame(['audioTopK' => 20], $config?->voiceFor('dialog.plain', 'de')?->params?->toArray());
+        self::assertSame(['audioTopK' => 20, 'referenceText' => 'Transcript.'], $config->voiceFor('dialog.plain', 'en')?->params?->toArray());
     }
 
     /** @return iterable<string, array{array<string, mixed>, string}> */
