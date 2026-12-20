@@ -331,7 +331,7 @@ class SceneBuilder
             $transform2D->parentEntityId = $parentId;
         }
         $parentTransform2D = $world->tryGetComponent($parentId, Transform2D::class);
-        if ($parentTransform2D instanceof Transform2D && !in_array($id, $parentTransform2D->childEntityIds, true)) {
+        if ($parentTransform2D instanceof Transform2D) {
             $parentTransform2D->childEntityIds[] = $id;
         }
 
@@ -340,8 +340,27 @@ class SceneBuilder
             $transform3D->parentEntityId = $parentId;
         }
         $parentTransform3D = $world->tryGetComponent($parentId, Transform3D::class);
-        if ($parentTransform3D instanceof Transform3D && !in_array($id, $parentTransform3D->childEntityIds, true)) {
+        if ($parentTransform3D instanceof Transform3D) {
             $parentTransform3D->childEntityIds[] = $id;
+        }
+    }
+
+    /**
+     * A document may list a child in `childEntityIds` and nest it as well.
+     *
+     * @param list<int> $parentIds
+     */
+    private function dedupeChildren(World $world, array $parentIds): void
+    {
+        foreach ($parentIds as $id) {
+            $transform2D = $world->tryGetComponent($id, Transform2D::class);
+            if ($transform2D instanceof Transform2D) {
+                $transform2D->childEntityIds = array_values(array_unique($transform2D->childEntityIds));
+            }
+            $transform3D = $world->tryGetComponent($id, Transform3D::class);
+            if ($transform3D instanceof Transform3D) {
+                $transform3D->childEntityIds = array_values(array_unique($transform3D->childEntityIds));
+            }
         }
     }
 
@@ -359,9 +378,12 @@ class SceneBuilder
         foreach ($this->documentComponents as [$document, $component, $name]) {
             array_push($this->unresolved, ...EntityReferences::remap($component, $maps[$document] ?? [], $name));
         }
+        $parents = [];
         foreach ($this->pendingLinks as [$parentId, $id]) {
             $this->link($world, $parentId, $id);
+            $parents[$parentId] = true;
         }
+        $this->dedupeChildren($world, array_keys($parents));
         $this->documentComponents = $this->documentIds = $this->pendingLinks = [];
         EntityReferences::report($this->unresolved);
     }

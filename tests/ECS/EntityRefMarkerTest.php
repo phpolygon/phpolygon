@@ -34,7 +34,7 @@ class EntityRefMarkerTest extends TestCase
     public function test_every_id_like_property_is_marked(): void
     {
         $passedAsId = $this->propertiesSystemsPassAsEntityId();
-        self::assertContains('source', $this->passedOrKnown($passedAsId), 'the source scan found nothing to work with');
+        self::assertNotEmpty($passedAsId, 'the scan of src/System found nothing');
 
         $unmarked = [];
         $marked = 0;
@@ -107,16 +107,6 @@ class EntityRefMarkerTest extends TestCase
         }
 
         return $names;
-    }
-
-    /**
-     * @param array<string, true> $passedAsId
-     * @return list<string>
-     */
-    private function passedOrKnown(array $passedAsId): array
-    {
-        // Sources are resolved through SignalSource, not passed straight on.
-        return $passedAsId === [] ? [] : [...array_keys($passedAsId), 'source'];
     }
 
     /** @return list<ReflectionClass<object>> */
