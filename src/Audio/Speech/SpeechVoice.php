@@ -17,6 +17,7 @@ final readonly class SpeechVoice
      * @param list<string> $keys fnmatch patterns of the line keys this voice speaks; [] = every line no other voice claims
      * @param VoiceProfile|null $profile post-processing through {@see \PHPolygon\Audio\Dsp\Voice\VoiceChain}; null = loudness only
      * @param SynthesizerParams|null $params the synthesizer's fine controls ({@see SpeechParams}, {@see VoxCpmParams}); null = the model's defaults
+     * @param array<string, array<array-key, string>> $replacements the voice's own pronunciation fixes by locale ({@see SpeechText})
      */
     public function __construct(
         public string $name,
@@ -27,6 +28,7 @@ final readonly class SpeechVoice
         public float $cfgWeight = 0.5,
         public ?VoiceProfile $profile = null,
         public ?SynthesizerParams $params = null,
+        public array $replacements = [],
     ) {}
 
     public function claims(string $key): bool

@@ -90,7 +90,7 @@ final class SpeechSync
             $pending[$id] = $line;
             $jobs[] = new SpeechJob(
                 $id,
-                $line->text,
+                $line->spokenText,
                 $line->language,
                 $line->voice->reference !== null ? $this->projectRoot . '/' . $line->voice->reference : null,
                 $workDir . '/' . $id . '.wav',
@@ -162,7 +162,7 @@ final class SpeechSync
     private function line(string $locale, string $key, string $text, ?string $language, SpeechManifest $manifest): SpeechLine
     {
         $path = SpeechFiles::path($this->outputDir(), $locale, $key);
-        $voice = $this->config->voiceFor($key);
+        $voice = $this->config->voiceFor($key, $locale);
         if ($voice === null) {
             return new SpeechLine($key, $locale, $text, null, $language, '', $path, SpeechStatus::NoVoice);
         }
@@ -172,13 +172,17 @@ final class SpeechSync
         if (!self::isSpeakable($text)) {
             return new SpeechLine($key, $locale, $text, $voice, $language, '', $path, SpeechStatus::Unspeakable);
         }
+        $spoken = $this->config->text->prepare($text, $locale, $language, $voice->replacements);
+        if (trim($spoken) === '') {
+            return new SpeechLine($key, $locale, $text, $voice, $language, '', $path, SpeechStatus::Unspeakable);
+        }
 
         $cacheKey = hash('sha256', (string) json_encode([
             self::VERSION,
             VoiceChain::CHAIN_VERSION,
             $this->synthesizer->id(),
             $language,
-            $text,
+            $spoken,
             $voice->fingerprint($this->referenceHash($voice)),
         ], JSON_UNESCAPED_UNICODE));
 
@@ -188,7 +192,7 @@ final class SpeechSync
             $recorded !== null || is_file($path) => SpeechStatus::Stale,
             default => SpeechStatus::Missing,
         };
-        return new SpeechLine($key, $locale, $text, $voice, $language, $cacheKey, $path, $status);
+        return new SpeechLine($key, $locale, $text, $voice, $language, $cacheKey, $path, $status, $spoken);
     }
 
     private function referenceHash(SpeechVoice $voice): string
