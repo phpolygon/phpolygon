@@ -15,4 +15,12 @@ enum MenuCommand: string
     case Back = 'back';
     /** The selected row's extra action (Delete / pad X), see {@see MenuItem::withSecondary()}. */
     case Secondary = 'secondary';
+    /**
+     * Tab / pad right shoulder: focus the next zone (header actions, rows, footer actions). Only polled for a
+     * screen that has header or footer actions ({@see Menu::hasBars()}), so a pad reader of an older game is never
+     * asked about it for the screens it knows.
+     */
+    case NextZone = 'next_zone';
+    /** Shift+Tab / pad left shoulder: the previous zone. */
+    case PrevZone = 'prev_zone';
 }

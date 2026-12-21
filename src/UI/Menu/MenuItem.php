@@ -33,6 +33,15 @@ final class MenuItem
     /** @var (\Closure(MenuEvent): void)|null */
     public ?\Closure $secondaryCallback = null;
 
+    /** Second text line under the label (text or locale key); wraps, never cut. */
+    public ?string $hint = null;
+
+    /** Plaque at the right end of the row, e.g. a "soon" marker (text or locale key). */
+    public ?string $badge = null;
+
+    /** Shown in place of {@see $hint} while the row is disabled: why it cannot be used (text or locale key). */
+    public ?string $disabledReason = null;
+
     /** @param (\Closure(MenuEvent): void)|null $callback fired on activation (action) or change (toggle, choice) */
     private function __construct(
         public readonly string $id,
@@ -142,6 +151,49 @@ final class MenuItem
         return $this;
     }
 
+    /** A second text line under the label, in {@see MenuStyle::$hintColor}. */
+    public function withHint(string $hint): self
+    {
+        $this->hint = $hint;
+
+        return $this;
+    }
+
+    /** A plaque at the right end of the row ("soon", "new"); the game supplies the localized text. */
+    public function withBadge(string $badge): self
+    {
+        $this->badge = $badge;
+
+        return $this;
+    }
+
+    /**
+     * Why the row is disabled. Shown as the second line while it is disabled (instead of the hint), readable on the
+     * panel: disabled rows cannot be focused, so the reason is always on screen, not only on focus.
+     */
+    public function withDisabledReason(string $reason): self
+    {
+        $this->disabledReason = $reason;
+
+        return $this;
+    }
+
+    /** Whether the row draws more than a label and a value (second line or plaque). */
+    public function hasExtras(): bool
+    {
+        return ($this->badge ?? '') !== '' || $this->secondLine() !== '';
+    }
+
+    /** The second line as it stands right now: the reason while disabled (when there is one), else the hint. */
+    public function secondLine(): string
+    {
+        if (!$this->enabled && ($this->disabledReason ?? '') !== '') {
+            return (string) $this->disabledReason;
+        }
+
+        return $this->hint ?? '';
+    }
+
     /** Whether the secondary action can be used right now. */
     public function hasSecondary(): bool
     {
@@ -159,6 +211,17 @@ final class MenuItem
         }
 
         return '';
+    }
+
+    /** Sets a choice to one of its options. Returns whether the value changed (false for a non-choice or an unknown option). */
+    public function setOption(string $value): bool
+    {
+        if ($this->type !== self::CHOICE || $this->value === $value || !in_array($value, $this->options, true)) {
+            return false;
+        }
+        $this->value = $value;
+
+        return true;
     }
 
     /** Moves a choice by $step options (wrapping) or sets a toggle (+1 on, -1 off). Returns whether the value changed. */

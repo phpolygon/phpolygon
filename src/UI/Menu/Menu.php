@@ -21,7 +21,23 @@ final class Menu
     /** Dim the screen behind the panel (dialogs, pause overlays). */
     public bool $dimBackground = false;
 
+    /** Overrides {@see MenuStyle::$anchor} (and the placement) for this screen. */
+    public ?MenuAnchor $anchor = null;
+
+    /** Key legend and info text at the bottom of the screen. */
+    public ?MenuFooter $footer = null;
+
     private int $selected = -1;
+
+    /** @var list<MenuItem> */
+    private array $headerItems = [];
+
+    /** @var list<MenuItem> */
+    private array $footerItems = [];
+
+    private MenuZone $zone = MenuZone::Rows;
+    private int $headerSelected = 0;
+    private int $footerSelected = 0;
 
     /**
      * @param list<MenuItem> $items
@@ -48,11 +64,14 @@ final class Menu
         return $this->items;
     }
 
+    /** An item by id: a row first, then a header or footer action. */
     public function item(string $id): ?MenuItem
     {
-        foreach ($this->items as $item) {
-            if ($item->id === $id) {
-                return $item;
+        foreach ([$this->items, $this->headerItems, $this->footerItems] as $items) {
+            foreach ($items as $item) {
+                if ($item->id === $id) {
+                    return $item;
+                }
             }
         }
 
@@ -77,6 +96,174 @@ final class Menu
             return false;
         }
         $this->selected = $index;
+        $this->zone = MenuZone::Rows;
+
+        return true;
+    }
+
+    /**
+     * Focusable actions in the strip above (header, right-aligned) or below (footer, next to the info text) the
+     * panel: a language switch, credits. Items are the same {@see MenuItem}s as rows (action, toggle, choice) and
+     * report the same events. Focus order: header actions, rows, footer actions; Tab / pad shoulder buttons move
+     * between them ({@see cycleZone()}), Left / Right inside a strip, Up / Down back to the rows. A strip is one line
+     * of actions (a choice is drawn as one segmented control): keep it to a few short ones, a choice with many
+     * options belongs in a row.
+     *
+     * @param list<MenuItem> $items
+     */
+    public function setHeaderItems(array $items): void
+    {
+        $this->headerItems = $items;
+        $this->headerSelected = $this->firstEnabledOf($items);
+        $this->repairZone();
+    }
+
+    /** @param list<MenuItem> $items see {@see setHeaderItems()} */
+    public function setFooterItems(array $items): void
+    {
+        $this->footerItems = $items;
+        $this->footerSelected = $this->firstEnabledOf($items);
+        $this->repairZone();
+    }
+
+    /** @return list<MenuItem> */
+    public function headerItems(): array
+    {
+        return $this->headerItems;
+    }
+
+    /** @return list<MenuItem> */
+    public function footerItems(): array
+    {
+        return $this->footerItems;
+    }
+
+    /** @return list<MenuItem> the items of a strip; the rows for {@see MenuZone::Rows} */
+    public function itemsOf(MenuZone $zone): array
+    {
+        return match ($zone) {
+            MenuZone::Header => $this->headerItems,
+            MenuZone::Rows => $this->items,
+            MenuZone::Footer => $this->footerItems,
+        };
+    }
+
+    /** Whether the screen has any header or footer action (tells the input to poll the zone keys). */
+    public function hasBars(): bool
+    {
+        return $this->headerItems !== [] || $this->footerItems !== [];
+    }
+
+    public function zone(): MenuZone
+    {
+        return $this->zone;
+    }
+
+    /** Index of the focused action inside the header / footer strip (the last one that had focus when it is not the zone). */
+    public function barIndex(MenuZone $zone): int
+    {
+        return match ($zone) {
+            MenuZone::Header => $this->headerSelected,
+            MenuZone::Footer => $this->footerSelected,
+            MenuZone::Rows => $this->selected,
+        };
+    }
+
+    /** What has focus now: the selected row, or the focused header / footer action. */
+    public function focusedItem(): ?MenuItem
+    {
+        return match ($this->zone) {
+            MenuZone::Rows => $this->selectedItem(),
+            MenuZone::Header => $this->headerItems[$this->headerSelected] ?? null,
+            MenuZone::Footer => $this->footerItems[$this->footerSelected] ?? null,
+        };
+    }
+
+    /** Focus a header / footer action. A disabled or unknown one is ignored; returns whether focus is there now. */
+    public function focusBar(MenuZone $zone, int $index): bool
+    {
+        if ($zone === MenuZone::Rows) {
+            return $this->focusRows();
+        }
+        $items = $this->itemsOf($zone);
+        if (!isset($items[$index]) || !$items[$index]->enabled) {
+            return false;
+        }
+        if ($zone === MenuZone::Header) {
+            $this->headerSelected = $index;
+        } else {
+            $this->footerSelected = $index;
+        }
+        $this->zone = $zone;
+
+        return true;
+    }
+
+    /** Give focus back to the rows (needs one enabled row). */
+    public function focusRows(): bool
+    {
+        if ($this->selected < 0) {
+            return false;
+        }
+        $this->zone = MenuZone::Rows;
+
+        return true;
+    }
+
+    /**
+     * Set a choice to $value (a click on one segment of a header / footer choice). Fires the change event only when
+     * the value differs; a disabled or unknown item, or a value that is no option, does nothing.
+     */
+    public function choose(MenuItem $item, string $value): ?MenuEvent
+    {
+        if (!$item->enabled || !$item->setOption($value)) {
+            return null;
+        }
+
+        return $this->fire($item, new MenuEvent(MenuEventKind::Change, $item->id, $item->value));
+    }
+
+    /** Left (-1) / right (+1) between the actions of the focused strip, wrapping. Returns whether focus moved. */
+    public function moveBar(int $direction): bool
+    {
+        if ($this->zone === MenuZone::Rows || $direction === 0) {
+            return false;
+        }
+        $items = $this->itemsOf($this->zone);
+        $count = count($items);
+        $index = $this->barIndex($this->zone);
+        $step = $direction > 0 ? 1 : -1;
+        for ($tries = 0; $tries < $count; $tries++) {
+            $index = (($index + $step) % $count + $count) % $count;
+            if ($items[$index]->enabled) {
+                $moved = $index !== $this->barIndex($this->zone);
+                $this->focusBar($this->zone, $index);
+
+                return $moved;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Tab (+1) / Shift+Tab or pad shoulder (-1): next zone in the order header, rows, footer, wrapping, skipping
+     * zones with nothing focusable. Returns whether focus moved.
+     */
+    public function cycleZone(int $direction): bool
+    {
+        $order = [MenuZone::Header, MenuZone::Rows, MenuZone::Footer];
+        $available = array_values(array_filter($order, fn(MenuZone $z): bool => $this->zoneFocusable($z)));
+        if (count($available) < 2 || $direction === 0) {
+            return false;
+        }
+        $at = array_search($this->zone, $available, true);
+        $at = $at === false ? 0 : $at;
+        $next = $available[(($at + ($direction > 0 ? 1 : -1)) % count($available) + count($available)) % count($available)];
+        $this->zone = $next;
+        if ($next !== MenuZone::Rows && !($this->itemsOf($next)[$this->barIndex($next)]->enabled ?? false)) {
+            $this->focusBar($next, $this->firstEnabledOf($this->itemsOf($next)));
+        }
 
         return true;
     }
@@ -121,6 +308,13 @@ final class Menu
         if (!($this->items[$this->selected] ?? null)?->enabled) {
             $this->selected = $this->firstEnabled();
         }
+        if (!$enabled) {
+            // A header / footer action that was focused cannot keep it.
+            $focused = $this->focusedItem();
+            if ($this->zone !== MenuZone::Rows && ($focused === null || !$focused->enabled)) {
+                $this->zone = MenuZone::Rows;
+            }
+        }
     }
 
     /**
@@ -130,7 +324,7 @@ final class Menu
      */
     public function activate(): ?MenuEvent
     {
-        $item = $this->selectedItem();
+        $item = $this->focusedItem();
         if ($item === null || !$item->enabled) {
             return null;
         }
@@ -145,7 +339,7 @@ final class Menu
     /** Left (-1) / right (+1) on a toggle or choice; other rows ignore it. */
     public function adjust(int $direction): ?MenuEvent
     {
-        $item = $this->selectedItem();
+        $item = $this->focusedItem();
         if ($item === null || !$item->enabled || !$item->adjust($direction)) {
             return null;
         }
@@ -156,7 +350,7 @@ final class Menu
     /** Delete / pad X / the row's second button: the selected row's secondary action, if it has one. */
     public function secondary(): ?MenuEvent
     {
-        $item = $this->selectedItem();
+        $item = $this->focusedItem();
         if ($item === null || !$item->hasSecondary()) {
             return null;
         }
@@ -183,6 +377,18 @@ final class Menu
     public function labelOf(MenuItem $item): string
     {
         return $this->text($item->labelKey ?? $item->label);
+    }
+
+    /** Text of a row's second line (its hint, or the reason while it is disabled); empty when it has none. */
+    public function hintOf(MenuItem $item): string
+    {
+        return $this->text($item->secondLine());
+    }
+
+    /** Text of a row's plaque; empty when it has none. */
+    public function badgeOf(MenuItem $item): string
+    {
+        return $this->text($item->badge ?? '');
     }
 
     /** Text of a row's value: the On/Off labels, or the option's label (both may be locale keys). */
@@ -216,6 +422,40 @@ final class Menu
         }
 
         return $event;
+    }
+
+    /** @param list<MenuItem> $items */
+    private function firstEnabledOf(array $items): int
+    {
+        foreach ($items as $index => $item) {
+            if ($item->enabled) {
+                return $index;
+            }
+        }
+
+        return 0;
+    }
+
+    private function zoneFocusable(MenuZone $zone): bool
+    {
+        if ($zone === MenuZone::Rows) {
+            return $this->selected >= 0;
+        }
+        foreach ($this->itemsOf($zone) as $item) {
+            if ($item->enabled) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /** Back to the rows when the focused strip lost its items. */
+    private function repairZone(): void
+    {
+        if ($this->zone !== MenuZone::Rows && !$this->zoneFocusable($this->zone)) {
+            $this->zone = MenuZone::Rows;
+        }
     }
 
     private function firstEnabled(): int
