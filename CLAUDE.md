@@ -75,7 +75,7 @@ this table existed in the tree when the index was written; keep a row correct wh
 | talk, gesture, look around, conversation, idle, reden, Gespräch, umsehen | `Character\SocialRig`, `System\HumanoidSocialRigSystem`, `System\IdleSocialSystem`, `Component\Conversation`, `Social\ConversationTimeline` | "Route followers and transports" | `RouteTurningAndSocialTest`, `ConversationRigAndGroupTest` |
 | face a target, look at, turn to, Blickrichtung, zuwenden | `Component\FigureFacing`, `System\FigureFacingSystem`, `Component\IdleLook` | "Humanoid figures" | `FigureFacingSystemTest` |
 | studio shots of a figure, preview, Figurenvorschau | `Testing\FigurePreview`, `Testing\FigurePreviewShot` | "Humanoid figures" | `FigurePreviewTest` |
-| pose, keyframe, clip, joint, forward kinematics, work animation, Pose, Animation, Gelenk | `Animation\PoseRig`, `Animation\PoseClip`, `Animation\PoseLibrary`, `Animation\PoseDocument`, `Animation\PoseFigure`, `Component\PosePlayer`, `System\PosePlayerSystem` | "Pose clips" | `PoseClipTest`, `PoseDocumentTest` |
+| pose, keyframe, clip, joint, forward kinematics, work animation, Pose, Animation, Gelenk | `Animation\PoseRig`, `Animation\PoseClip`, `Animation\PoseLibrary`, `Animation\PoseDocument`, `Animation\PoseFigure`, `Animation\SkinDocument`, `Component\PosePlayer`, `System\PosePlayerSystem` | "Pose clips" | `PoseClipTest`, `PoseDocumentTest`, `SkinDocumentTest` |
 | skeleton, skinning, bones, morph targets, blend shapes, crowd, vertex animation texture, Skelett, Skinning, Menschenmenge | `Geometry\SkinnedMeshData`, `Geometry\SkinnedMeshRegistry`, `Geometry\MorphTargets`, `Geometry\VatBaker`, `Geometry\PackedSkinnedMeshData`, `Animation\BakedClipSet`, `Component\SkinnedMeshRenderer`, `System\SkinnedMeshRendererSystem` | "GPU skinning"; "Skinned renderer component" | `SkinnedMeshRendererSystemTest`, `PackedSkinnedMeshDataTest`, `VioSkinnedRendererTest` |
 | facial expression, blink, eyes follow, Mimik, Blinzeln | `Animation\Face\Blink`, `Animation\Face\ExpressionSet`, `Animation\Face\LookAt` | "E-B / E-C / E-D data layer" | `SkinningTest` |
 | hair mesh, hair cards, strands, Haarmodell, Haarkarten | `Geometry\HairMesh`, `Geometry\HairCardMesh`, `Geometry\HairGuides`, `Geometry\HairGuide` | "Character engine work E-A" | `HairMeshTest`, `HairCardMeshTest`, `VioHairTest` |
@@ -2832,6 +2832,22 @@ author what a game plays:
 - Joints are listed parent first. `rest` is degrees (`PoseRig::jointDegrees()`), `restQuat` `[x, y, z, w]`
   keeps a rig built from quaternions; neither = identity. Angles round-trip exactly as authored. Saving throws
   `LogicException` for a procedural clip and for a pose built from quaternions (`Pose::authoredDegrees()` null).
+
+**Skin weights as data (`*.skin.json`, `SkinDocument`).** The weights of one mesh against one rig. The document
+names the mesh (`mesh.source` `asset` = a project mesh, `code` = a generator's mesh) and its `vertexCount`, and the
+rig by `PoseDocument` id; it does not hold the mesh.
+
+```json
+{"_version": 1, "id": "arm_skin", "rig": "figure", "mesh": {"source": "asset", "name": "arm"},
+ "vertexCount": 96, "fallback": "upperarm",
+ "weights": [{"v": 40, "w": {"upperarm": 0.55, "forearm": 0.45}}, {"v": 41, "w": {"forearm": 1.0}}]}
+```
+
+- Sparse: an unlisted vertex binds with weight 1 to `fallback`. A listed vertex has 1 to 4 joints (what
+  `SkinnedMeshData` carries), positive weights summing to 1, so what is saved is what is drawn.
+- `SkinDocument::toSkinnedMesh($meshData, $rig)` refuses a mesh with another vertex count and a joint the rig lacks,
+  then builds `SkinnedMeshData::fromInfluences()`. `SkinDocument::fromInfluences()` builds from a full per-vertex list
+  and leaves out fallback-only vertices. `SkinAssetLoader::loadFile/saveFile` (suffix `.skin.json`) name the file in errors.
 - `part` (optional per joint: mesh id, material id, offset in the joint's frame) is read by
   `PoseFigure::spawn($world, $document, $position, $rotation, $clip)` (after `register()`): root with
   `PosePlayer`, one bound child per joint, the `MeshRenderer` on the joint or, with an offset, on a child of it.
