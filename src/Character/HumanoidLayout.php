@@ -190,25 +190,27 @@ final class HumanoidLayout
      *
      * @param array<string, string> $materials role => material id; roles that share a material share a mesh
      */
-    public function mergeRequest(array $materials, float $armPitch = 0.0, ?float $elbowBend = null): FigureMergeRequest
+    public function mergeRequest(array $materials, float $armPitch = 0.0, ?float $elbowBend = null, ?PaletteBinding $palette = null): FigureMergeRequest
     {
         $parts = array_values(array_filter(
             $this->parts($materials, $armPitch, $elbowBend),
             static fn (FigurePart $p): bool => $p->role !== FigurePart::GROUND,
         ));
 
-        return FigureMergeRequest::of($this->kit->idPrefix(), $parts);
+        return FigureMergeRequest::of($this->kit->idPrefix(), $parts, $palette);
     }
 
     /**
      * The rest pose fused into one mesh per material (and shadow flag): the figure as a handful of entities instead
      * of one per part. Same parts, materials and shadow flags as {@see parts()}; the pose is fixed, so the figure
      * cannot walk or swing its arms, but {@see MergedFigure::anchor()} keeps every part's rest frame for sockets.
+     * With a {@see PaletteBinding} the parts whose material is a palette entry join ONE mesh (one entity per figure,
+     * see {@see \PHPolygon\Rendering\SurfacePalette}); without it the output is what it always was.
      *
      * @param array<string, string> $materials role => material id
      */
-    public function merged(array $materials, float $armPitch = 0.0, ?float $elbowBend = null): MergedFigure
+    public function merged(array $materials, float $armPitch = 0.0, ?float $elbowBend = null, ?PaletteBinding $palette = null): MergedFigure
     {
-        return $this->mergeRequest($materials, $armPitch, $elbowBend)->run();
+        return $this->mergeRequest($materials, $armPitch, $elbowBend, $palette)->run();
     }
 }

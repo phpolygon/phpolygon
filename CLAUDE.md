@@ -67,6 +67,7 @@ this table existed in the tree when the index was written; keep a row correct wh
 |---|---|---|---|
 | figure, human, humanoid, person, character, body, head, face, hair, skin tone, gender, body type, avatar, character creator, Figur, Mensch, Körper, Kopf, Gesicht, Haare, Hautton, Geschlecht | `Character\HumanoidSpec`, `Character\BodyDimensions`, `Character\BodyProfiles`, `Character\HeadSpec`, `Character\HairSpec`, `Character\FaceSpec`, `Character\Stance`, `Character\HumanoidKit`, `Character\HumanoidLayout`, `Character\KitBaker`, `Character\SocketContract` | "Humanoid figures" | `HumanoidKitTest`, `HumanoidLayoutTest`, `KitBakerTest` |
 | merged figure, one mesh per figure, fuse parts, naked body, nude, base body for clothes, figure LOD, detail level, nackter Körper, verschmelzen, Detailgrad | `Character\MergedFigure`, `Character\MergedFigureGroup`, `Character\FigureMergeRequest`, `Character\FigureMerger`, `Character\HumanoidDetail`, `Character\HumanoidSpec`, `Character\BodyProfiles` | "Humanoid figures" | `MergedFigureTest`, `NakedBodyTest`, `MergedFigureDrawTest` |
+| surface palette, several looks in one material, one entity per figure, palette texture, Materialpalette | `Rendering\SurfacePalette`, `Rendering\PaletteEntry`, `Character\PaletteBinding` | "Humanoid figures" > Surface palette | `SurfacePaletteTest`, `PaletteMergeTest`, `VioSurfacePaletteTest` |
 | walk, gait, feet, stride, Gang, Laufen, Schritt | `Character\HumanoidGait`, `Character\PlantedGait`, `Character\FigureStance`, `Component\HumanoidWalker`, `System\HumanoidWalkSystem` | "Humanoid figures" | `PlantedGaitTest`, `HumanoidWalkSystemTest` |
 | first-person body, own arms, own hands, Ego-Perspektive, Ego-Arme, eigener Körper | `Character\FirstPersonBodyBuilder`, `Character\FirstPersonTuning`, `Character\BodyDriverInterface`, `Component\FigureBodyPart`, `System\FirstPersonBodySystem` | "Humanoid figures" | `FirstPersonBodySystemTest` |
 | carry, push, pull, grip, hands on object, tragen, schieben, ziehen, Griff | `Component\HumanoidHaul`, `Character\HaulRig`, `Component\HaulLink`, `System\HaulLinkSystem` | "Humanoid figures" | `HaulRigTest`, `HumanoidHaulWalkTest`, `HaulLinkSystemTest` |
@@ -7006,7 +7007,22 @@ exit(KitBaker::run($argv, $kit, $assetDir));               // editable <id>.mesh
   share one instanced draw per group). `MergedFigure::anchor('Hand_0')` gives the rest frame (position, rotation) of any
   layout part: the sockets for a weapon or a garment. A merged figure cannot walk, haul or turn its parts: those systems
   address parts by name, so animated figures stay on `parts()`. One mesh holds ONE material (`MeshRenderer` has one
-  `materialId`, `MeshData` no vertex colours or sub-meshes), hence a group per material: 2 entities per figure means 1 material.
+  `materialId`, `MeshData` no vertex colours or sub-meshes), hence a group per material unless a surface palette is used (next bullet).
+- **Surface palette (one entity per figure):** `SurfacePalette::of([$key => new PaletteEntry($albedo, $roughness, $metallic, $emission)])`
+  or `SurfacePalette::fromMaterials([$materialIds])` (reads albedo, roughness, metallic, emission of registered materials; refuses
+  what `canCarry()` refuses: transparent, cut-out, textured, non-default shader). `$palette->install($textureManager, 'id')` loads
+  an albedo (sRGB where the backend has it), an ORM and, when an entry glows, an emission texture (4x4-texel cells, `id_albedo`,
+  `id_orm`, `id_emission`) and registers the material `id`; do it before the renderer warms its shaders. `$layout->merged($materials,
+  palette: new PaletteBinding($palette, 'id', unifyShadows: true))`: parts whose material id is a palette key join ONE mesh whose
+  vertices carry the UV of their cell centre (constant per part); other parts keep their group. `unifyShadows` lets the face parts
+  (no shadow) join the casters; the mesh then casts as a whole. No vertex attribute, no renderer change: the shader multiplies the
+  albedo texture, the ORM G / B and the emission map at the mesh UV; the material reads mip 0 (`mipBias` -16), so a cell never
+  bleeds. The material keeps roughness 1 / metallic 0 (metallic 1 only with a metallic entry), so a program that leaves the ORM
+  map out draws the figure matte, not as a mirror. Not per entry: SSS, clearcoat, sheen, normal patterns (they read the UV); the
+  forward-path `gbuffer.frag` and ray-traced hits read the constants (see "Material maps"). Without a palette `merged()` is
+  unchanged (`PaletteMergeTest::testWithoutAPaletteTheMergeIsUnchanged` pins the mesh ids). Measured (box kit, 25 parts per
+  figure, 5 figures, `Renderer3DSystem` + `NullRenderer3D`, 2026-12-21): per material 55 entities / 55 draws, palette 5 / 5.
+  GPU: `VioSurfacePaletteTest` max byte difference to one material per entry 2 near and far (headless vio, hardware adapter).
 - **Merging off the main thread:** `$layout->mergeRequest(...)` resolves the kit meshes on the calling thread (authored
   assets win) and packs them into plain data; `FigureMerger::merge($request->payload())` is a pure function of that
   payload (no registry, no kit), `FigureMerger::job` is the `AsyncJobPool` handler (`'PHPolygon\Character\FigureMerger::job'`),
