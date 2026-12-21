@@ -577,6 +577,20 @@ final class SkinnedFigureTest extends TestCase
         self::assertGreaterThan(1.0 - 1e-6, abs($q->dot(Quaternion::fromEuler(deg2rad($dp), deg2rad($dy), deg2rad($dr)))), 'at the gimbal pole');
     }
 
+    public function testDetailLevelsShareASkeletonSoTheyFormLods(): void
+    {
+        $full = self::boxed()->merged(self::MATERIALS, palette: self::binding(), skinned: true)->register();
+        $low = self::boxed((new HumanoidSpec())->withDetail(HumanoidDetail::low()))->merged(self::MATERIALS, palette: self::binding(), skinned: true)->register();
+        $naked = self::boxed((new HumanoidSpec())->asNaked())->merged(self::MATERIALS, palette: self::binding(), skinned: true)->register();
+
+        $key = SkinnedMeshRegistry::skeletonKey($full->groups[0]->meshId);
+        self::assertNotNull($key);
+        self::assertSame($key, SkinnedMeshRegistry::skeletonKey($low->groups[0]->meshId));
+        self::assertSame($key, SkinnedMeshRegistry::skeletonKey($naked->groups[0]->meshId));
+        SkinnedMeshRegistry::registerLods($full->groups[0]->meshId, [[25.0, $low->groups[0]->meshId]]);
+        self::assertSame($low->groups[0]->meshId, SkinnedMeshRegistry::lodMesh($full->groups[0]->meshId, 1));
+    }
+
     public function testTheBoundsHoldAnyPose(): void
     {
         $spec = new HumanoidSpec();
