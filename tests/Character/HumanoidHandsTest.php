@@ -120,6 +120,36 @@ final class HumanoidHandsTest extends TestCase
         $this->assertLessThan(0.02, $centre->sub($shoulder->add($pitched->rotateVec3($grip)))->length(), 'the cylinder axis is where the grip target is');
     }
 
+    public function testAimPoseSettlesBothHandsOnTheirCylinders(): void
+    {
+        $spec = new HumanoidSpec();
+        $rig = HumanoidRig::forSpec($spec, true);
+        $pitch = 0.15;
+        $shoulder = new Vec3(0.0, $spec->body->shoulderY, 0.0);
+        $pitched = Quaternion::fromAxisAngle(new Vec3(1.0, 0.0, 0.0), -$pitch);
+        $cases = [[-1, new Vec3(-0.08, -0.06, 0.4), 0.02, new Vec3(0.0, 1.0, 0.0)], [1, new Vec3(0.04, -0.07, 0.55), 0.025, new Vec3(0.0, 0.0, 1.0)]];
+        $pose = HumanoidMotion::aimPose($spec, $rig, $pitch, $cases[0][1], $cases[1][1], HandGrip::cylinder($cases[0][2], $cases[0][3]), HandGrip::cylinder($cases[1][2], $cases[1][3]));
+        $solved = $rig->solveRaw($pose->raw());
+        foreach ($cases as [$side, $grip, $radius, $direction]) {
+            $w = $solved[HumanoidRig::side('wrist', $side)];
+            $wq = new Quaternion($w[3], $w[4], $w[5], $w[6]);
+            $centre = (new Vec3($w[0], $w[1], $w[2]))->add($wq->rotateVec3(HumanoidHands::gripCenter($spec, $side, $radius)));
+            $axis = $wq->rotateVec3(HumanoidHands::gripAxis($spec, $side));
+            $this->assertLessThan(0.002, $centre->sub($shoulder->add($pitched->rotateVec3($grip)))->length(), "side {$side}: axis point");
+            $this->assertGreaterThan(0.999, abs($axis->dot($pitched->rotateVec3($direction))), "side {$side}: axis direction");
+        }
+    }
+
+    public function testTheFingeredDocumentSurvivesAJsonRoundTrip(): void
+    {
+        $spec = new HumanoidSpec();
+        $document = HumanoidMotion::document($spec, 'humanoid', true);
+        $back = \PHPolygon\Animation\PoseDocument::fromJson($document->toJson());
+
+        $this->assertEquals($document->toArray(), $back->toArray());
+        $this->assertCount(47, $back->rig->jointNames());
+    }
+
     public function testAimPoseOnTheSeventeenJointRigLeavesTheFingersOut(): void
     {
         $spec = new HumanoidSpec();

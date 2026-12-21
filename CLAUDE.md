@@ -7101,11 +7101,15 @@ exit(KitBaker::run($argv, $kit, $assetDir));               // editable <id>.mesh
     pad, the thumb swings in first; `gripCenter()` / `gripAxis()` give the cylinder's axis point and direction in the wrist frame.
     `HandGrip::cylinder($radius, ?$axis)` / `open()` / `relaxed()` wraps that for `aimPose($spec, $rig, $pitch, $rightGrip, $leftGrip,
     ?HandGrip $rightHand = null, ?HandGrip $leftHand = null)`: with a cylinder the grip target is the cylinder's AXIS, the wrist turns the
-    hand onto the axis and sits where the closed fingers lie on the surface (8 half-step passes). Without the new arguments the pose is
+    hand onto the axis and sits where the closed fingers lie on the surface (half-step passes, at most 60, stops at 10 microns; both hands of the aim test end within
+    2 mm of the axis point and 2.5 degrees of its direction; about 2.6 ms per aimPose with two cylinder hands, PHP 8.5.12, 2026-12-21, so
+    quantise the pitch). The hand takes the cylinder's direction with either sign, decided in the first passes. Without the new arguments the pose is
     the old one (`testAimPoseWithoutHandsIsTheOldAimPose`); on the 17-joint rig the wrist turns and no fingers move. `document($spec, $id,
-    true)` adds the clips `hands_open` and `hands_grip`. Seen on renders (2026-12-21, RTX 2080, D3D12): the fingers wrap cylinders of 0.02 to
-    0.03 m radius and the thumb closes toward the palm. Not good: no thumb pad contact, and a target at the very end of the arm's reach
-    cannot be turned AND reached (about 1.2 to 1.9 cm off the axis point in the aim test).
+    true)` adds the clips `hands_open` and `hands_grip`. Seen on renders (2026-12-21, RTX 2080, D3D12, 1100x760, no shadows): the four fingers
+    wrap cylinders of radius 0.02, 0.025 and 0.03 m without tears, the open hand shows five separate fingers, and both hands of the aim
+    scene close on their cylinders. Not good: the thumb does not reach the cylinder (it hangs beside the palm, at 0.02 m under it), there
+    are no fingertip pads, and in a close-up of the aim scene the jacket sleeve shows a jagged light line where Deltoid and Arm overlap
+    (probably coplanar surfaces of one material; not investigated).
   - **Cost** (`benchmarks/humanoid-soft-weights.php 5 120`, PHP 8.5.12, 2026-12-21, kit meshes built, medians, machine not idle): bake of one
     palette figure, rigid / soft / soft+fingers: full clothed 14.0 / 37.5 / 63.1 ms, medium 10.3 / 28.1 / 53.1, low 5.6 / 16.3 / 26.5, full
     naked 12.8 / 38.0 / 58.5 (the vertex counts do not change). Per frame, update + render CPU: squad of 4 0.475 ms (17 joints, rigid),

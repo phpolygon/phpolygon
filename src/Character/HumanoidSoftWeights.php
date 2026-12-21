@@ -65,8 +65,8 @@ final class HumanoidSoftWeights
         $dir = static fn (string $a, string $b): Vec3 => $pos($b)->sub($pos($a))->normalize();
         $up = new Vec3(0.0, 1.0, 0.0);
         $down = new Vec3(0.0, -1.0, 0.0);
-        $link = static fn (string $from, string $to, Vec3 $c, Vec3 $u, float $h, int $group = -1, float $r0 = -1.0, float $r1 = -1.0, array $chain = []): array
-            => self::link($index[$from], $index[$to], $c, $u, $h, $group, $r0, $r1, $chain);
+        $link = static fn (string $from, string $to, Vec3 $c, Vec3 $u, float $h, int $group = -1, float $r0 = -1.0, float $r1 = -1.0, float ...$chain): array
+            => self::link($index[$from], $index[$to], $c, $u, $h, $group, $r0, $r1, ...$chain);
         $table = [];
 
         if ($soft) {
@@ -129,10 +129,10 @@ final class HumanoidSoftWeights
                     [$r0, $r1] = $thumb ? $reach(0.016, 0.026) : $reach($width, $width + 0.007);
                     // The digit's own polyline limits every link: a curled fingertip is far from the first segment's line.
                     $chain = self::flatten([$p[0], $p[1], $p[2], $tip]);
-                    $first[] = $link($wrist, $joint(1), $p[0], $u[0], $hard($thumb ? 0.012 : 0.008), 2 + $i, $r0, $r1, $chain);
+                    $first[] = $link($wrist, $joint(1), $p[0], $u[0], $hard($thumb ? 0.012 : 0.008), 2 + $i, $r0, $r1, ...$chain);
                     [$r0, $r1] = $reach($width, $width + 0.007);
-                    $rest[] = $link($joint(1), $joint(2), $p[1], $u[0]->add($u[1])->normalize(), $hard(0.006), -1, $r0, $r1, $chain);
-                    $rest[] = $link($joint(2), $joint(3), $p[2], $u[1]->add($u[2])->normalize(), $hard(0.005), -1, $r0, $r1, $chain);
+                    $rest[] = $link($joint(1), $joint(2), $p[1], $u[0]->add($u[1])->normalize(), $hard(0.006), -1, $r0, $r1, ...$chain);
+                    $rest[] = $link($joint(2), $joint(3), $p[2], $u[1]->add($u[2])->normalize(), $hard(0.005), -1, $r0, $r1, ...$chain);
                 }
                 // Rigid weights keep the whole hand on the wrist; soft ones already start it on the elbow.
                 $existing = $table["Hand_{$i}"] ?? [$index[$wrist], []];

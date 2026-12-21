@@ -35,6 +35,9 @@ final class HumanoidMotion
     /** Radius (metres) of the cylinder the `hands_grip` clip of {@see document()} closes the hands around. */
     public const float GRIP_CLIP_RADIUS = 0.03;
 
+    /** Most passes the wrist placement of a cylinder grip takes (it stops earlier once a pass moves the hand under 10 microns). */
+    private const int GRIP_PASSES = 60;
+
     private function __construct() {}
 
     /**
@@ -144,19 +147,29 @@ final class HumanoidMotion
                 // stretched to its end cannot also turn the hand, and the closed fingers then miss the cylinder).
                 $c = HumanoidHands::gripCenter($spec, $side, $hand->radius);
                 $axis = HumanoidHands::gripAxis($spec, $side);
-                for ($pass = 0; $pass < 8; $pass++) {
+                $sign = null;
+                for ($pass = 0; $pass < self::GRIP_PASSES; $pass++) {
                     $forearm = $reach['lower'];
                     if ($hand->axis !== null) {
                         $want = $pitched->rotateVec3($hand->axis->normalize());
                         $have = $forearm->rotateVec3($axis);
-                        $turn = self::turnBetween($have, $have->dot($want) < 0.0 ? $want->mul(-1.0) : $want);
+                        // Which of the cylinder's two directions the hand takes is decided while the arm is still settling and
+                        // then kept: with the hand near a right angle to it the choice would flip from pass to pass.
+                        if ($pass < 6 || $sign === null) {
+                            $sign = $have->dot($want) < 0.0 ? -1.0 : 1.0;
+                        }
+                        $turn = self::turnBetween($have, $want->mul($sign));
                     }
                     $wrist = $target->sub($turn->multiply($forearm)->rotateVec3($c));
                     // Half a step each pass: near the end of the arm's reach the forearm turns fast with the target, and a
                     // full step swings back and forth.
                     $proposed = $wrist->add($forearm->rotateVec3(new Vec3(0.0, -$d->handDrop(), 0.0)));
-                    $centre = $centre->add($proposed->sub($centre)->mul(0.5));
+                    $step = $proposed->sub($centre);
+                    $centre = $centre->add($step->mul(0.5));
                     $reach = HaulRig::armReach($d, $shoulder, $centre, $pole);
+                    if ($step->length() < 1e-5) {
+                        break;
+                    }
                 }
             }
             $forearm = $reach['lower'];

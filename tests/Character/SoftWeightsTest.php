@@ -348,6 +348,87 @@ final class SoftWeightsTest extends TestCase
         self::assertSame(FigureMerger::mergeSkinned($fingered->payload()), FigureMerger::mergeSkinned($payload));
     }
 
+    public function testSoftAndFingeredBytesAreTheSameOnWorkerThreads(): void
+    {
+        $ran = [];
+        foreach ([[HumanoidSoftWeights::SOFT, false], [HumanoidSoftWeights::SOFT, true], [HumanoidSoftWeights::RIGID, true]] as [$weights, $fingers]) {
+            $payload = self::$layout->mergeRequestPacked(self::MATERIALS, self::$packed, skinned: true, weights: $weights, fingers: $fingers)->payload();
+            $expected = FigureMerger::mergeSkinned($payload);
+            foreach ([0, 2] as $workers) {
+                if ($workers > 0 && !\PHPolygon\Thread\ParallelCapability::isAvailable()) {
+                    continue;
+                }
+                $pool = new \PHPolygon\Thread\AsyncJobPool($workers, '512M', 60.0, 1);
+                $pool->register('merge', FigureMerger::class . '::job');
+                $pool->submit('a', 0, 0, 'merge', $payload);
+                $answer = null;
+                $deadline = hrtime(true) + 90_000_000_000;
+                while ($answer === null && hrtime(true) < $deadline) {
+                    foreach ($pool->collect() as $r) {
+                        self::assertTrue($r->isOk(), (string) $r->error);
+                        $answer = $r->value;
+                    }
+                    usleep(1000);
+                }
+                $pool->shutdown();
+                self::assertSame($expected, $answer, "{$weights} fingers=" . ($fingers ? 'yes' : 'no') . " workers={$workers}");
+                $ran[] = $workers;
+            }
+        }
+        if (!\PHPolygon\Thread\ParallelCapability::isAvailable()) {
+            self::markTestIncomplete('ext-parallel (ZTS) not available: only the inline pool ran');
+        }
+        self::assertSame([0, 2, 0, 2, 0, 2], $ran);
+    }
+
+    public function testTheGameBuildingARequestWithOfGetsTheSamePayloadAsOfPacked(): void
+    {
+        $skin = FigureSkin::forSpec(self::$spec, HumanoidSoftWeights::SOFT, true);
+        // mergeRequest() builds and registers the kit meshes and goes through of(): the path of a game that merges in its thread.
+        $viaRegistry = self::$layout->mergeRequest(self::MATERIALS, skinned: true, weights: HumanoidSoftWeights::SOFT, fingers: true)->payload();
+        $packed = self::$layout->mergeRequestPacked(self::MATERIALS, self::$packed, skinned: true, weights: HumanoidSoftWeights::SOFT, fingers: true)->payload();
+        self::assertSame($packed['softSkin'], $viaRegistry['softSkin']);
+        self::assertSame(FigureMerger::mergeSkinned($packed), FigureMerger::mergeSkinned($viaRegistry));
+        // The game rebuilds a skin from its cache with the three-argument constructor: that is a rigid skin.
+        $rebuilt = new FigureSkin($skin->jointNames, $skin->inverseBind, $skin->bounds);
+        self::assertFalse($rebuilt->isSoft());
+    }
+
+    public function testRigidWeightsWithFingersKeepTheWholeHandOnTheWristUntilAFingerStep(): void
+    {
+        $skin = FigureSkin::forSpec(self::$spec, HumanoidSoftWeights::RIGID, true);
+        $wrist = array_search('wrist_r', $skin->jointNames, true);
+        $hand = self::part('Hand_0', $skin);
+        $onWrist = 0;
+        for ($v = 0, $n = $hand->mesh->vertexCount(); $v < $n; $v++) {
+            $sum = 0.0;
+            for ($k = 0; $k < 4; $k++) {
+                $sum += $hand->weights[$v * 4 + $k];
+            }
+            self::assertEqualsWithDelta(1.0, $sum, 2e-6);
+            if ($hand->joints[$v * 4] === $wrist && $hand->weights[$v * 4] > 0.999) {
+                $onWrist++;
+            }
+        }
+        self::assertGreaterThan(100, $onWrist, 'the palm stays on the wrist');
+    }
+
+    public function testBothHandsFollowTheirFingers(): void
+    {
+        $skin = FigureSkin::forSpec(self::$spec, HumanoidSoftWeights::SOFT, true);
+        foreach (['Hand_0' => '_r', 'Hand_1' => '_l'] as $name => $suffix) {
+            $hand = self::part($name, $skin);
+            $mine = 0;
+            for ($v = 0, $n = $hand->mesh->vertexCount(); $v < $n; $v++) {
+                $joint = $skin->jointNames[$hand->joints[$v * 4]];
+                if ($hand->weights[$v * 4] > 0.5 && str_ends_with($joint, $suffix) && preg_match('/^(thumb|index|middle|ring|little)_/', $joint) === 1) {
+                    $mine++;
+                }
+            }
+            self::assertGreaterThan(100, $mine, $name);
+        }
+    }
+
     public function testDetailLevelsKeepTheSkeletonAndGetSoftWeightsToo(): void
     {
         foreach ([HumanoidDetail::medium(), HumanoidDetail::low()] as $detail) {
