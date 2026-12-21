@@ -24,7 +24,7 @@ use PHPolygon\Math\Vec3;
  * Pivots: the shoulder, elbow, wrist, hip, knee and ankle are the joints the flat-part layout and
  * {@see HumanoidGait} already turn the limb parts about; the neck pivots at the shoulder line, the head at
  * `BodyDimensions::$neckY` (what {@see \PHPolygon\System\FigureFacingSystem} turns it about), the spine halfway
- * between pelvis and torso centre. The hand is one mesh, so there are no finger joints.
+ * between pelvis and torso centre. The hand is one mesh: finger joints exist only on `forSpec($spec, true)` (30 more after these 17).
  *
  * Rest rotations are the layout's: the shoulder carries the arm's abduction, the elbow the relaxed bend. A skinned
  * figure is baked at the rest pose of the spec (no `armPitch`), because the inverse bind comes from this rest pose.
@@ -44,6 +44,14 @@ final class HumanoidRig
     ];
 
     public const array LEGS = ['hip_r', 'knee_r', 'ankle_r', 'hip_l', 'knee_l', 'ankle_l'];
+
+    /** The finger joints of a rig built with `fingers: true` ({@see HumanoidHands::jointNames()}). */
+    public const array FINGERS = [
+        'thumb_1_r', 'thumb_2_r', 'thumb_3_r', 'index_1_r', 'index_2_r', 'index_3_r', 'middle_1_r', 'middle_2_r', 'middle_3_r',
+        'ring_1_r', 'ring_2_r', 'ring_3_r', 'little_1_r', 'little_2_r', 'little_3_r',
+        'thumb_1_l', 'thumb_2_l', 'thumb_3_l', 'index_1_l', 'index_2_l', 'index_3_l', 'middle_1_l', 'middle_2_l', 'middle_3_l',
+        'ring_1_l', 'ring_2_l', 'ring_3_l', 'little_1_l', 'little_2_l', 'little_3_l',
+    ];
 
     /** The part whose frame defines a joint's rotation, by joint (sided joints: `%s` is the side index 0 / 1). */
     private const array DEFINING_PART = [
@@ -67,8 +75,14 @@ final class HumanoidRig
         return $joint . ($side < 0 ? '_r' : '_l');
     }
 
-    /** The rig of a spec: the same for every look of that body. Register it with {@see \PHPolygon\Animation\PoseLibrary}. */
-    public static function forSpec(HumanoidSpec $spec): PoseRig
+    /**
+     * The rig of a spec: the same for every look of that body. Register it with {@see \PHPolygon\Animation\PoseLibrary}.
+     *
+     * With `$fingers` the 30 finger joints of {@see HumanoidHands} are appended AFTER the 17 body joints, so the body's
+     * names, order and indices stay what they are; a figure skinned with them needs its own rig id (the 17-joint
+     * rig has no joint for its palette to name).
+     */
+    public static function forSpec(HumanoidSpec $spec, bool $fingers = false): PoseRig
     {
         $d = $spec->body;
         $stance = $spec->stance;
@@ -93,6 +107,18 @@ final class HumanoidRig
             $rig->joint($knee, $hip, new Vec3(0.0, -$d->thighLength, 0.0));
             $rig->joint(self::side('ankle', $side), $knee, new Vec3(0.0, -$d->calfLength, 0.0));
         }
+        if ($fingers) {
+            foreach ([-1, 1] as $side) {
+                foreach (HumanoidHands::geometry($spec, $side) as $digit => $g) {
+                    foreach ($g['joints'] as $n => $at) {
+                        // The first joint hangs off the wrist, the others off the joint before them (both in the wrist's frame).
+                        $parent = $n === 0 ? self::side('wrist', $side) : HumanoidHands::jointName($digit, $n, $side);
+                        $offset = $n === 0 ? $at : $at->sub($g['joints'][$n - 1]);
+                        $rig->joint(HumanoidHands::jointName($digit, $n + 1, $side), $parent, $offset);
+                    }
+                }
+            }
+        }
 
         return $rig;
     }
@@ -110,7 +136,7 @@ final class HumanoidRig
     }
 
     /**
-     * Joint weights of a layout part ({@see HumanoidLayout} names): fully rigid, every vertex of the part follows one
+     * Joint weights of a layout part ({@see HumanoidLayout} names): rigid, every vertex of the part follows one
      * joint (the shoulder caps follow the chest, as the cap of the flat-part walker stays on the torso). The kit's limb
      * meshes overlap round ends at the joints, so a rigid bend at the elbow, knee, neck and waist looks as the
      * flat-part walker's does. A cap shared half and half between chest and upper arm was tried and rejected: a
@@ -121,6 +147,8 @@ final class HumanoidRig
      */
     public static function influences(string $part): ?array
     {
+        // A garment piece ("Torso:jacket") follows the layout part it sits on.
+        $part = explode(':', $part, 2)[0];
         $fixed = match ($part) {
             'Hip' => self::PELVIS,
             'Torso' => self::CHEST,
@@ -288,11 +316,13 @@ final class HumanoidRig
      *
      * @param array{0: array<string, array{0: float, 1: float, 2: float, 3: float}>, 1: array{0: float, 1: float, 2: float}|null, 2?: array<string, array{0: float, 1: float, 2: float}>} $base
      * @param array{0: array<string, array{0: float, 1: float, 2: float, 3: float}>, 1: array{0: float, 1: float, 2: float}|null, 2?: array<string, array{0: float, 1: float, 2: float}>} $over
-     * @param list<string> $joints
+     * @param ?list<string> $joints null = {@see UPPER_BODY} and the {@see FINGERS} (an over-pose without fingers
+     *        carries none, so the base's fingers are dropped to rest like any other joint of the set)
      * @return array{0: array<string, array{0: float, 1: float, 2: float, 3: float}>, 1: array{0: float, 1: float, 2: float}|null, 2?: array<string, array{0: float, 1: float, 2: float}>}
      */
-    public static function layer(array $base, array $over, array $joints = self::UPPER_BODY): array
+    public static function layer(array $base, array $over, ?array $joints = null): array
     {
+        $joints ??= [...self::UPPER_BODY, ...self::FINGERS];
         $rotations = $base[0];
         $translations = $base[2] ?? [];
         foreach ($joints as $joint) {

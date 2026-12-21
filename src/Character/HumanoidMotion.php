@@ -32,6 +32,12 @@ final class HumanoidMotion
     /** Largest aim pitch (radians) the pose takes; further is clamped. */
     public const float AIM_MAX_PITCH = 0.8;
 
+    /** Radius (metres) of the cylinder the `hands_grip` clip of {@see document()} closes the hands around. */
+    public const float GRIP_CLIP_RADIUS = 0.03;
+
+    /** Most passes the wrist placement of a cylinder grip takes (it stops earlier once a pass moves the hand under 10 microns). */
+    private const int GRIP_PASSES = 60;
+
     private function __construct() {}
 
     /**
@@ -108,8 +114,12 @@ final class HumanoidMotion
      * @param ?Vec3 $rightGrip hand-centre target of the figure's right hand (-X side), relative to the point between the
      *        shoulders, at pitch 0 (+Z forward); default a rifle's pistol grip
      * @param ?Vec3 $leftGrip the same for the supporting left hand; default a hand guard further forward
+     * @param ?HandGrip $rightHand what the right hand does ({@see HandGrip}); null = relaxed, as it always was. For a
+     *        {@see HandGrip::cylinder()} the grip above is the cylinder's axis, not the hand's centre, and the fingers
+     *        close around it when the rig has finger joints
+     * @param ?HandGrip $leftHand the same for the left hand
      */
-    public static function aimPose(HumanoidSpec $spec, PoseRig $rig, float $pitch = 0.0, ?Vec3 $rightGrip = null, ?Vec3 $leftGrip = null): Pose
+    public static function aimPose(HumanoidSpec $spec, PoseRig $rig, float $pitch = 0.0, ?Vec3 $rightGrip = null, ?Vec3 $leftGrip = null, ?HandGrip $rightHand = null, ?HandGrip $leftHand = null): Pose
     {
         $pitch = max(-self::AIM_MAX_PITCH, min(self::AIM_MAX_PITCH, $pitch));
         $d = $spec->body;
@@ -119,37 +129,104 @@ final class HumanoidMotion
             $rightGrip ?? new Vec3(-0.08, -0.06, 0.40),
             $leftGrip ?? new Vec3(0.04, -0.07, 0.55),
         ];
+        $hands = [$rightHand, $leftHand];
         $parts = [];
+        $fingers = [];
         foreach ([-1, 1] as $i => $side) {
             $target = $pivot->add($pitched->rotateVec3($grips[$i]));
             $shoulder = new Vec3($side * $d->armSpacing, $d->shoulderY, 0.0);
-            $reach = HaulRig::armReach($d, $shoulder, $target, new Vec3($side * 0.25, -0.15, -1.0));
+            $pole = new Vec3($side * 0.25, -0.15, -1.0);
+            $hand = $hands[$i];
+            $centre = $target;
+            $turn = Quaternion::identity();
+            $reach = HaulRig::armReach($d, $shoulder, $centre, $pole);
+            if ($hand !== null && $hand->kind === HandGrip::CYLINDER) {
+                // The cylinder's axis point goes on the target: turn the wrist so the hand's grip axis lies along the
+                // cylinder, then put the wrist where that leaves the closed fingers on it. The forearm depends on
+                // the target and the target on the forearm: a few passes settle it (a grip within reach: the arm
+                // stretched to its end cannot also turn the hand, and the closed fingers then miss the cylinder).
+                $c = HumanoidHands::gripCenter($spec, $side, $hand->radius);
+                $axis = HumanoidHands::gripAxis($spec, $side);
+                $sign = null;
+                for ($pass = 0; $pass < self::GRIP_PASSES; $pass++) {
+                    $forearm = $reach['lower'];
+                    if ($hand->axis !== null) {
+                        $want = $pitched->rotateVec3($hand->axis->normalize());
+                        $have = $forearm->rotateVec3($axis);
+                        // Which of the cylinder's two directions the hand takes is decided while the arm is still settling and
+                        // then kept: with the hand near a right angle to it the choice would flip from pass to pass.
+                        if ($pass < 6 || $sign === null) {
+                            $sign = $have->dot($want) < 0.0 ? -1.0 : 1.0;
+                        }
+                        $turn = self::turnBetween($have, $want->mul($sign));
+                    }
+                    $wrist = $target->sub($turn->multiply($forearm)->rotateVec3($c));
+                    // Half a step each pass: near the end of the arm's reach the forearm turns fast with the target, and a
+                    // full step swings back and forth.
+                    $proposed = $wrist->add($forearm->rotateVec3(new Vec3(0.0, -$d->handDrop(), 0.0)));
+                    $step = $proposed->sub($centre);
+                    $centre = $centre->add($step->mul(0.5));
+                    $reach = HaulRig::armReach($d, $shoulder, $centre, $pole);
+                    if ($step->length() < 1e-5) {
+                        break;
+                    }
+                }
+            }
+            $forearm = $reach['lower'];
+            $handFrame = $turn->multiply($forearm);
             $elbow = $shoulder->add($reach['upper']->rotateVec3(new Vec3(0.0, -$d->upperArmLength, 0.0)));
+            $wristAt = $centre->add($forearm->rotateVec3(new Vec3(0.0, $d->handDrop(), 0.0)));
             $parts["Arm_{$i}"] = [$shoulder, $reach['upper']];
-            $parts["Forearm_{$i}"] = [$elbow, $reach['lower']];
-            $parts["Hand_{$i}"] = [$reach['hand'], $reach['lower']];
+            $parts["Forearm_{$i}"] = [$elbow, $forearm];
+            $parts["Hand_{$i}"] = [$hand !== null && $hand->kind === HandGrip::CYLINDER ? $wristAt->add($handFrame->rotateVec3(new Vec3(0.0, -$d->handDrop(), 0.0))) : $reach['hand'], $handFrame];
+            if ($hand !== null && $rig->has(HumanoidHands::jointName('index', 1, $side))) {
+                $fingers += $hand->fingers($spec, $side);
+            }
         }
         $arms = HumanoidRig::poseFromParts($spec, $rig, $parts);
-        $rotations = $arms->rotations;
+        $rotations = $arms->rotations + $fingers;
         $rotations[HumanoidRig::HEAD] = Quaternion::fromAxisAngle(new Vec3(1.0, 0.0, 0.0), -$pitch * self::AIM_HEAD_SHARE);
 
         return new Pose($rotations, null, $arms->translations);
     }
 
+    /** The shortest rotation taking direction $a to direction $b (identity for the same direction). */
+    private static function turnBetween(Vec3 $a, Vec3 $b): Quaternion
+    {
+        $a = $a->normalize();
+        $b = $b->normalize();
+        $axis = $a->cross($b);
+        $sin = $axis->length();
+        if ($sin < 1e-9) {
+            return Quaternion::identity();
+        }
+
+        return Quaternion::fromAxisAngle($axis->mul(1.0 / $sin), atan2($sin, $a->dot($b)));
+    }
+
     /**
      * The rig and the base clips as one document: `idle`, `walk` (the stick gait, 24 keys), `walk_planted` and
      * `aim` (pitch 0, one key). Register it ({@see PoseDocument::register()}) or save it (`toJson()`) for an editor.
+     *
+     * With `$fingers` the rig is the one with finger joints ({@see HumanoidRig::forSpec()}) and two clips more: `hands_open`
+     * and `hands_grip` (both hands round a cylinder of {@see GRIP_CLIP_RADIUS}). Register it under an id of its own: a
+     * figure skinned with fingers names joints the 17-joint rig does not have.
      */
-    public static function document(HumanoidSpec $spec, string $id = 'humanoid'): PoseDocument
+    public static function document(HumanoidSpec $spec, string $id = 'humanoid', bool $fingers = false): PoseDocument
     {
-        $rig = HumanoidRig::forSpec($spec);
-
-        return new PoseDocument($id, $rig, [
+        $rig = HumanoidRig::forSpec($spec, $fingers);
+        $clips = [
             'idle' => self::idleClip(),
             'walk' => self::walkClip($spec, $rig),
             'walk_planted' => self::walkClip($spec, $rig, true),
             'aim' => PoseClip::keyframes([[0.0, self::authored(self::aimPose($spec, $rig, 0.0))]], false, false),
-        ]);
+        ];
+        if ($fingers) {
+            $clips['hands_open'] = PoseClip::keyframes([[0.0, self::authored(new Pose(HumanoidHands::open($spec, -1) + HumanoidHands::open($spec, 1)))]], false, false);
+            $clips['hands_grip'] = PoseClip::keyframes([[0.0, self::authored(new Pose(HumanoidHands::grip($spec, -1, self::GRIP_CLIP_RADIUS) + HumanoidHands::grip($spec, 1, self::GRIP_CLIP_RADIUS)))]], false, false);
+        }
+
+        return new PoseDocument($id, $rig, $clips);
     }
 
     /** The same pose with its rotations as authored degrees, which a {@see PoseDocument} can save. */

@@ -67,7 +67,7 @@ this table existed in the tree when the index was written; keep a row correct wh
 |---|---|---|---|
 | figure, human, humanoid, person, character, body, head, face, hair, skin tone, gender, body type, avatar, character creator, Figur, Mensch, Körper, Kopf, Gesicht, Haare, Hautton, Geschlecht | `Character\HumanoidSpec`, `Character\BodyDimensions`, `Character\BodyProfiles`, `Character\HeadSpec`, `Character\HairSpec`, `Character\FaceSpec`, `Character\Stance`, `Character\HumanoidKit`, `Character\HumanoidLayout`, `Character\KitBaker`, `Character\SocketContract` | "Humanoid figures" | `HumanoidKitTest`, `HumanoidLayoutTest`, `KitBakerTest` |
 | merged figure, one mesh per figure, fuse parts, naked body, nude, base body for clothes, figure LOD, detail level, nackter Körper, verschmelzen, Detailgrad | `Character\MergedFigure`, `Character\MergedFigureGroup`, `Character\FigureMergeRequest`, `Character\FigureMerger`, `Character\HumanoidDetail`, `Character\HumanoidSpec`, `Character\BodyProfiles` | "Humanoid figures" | `MergedFigureTest`, `NakedBodyTest`, `MergedFigureDrawTest` |
-| skinned figure, animated merged figure, one entity that walks, rigged humanoid, humanoid skeleton, aim pose, hold weapon, weapon on hand, joint anchor, base clips, idle walk aim, skinniertes Männchen, Skelett der Figur, Zielpose | `Character\HumanoidRig`, `Character\HumanoidMotion`, `Character\FigureSkin`, `Character\MergedFigure`, `Character\FigureMergeRequest`, `Character\FigureMerger`, `Character\HumanoidLayout` | "Humanoid figures" > Skinned figure | `SkinnedFigureTest`, `VioSkinnedFigureTest` |
+| soft weights, soft skinning, finger joints, grip pose, hand grip, weiche Gewichte, Finger greifen, skinned figure, animated merged figure, one entity that walks, rigged humanoid, humanoid skeleton, aim pose, hold weapon, weapon on hand, joint anchor, base clips, idle walk aim, skinniertes Männchen, Skelett der Figur, Zielpose | `Character\HumanoidRig`, `Character\HumanoidMotion`, `Character\FigureSkin`, `Character\MergedFigure`, `Character\FigureMergeRequest`, `Character\FigureMerger`, `Character\HumanoidLayout`, `Character\HumanoidSoftWeights`, `Character\HumanoidHands`, `Character\HandGrip` | "Humanoid figures" > Skinned figure | `SkinnedFigureTest`, `VioSkinnedFigureTest`, `SoftWeightsTest`, `HumanoidHandsTest` |
 | surface palette, several looks in one material, one entity per figure, palette texture, Materialpalette | `Rendering\SurfacePalette`, `Rendering\PaletteEntry`, `Character\PaletteBinding` | "Humanoid figures" > Surface palette | `SurfacePaletteTest`, `PaletteMergeTest`, `VioSurfacePaletteTest` |
 | walk, gait, feet, stride, Gang, Laufen, Schritt | `Character\HumanoidGait`, `Character\PlantedGait`, `Character\FigureStance`, `Component\HumanoidWalker`, `System\HumanoidWalkSystem` | "Humanoid figures" | `PlantedGaitTest`, `HumanoidWalkSystemTest` |
 | first-person body, own arms, own hands, Ego-Perspektive, Ego-Arme, eigener Körper | `Character\FirstPersonBodyBuilder`, `Character\FirstPersonTuning`, `Character\BodyDriverInterface`, `Component\FigureBodyPart`, `System\FirstPersonBodySystem` | "Humanoid figures" | `FirstPersonBodySystemTest` |
@@ -7070,8 +7070,53 @@ exit(KitBaker::run($argv, $kit, $assetDir));               // editable <id>.mesh
     `Stance` only, never from the parts worn: naked, dressed and every detail level share names and inverse bind, so one palette fits
     all of them and `registerLods` between detail levels works. The rest rotations are the layout's (shoulder = arm abduction, elbow =
     relaxed bend), so the figure must be skinned at the spec's rest pose: `merged(skinned: true)` throws for `armPitch` / `elbowBend`
-    (pose arms with the rig). No finger joints: the hand is one mesh.
-  - **Weights: fully rigid.** Every `FigurePart` is bound 100 % to one joint (`HumanoidRig::influences()`: Hip > pelvis, Torso and
+    (pose arms with the rig). Fingers are opt-in (below); by default the rig has no finger joints and the hand is one mesh.
+  - **Weights: rigid (default) or soft.** `merged(..., skinned: true, weights: HumanoidSoftWeights::SOFT)` (also on `mergeRequest`,
+    `mergeRequestPacked` and `FigureSkin::forSpec($spec, $weights, $fingers)`: a caller that builds `FigureMergeRequest::of()` itself passes the
+    mode there). Rigid stays the default; its payload, ids and bytes are the old ones (pinned on the real kit: payload, mesh ids and
+    packed/joint/weight hashes of full, naked, medium and low). The id of a soft or fingered figure is content-addressed, so the bake cache
+    key changes by itself. Soft weights come from the vertex's REST POSITION against the rig (`HumanoidSoftWeights`), not from the part's
+    name: a part starts on one joint and a list of links moves a smoothstep share of its weight to the next joint across a plane at the
+    joint (waist, neck, hip, shoulder, elbow, wrist, knee, ankle). The same place gets the same weights on every part that covers it (Deltoid
+    and Arm, Hip and Leg), so overlapping parts stay together. Garment parts (`Torso:jacket`) follow their base part; face parts, hair and
+    cap stay rigid. At most 4 influences, normalised, heaviest first. The zones are narrow (a few cm): a linear blend shrinks what lies
+    between two joints (the distance from the rotation axis scales with sqrt(1 - 2w(1-w)(1-cos a)), 0.5 at w = 0.5 and 120 degrees), which
+    is why a 50/50 blend is out. Measured on the default kit (2026-12-21), mean radius about the joint, posed/rest: deltoid 0.91 (arm
+    forward 90), 0.82 (arm raised 150); arm at a 120 degree elbow 0.83, forearm 0.91; hip 90 degrees leg 0.96; knee 120 degrees shin 0.92.
+    Deltoid VOLUME 0.73 at 150 degrees, 0.86 at 90 (the 50/50 cap lost 65 % of its radius). Seams between touching parts open up to 16 cm
+    rigid (Deltoid-Arm at 150, Hip-Leg at hip 90, Leg-Shin at knee 120, Torso-Hip at a twist) and stay within 1.5 cm soft, except Hip-Leg at
+    hip 90 (3.6 cm max, p95 1 cm). Known limits: a small crease at a bent elbow (no twist or half-angle joint: that needs derived joints in
+    `PoseRig`), and the deltoid still narrows with the arm fully raised. The weights are computed inside `FigureMerger` from the payload
+    (float32 rest positions and the placement matrix), so the worker path gives the same bytes (`SoftWeightsTest`). A soft payload carries
+    `softSkin` (placement => start joint and links) and an empty `skin` entry for that placement; a rigid payload has no `softSkin` key.
+  - **Fingers (opt-in):** `FigureSkin::forSpec($spec, $weights, true)` / `merged(..., fingers: true)` appends 30 joints AFTER the 17 (47 in
+    all; the first 17 names and indices never move): per hand five digits x three joints, `<thumb|index|middle|ring|little>_<1..3>_<r|l>`,
+    parent `wrist_*`, rest rotation identity, offsets from `HandShape::relaxed()` (the rig follows the hand's length and thickness). A
+    fingered figure needs the fingered rig (`HumanoidRig::forSpec($spec, true)`, `HumanoidMotion::document($spec, 'humanoid', true)`):
+    `paletteFor` of the 17-joint rig throws for it. `HandMesh` is ONE seamless skin, so the hand is weighted by position: each digit's links
+    limit their influence to a cylinder around the digit's own polyline (a curled fingertip is far from the first segment's line; limiting by
+    that line alone shredded the fingers on the first render), the web between fingers is shared. Rigid weights + fingers: the hand starts
+    on the wrist and the fingers follow with hard steps. `HumanoidHands::grip($spec, $side, $radius)` / `open()` / `relaxed()` are pure
+    functions returning finger rotations (joint name => `Quaternion`): the segments follow chords of a circle of the cylinder's radius plus a
+    pad, the thumb swings in first; `gripCenter()` / `gripAxis()` give the cylinder's axis point and direction in the wrist frame.
+    `HandGrip::cylinder($radius, ?$axis)` / `open()` / `relaxed()` wraps that for `aimPose($spec, $rig, $pitch, $rightGrip, $leftGrip,
+    ?HandGrip $rightHand = null, ?HandGrip $leftHand = null)`: with a cylinder the grip target is the cylinder's AXIS, the wrist turns the
+    hand onto the axis and sits where the closed fingers lie on the surface (half-step passes, at most 60, stops at 10 microns; both hands of the aim test end within
+    2 mm of the axis point and 2.5 degrees of its direction; about 2.6 ms per aimPose with two cylinder hands, PHP 8.5.12, 2026-12-21, so
+    quantise the pitch). The hand takes the cylinder's direction with either sign, decided in the first passes. Without the new arguments the pose is
+    the old one (`testAimPoseWithoutHandsIsTheOldAimPose`); on the 17-joint rig the wrist turns and no fingers move. `document($spec, $id,
+    true)` adds the clips `hands_open` and `hands_grip`. Seen on renders (2026-12-21, RTX 2080, D3D12, 1100x760, no shadows): the four fingers
+    wrap cylinders of radius 0.02, 0.025 and 0.03 m without tears, the open hand shows five separate fingers, and both hands of the aim
+    scene close on their cylinders. Not good: the thumb does not reach the cylinder (it hangs beside the palm, at 0.02 m under it), there
+    are no fingertip pads, and in a close-up of the aim scene the jacket sleeve shows a jagged light line where Deltoid and Arm overlap
+    (probably coplanar surfaces of one material; not investigated).
+  - **Cost** (`benchmarks/humanoid-soft-weights.php 5 120`, PHP 8.5.12, 2026-12-21, kit meshes built, medians, machine not idle): bake of one
+    palette figure, rigid / soft / soft+fingers: full clothed 14.0 / 37.5 / 63.1 ms, medium 10.3 / 28.1 / 53.1, low 5.6 / 16.3 / 26.5, full
+    naked 12.8 / 38.0 / 58.5 (the vertex counts do not change). Per frame, update + render CPU: squad of 4 0.475 ms (17 joints, rigid),
+    0.454 soft, 0.985 with 47 joints; 200 figures on 8 shared poses 6.0 / 6.1 / 7.4 ms; 200 figures on 200 own poses 23.7 / 23.4 / 50.4 ms.
+    Soft costs once at bake time and nothing per frame; fingers cost per distinct pose per frame (palette size), so bring them for near or
+    few figures and keep crowds on the 17-joint rig.
+  - **Weights, as they were (fully rigid):** Every `FigurePart` is bound 100 % to one joint (`HumanoidRig::influences()`: Hip > pelvis, Torso and
     Deltoid > chest, Neck > neck, head parts > head, Leg/Shin/Foot > hip/knee/ankle, Arm/Forearm/Hand > shoulder/elbow/wrist; the shoulder
     cap stays on the chest as the flat walker's does). No seam is blended: the kit's limb meshes overlap with round ends at the joints
     for exactly this, so a rigid bend looks like the flat-part walker's (a skinned walk is within 2e-4 m of the flat parts,
