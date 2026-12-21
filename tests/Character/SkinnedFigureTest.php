@@ -732,7 +732,7 @@ final class SkinnedFigureTest extends TestCase
         $data = $figure->groups[0]->skinnedMesh($skin)->toSkinnedMeshData();
         $b = $skin->bounds;
         $gait = new HumanoidGait($spec, true);
-        $poses = [HumanoidMotion::aimPose($spec, $rig, 1.2)->raw(), HumanoidMotion::aimPose($spec, $rig, -1.2)->raw()];
+        $poses = [HumanoidMotion::aimPose($spec, $rig, 0.7)->raw(), HumanoidMotion::aimPose($spec, $rig, -0.7)->raw()];
         for ($k = 0; $k < 12; $k++) {
             $poses[] = HumanoidMotion::walkPose($spec, $rig, $gait, $k * M_PI / 6.0)->raw();
         }

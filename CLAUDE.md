@@ -7070,7 +7070,7 @@ exit(KitBaker::run($argv, $kit, $assetDir));               // editable <id>.mesh
     gait's explicit ankles; the hip dip is the pelvis offset); `walkClip()` bakes it to a looping keyframe clip (24 keys; stick or
     planted gait; planted feet only hold when `PosePlayer::$speed` = `walkSpeed()`); `idleClip()` (breathing); `aimPose($spec, $rig,
     $pitch, $rightGrip, $leftGrip)`: both hands on grips in front of the chest by the two-bone IK, pitched about the shoulder line
-    (positive = up, clamped to +-1.3 rad), head follows by half. `HumanoidRig::layer($walk, $aim)` takes arms and head from the aim
+    (positive = up), head follows by half. Usable range about +-0.6 rad: rendered on the default kit (2026-12-21, RTX 2080, D3D12), +0.6 has the forearms crossing in front of the face, +1.2 puts the hands through the face and head, so the pitch is clamped to `AIM_MAX_PITCH` = +-0.8 rad. `HumanoidRig::layer($walk, $aim)` takes arms and head from the aim
     and legs and pelvis from the walk. Poses from `HaulRig` convert the same way (`poseFromParts`). `document($spec)` returns rig and
     clips (`idle`, `walk`, `walk_planted`, `aim` at pitch 0) as a `PoseDocument`: all keyframes in degrees, so `toJson()` saves a
     `*.pose.json` the editor can load (`testTheBaseClipsAreDataAndRoundTrip`). An aim at a free pitch is a pure function, not a clip:
@@ -7099,13 +7099,13 @@ exit(KitBaker::run($argv, $kit, $assetDir));               // editable <id>.mesh
     the code: the minimap, the ray-traced scene (RT shadows and reflections would not see the figure; not run), meshlets and
     tessellation, `ShaderProfiles`, the non-MRT forward G-buffer SSAO pre-pass. A palette material is opaque by construction
     (`SurfacePalette::canCarry()` refuses transparent), so the transparent-skinned limit does not touch a palette figure.
-  - **Measured** (2026-12-21, PHP 8.5.12 CLI, `benchmarks/humanoid-skinned.php 9 150`, two runs, dev machine, other work running):
+  - **Measured** (2026-12-21, PHP 8.5.12 CLI, `benchmarks/humanoid-skinned.php 9 150`, two runs of the final weights, dev machine, other work running; the unskinned full bake alone moved 13.4-14.1 ms between the runs):
     full clothed 15,296 triangles / 8,687 vertices, medium 11,104 / 6,509, low 5,780 / 3,458, full naked 14,224 / 8,019. Bake
-    (`mergeRequest()->run()`, kit meshes built, palette figure): skinned 13.6-13.7 ms against unskinned 14.3-14.9 ms (full), 10.7-11.0 / 9.9-10.5
-    (medium), 5.3-7.3 / 5.0-7.1 (low): no measurable cost for the weights; the rig and its bind take 0.07 ms. GPU vertex data 543 kB per
+    (`mergeRequest()->run()`, kit meshes built, palette figure): skinned 14.6 / 14.6 ms against unskinned 14.1 / 13.4 ms (full), 10.4-11.5 / 10.0-10.4
+    (medium), 5.7-6.7 / 5.8-6.2 (low), naked full 12.5-13.7 / 12.2-13.1: about 0-1 ms (up to 8 %) for the weights; the rig and its bind take 0.07 ms. GPU vertex data 543 kB per
     full mesh (64 bytes per vertex). Per frame on the CPU, `PosePlayerSystem` + `SkinnedMeshRendererSystem` (no GPU, all poses moving):
-    squad of 4 in 4 poses 0.5 ms; 200 figures in 8 shared poses 6.6-7.0 ms (8 palettes solved per frame); 200 figures all in one pose
-    3.9 ms; 200 figures each in their own pose 23.9-24.5 ms (about 0.1 ms per palette solved). The `palettes` stat counts current and
+    squad of 4 in 4 poses 0.47 ms; 200 figures in 8 shared poses 6.5-7.1 ms (8 palettes solved per frame); 200 figures all in one pose
+    3.6-3.9 ms; 200 figures each in their own pose 23.7-25.1 ms (about 0.1 ms per palette solved). The `palettes` stat counts current and
     previous palettes, so twice the poses.
   - **GPU** (`VioSkinnedFigureTest`, D3D12 on the NVIDIA GeForce RTX 2080, headless hardware, 192x192, 2026-12-21): the low-detail naked
     figure with a palette material, rest pose skinned against the unskinned palette mesh: max byte difference 0, forward path and

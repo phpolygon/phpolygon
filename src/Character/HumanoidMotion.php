@@ -30,7 +30,7 @@ final class HumanoidMotion
     public const float AIM_HEAD_SHARE = 0.5;
 
     /** Largest aim pitch (radians) the pose takes; further is clamped. */
-    public const float AIM_MAX_PITCH = 1.3;
+    public const float AIM_MAX_PITCH = 0.8;
 
     private function __construct() {}
 
