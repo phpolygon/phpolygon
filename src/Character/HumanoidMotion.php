@@ -36,7 +36,7 @@ final class HumanoidMotion
 
     /**
      * One pose of the walk at a stride phase, the pose of {@see HumanoidGait::pose()} carried onto the rig (a planted
-     * gait adds its hip dip as the pelvis offset and the explicit ankles as joint translations).
+     * gait adds its hip dip as the pelvis offset; a joint translation appears only where the rig's forward chain misses a part, which the default spec never does).
      *
      * @param float $phase stride phase in radians (2 pi = one cycle, two steps)
      * @param float $move amplitude 0..1

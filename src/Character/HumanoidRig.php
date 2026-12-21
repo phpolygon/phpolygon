@@ -45,9 +45,6 @@ final class HumanoidRig
 
     public const array LEGS = ['hip_r', 'knee_r', 'ankle_r', 'hip_l', 'knee_l', 'ankle_l'];
 
-    /** Share of a shoulder cap that follows the upper arm; the rest stays with the chest (as {@see HaulRig} does). */
-    public const float DELTOID_FOLLOW = 0.5;
-
     /** The part whose frame defines a joint's rotation, by joint (sided joints: `%s` is the side index 0 / 1). */
     private const array DEFINING_PART = [
         'pelvis' => 'Hip', 'chest' => 'Torso', 'neck' => 'Neck', 'head' => 'Head',
@@ -58,7 +55,7 @@ final class HumanoidRig
     ];
 
     private const array SIDED_PART_JOINT = [
-        'Deltoid' => 'chest', 'Leg' => 'hip', 'Shin' => 'knee', 'Foot' => 'ankle',
+        'Leg' => 'hip', 'Shin' => 'knee', 'Foot' => 'ankle',
         'Arm' => 'shoulder', 'Forearm' => 'elbow', 'Hand' => 'wrist',
     ];
 
@@ -113,12 +110,14 @@ final class HumanoidRig
     }
 
     /**
-     * Joint weights of a layout part ({@see HumanoidLayout} names): rigid, every vertex of the part follows one
-     * joint, except the shoulder caps, which follow the upper arm by {@see DELTOID_FOLLOW} and the chest by the rest.
-     * Every other seam (elbow, knee, neck, waist) is rigid: the kit's limb meshes overlap round ends at the joints,
-     * so a rigid bend looks as the flat-part walker's does.
+     * Joint weights of a layout part ({@see HumanoidLayout} names): fully rigid, every vertex of the part follows one
+     * joint (the shoulder caps follow the chest, as the cap of the flat-part walker stays on the torso). The kit's limb
+     * meshes overlap round ends at the joints, so a rigid bend at the elbow, knee, neck and waist looks as the
+     * flat-part walker's does. A cap shared half and half between chest and upper arm was tried and rejected: a
+     * linear blend of two rotations that far apart collapses it (mean radius about the shoulder -65 % at an arm
+     * raised 0.6 rad or more, measured on the default kit).
      *
-     * @return array<string, float>|null joint => weight (sums to 1), null for an unknown part
+     * @return array<string, float>|null joint => weight (always one joint with weight 1), null for an unknown part
      */
     public static function influences(string $part): ?array
     {
@@ -134,10 +133,10 @@ final class HumanoidRig
         if (preg_match('/^(Deltoid|Leg|Shin|Foot|Arm|Forearm|Hand)_([01])$/', $part, $m) !== 1) {
             return null;
         }
-        $side = $m[2] === '0' ? -1 : 1;
         if ($m[1] === 'Deltoid') {
-            return [self::side('shoulder', $side) => self::DELTOID_FOLLOW, self::CHEST => 1.0 - self::DELTOID_FOLLOW];
+            return [self::CHEST => 1.0];
         }
+        $side = $m[2] === '0' ? -1 : 1;
 
         return [self::side(self::SIDED_PART_JOINT[$m[1]], $side) => 1.0];
     }
@@ -231,7 +230,9 @@ final class HumanoidRig
 
     /**
      * Named anchors in a joint's space: where a held thing sits. `hand_grip_r` / `hand_grip_l` are the hand's centre
-     * (the point {@see HumanoidLayout::armReach()} puts on a grip), `head_top` the crown, `eyes` the eye line.
+     * (the point {@see HumanoidLayout::armReach()} puts on a grip, the frame of the `Hand_i` part moved to its
+     * centre), `head_top` the top of the skull (the default hair stands about 1.5 cm higher). Anything else: take
+     * the rest frame of a layout part ({@see MergedFigure::jointAnchor()}).
      *
      * @return array{joint: string, offset: Vec3}
      * @throws \InvalidArgumentException for an unknown name
@@ -240,14 +241,11 @@ final class HumanoidRig
     {
         $d = $spec->body;
         $head = $spec->head;
-        $headCentre = new Vec3(0.0, $d->shoulderY + $head->centerAboveShoulder - $d->neckY, 0.0);
 
         return match ($name) {
             'hand_grip_r' => ['joint' => 'wrist_r', 'offset' => new Vec3(0.0, -$d->handDrop(), 0.0)],
             'hand_grip_l' => ['joint' => 'wrist_l', 'offset' => new Vec3(0.0, -$d->handDrop(), 0.0)],
-            'head_top' => ['joint' => self::HEAD, 'offset' => $headCentre->add(new Vec3(0.0, $head->height / 2.0, 0.0))],
-            'eyes' => ['joint' => self::HEAD, 'offset' => $headCentre],
-            'back' => ['joint' => self::CHEST, 'offset' => new Vec3(0.0, $d->shoulderY - $d->torsoY - 0.1, -0.12)],
+            'head_top' => ['joint' => self::HEAD, 'offset' => new Vec3(0.0, $d->shoulderY + $head->centerAboveShoulder - $d->neckY + $head->height / 2.0, 0.0)],
             default => throw new \InvalidArgumentException("HumanoidRig: no anchor '{$name}'."),
         };
     }

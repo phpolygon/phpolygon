@@ -7055,12 +7055,16 @@ exit(KitBaker::run($argv, $kit, $assetDir));               // editable <id>.mesh
     all of them and `registerLods` between detail levels works. The rest rotations are the layout's (shoulder = arm abduction, elbow =
     relaxed bend), so the figure must be skinned at the spec's rest pose: `merged(skinned: true)` throws for `armPitch` / `elbowBend`
     (pose arms with the rig). No finger joints: the hand is one mesh.
-  - **Weights: rigid.** Every `FigurePart` is bound 100 % to one joint (`HumanoidRig::influences()`: Hip > pelvis, Torso > chest, Neck >
-    neck, head parts > head, Leg/Shin/Foot > hip/knee/ankle, Arm/Forearm/Hand > shoulder/elbow/wrist) except the shoulder caps
-    (Deltoid), 50 % shoulder and 50 % chest (the share `HaulRig` also gives the cap). Elbow, knee, neck and waist are NOT blended: the kit's
-    limb meshes overlap with round ends at the joints for exactly this, so a rigid bend looks like the flat-part walker's (a skinned
-    walk is within 2e-4 m of the flat parts, `testAWalkingSkinnedFigureMatchesTheFlatParts`). Soft seams would need per-vertex weights
-    by height along the limb: not built, not needed so far.
+  - **Weights: fully rigid.** Every `FigurePart` is bound 100 % to one joint (`HumanoidRig::influences()`: Hip > pelvis, Torso and
+    Deltoid > chest, Neck > neck, head parts > head, Leg/Shin/Foot > hip/knee/ankle, Arm/Forearm/Hand > shoulder/elbow/wrist; the shoulder
+    cap stays on the chest as the flat walker's does). No seam is blended: the kit's limb meshes overlap with round ends at the joints
+    for exactly this, so a rigid bend looks like the flat-part walker's (a skinned walk is within 2e-4 m of the flat parts,
+    `testAWalkingSkinnedFigureMatchesTheFlatParts`). A shoulder cap shared half and half between chest and upper arm was built first
+    and thrown out after looking at renders: the linear blend of two rotations that far apart collapses the cap (mean radius about the
+    shoulder joint -3 % at the rest aim, -65 % with the arm raised 0.6 rad or more, -1.7 % in a walk; measured on the default kit).
+    Seen in the renders of the walk, idle and aim poses (D3D12, RTX 2080): no visible tear at the elbows or knees; with the arm
+    raised high the cap stays behind on the chest, as it does on the flat parts. Soft seams would need per-vertex weights by height
+    along the limb: not built.
   - **Motion** (`Character\HumanoidMotion`): `walkPose()` = `HumanoidGait::pose()` carried onto the rig by `HumanoidRig::poseFromParts()`
     (rotation `rest^-1 * parentWorld^-1 * partWorld`, a joint translation where the forward chain misses the part, e.g. the planted
     gait's explicit ankles; the hip dip is the pelvis offset); `walkClip()` bakes it to a looping keyframe clip (24 keys; stick or
@@ -7070,12 +7074,15 @@ exit(KitBaker::run($argv, $kit, $assetDir));               // editable <id>.mesh
     and legs and pelvis from the walk. Poses from `HaulRig` convert the same way (`poseFromParts`). `document($spec)` returns rig and
     clips (`idle`, `walk`, `walk_planted`, `aim` at pitch 0) as a `PoseDocument`: all keyframes in degrees, so `toJson()` saves a
     `*.pose.json` the editor can load (`testTheBaseClipsAreDataAndRoundTrip`). An aim at a free pitch is a pure function, not a clip:
-    set `rawPose` yourself (`SkinnedMeshRenderer::setPalette()` with `SkinnedMeshData::palette($rig, $raw)`); every distinct pitch is
-    a distinct palette, so quantise it when many figures aim.
+    set the palette yourself: `$renderer->setPalette(SkinnedMeshData::paletteFor($rig, $raw, $skin->jointNames, $skin->inverseBind))`
+    with `$skin = $figure->skin()` (the figure's meshes are packed, they have no `SkinnedMeshData::palette()`); the renderer then ignores
+    the `PosePlayer`, so layer the walk's `rawPose` (`$player->rawPose`) with the aim yourself each frame
+    (`testAimOverAWalkingPlayerKeepsTheLegsOfTheWalk`). Every distinct pitch is a distinct palette: quantise it when many figures aim.
   - **Anchors in joint space:** `HumanoidRig::jointMatrix($rig, $rawPose, 'wrist_r')` is a joint's root-space matrix under a pose;
     `$figure->jointAnchor($rig, 'Hand_0')` is a rest frame (`MergedFigure::anchor()`) in the joint's space; their product is that frame
     under the pose (`testAnAnchorFollowsItsJoint`: equals `anchor()` at rest and the flat walker's hand under a gait pose). Named
-    anchors: `HumanoidRig::anchor($spec, 'hand_grip_r' | 'hand_grip_l' | 'head_top' | 'eyes' | 'back')`, `anchorMatrix()` under a pose.
+    anchors: `HumanoidRig::anchor($spec, 'hand_grip_r' | 'hand_grip_l' | 'head_top')` (hand centre, top of the skull), `anchorMatrix()` under
+    a pose; any other point: the rest frame of a layout part.
     A weapon entity takes `figureWorld * anchorMatrix(...)` each frame.
   - **Worker path:** `FigureMerger::mergeSkinned($payload)` / `FigureMerger::job` (a payload with a `skin` key answers per group
     `[mesh, joint bytes, weight bytes]`, an unskinned one stays a list of strings), bytes identical inline and on any number of workers,

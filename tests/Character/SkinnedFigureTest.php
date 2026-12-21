@@ -183,7 +183,7 @@ final class SkinnedFigureTest extends TestCase
             self::assertContains(array_key_first($w), HumanoidRig::forSpec(new HumanoidSpec())->jointNames());
         }
         self::assertNull(HumanoidRig::influences('Backpack'));
-        self::assertSame(['shoulder_r' => 0.5, 'chest' => 0.5], HumanoidRig::influences('Deltoid_0'));
+        self::assertSame(['chest' => 1.0], HumanoidRig::influences('Deltoid_0'), 'the shoulder cap stays on the chest');
         self::assertSame('wrist_l', HumanoidRig::jointOf('Hand_1'), 'index 1 is the figure\'s left (+X)');
     }
 
@@ -337,7 +337,7 @@ final class SkinnedFigureTest extends TestCase
             $count = $meshOf[$name];
             $rest = array_slice($data->mesh->vertices, $offset * 3, $count * 3);
             $now = array_slice($skinned->vertices, $offset * 3, $count * 3);
-            if (in_array($name, ['Hip', 'Torso', 'Neck', 'Head', 'Hair'], true)) {
+            if (in_array($name, ['Hip', 'Torso', 'Neck', 'Head', 'Hair', 'Deltoid_0', 'Deltoid_1'], true)) {
                 self::assertLessThan(1e-5, self::maxDiff($rest, $now), "{$name} stays");
                 $checked[] = $name;
             }
@@ -347,7 +347,7 @@ final class SkinnedFigureTest extends TestCase
             }
             $offset += $count;
         }
-        self::assertCount(7, $checked);
+        self::assertCount(9, $checked);
     }
 
     public function testASkinnedFigureNeedsTheRestPose(): void
@@ -377,6 +377,58 @@ final class SkinnedFigureTest extends TestCase
         $plain = self::boxed()->mergeRequest(self::MATERIALS, palette: self::binding())->payload();
         self::assertArrayNotHasKey('skin', $plain);
         self::assertIsString(FigureMerger::job($plain, WorkerCache::instance())[0]);
+    }
+
+    /**
+     * Real worker threads, not the calling thread: a skinned payload merges to the same bytes on 0 and 2 workers, and a
+     * worker that builds the request itself from packed meshes gives the same bytes and registers no kit mesh.
+     */
+    public function testSkinnedBytesAreTheSameOnWorkerThreads(): void
+    {
+        $layout = self::boxed();
+        $materials = self::MATERIALS;
+        $payload = $layout->mergeRequest($materials, skinned: true)->payload();
+        $expected = FigureMerger::mergeSkinned($payload);
+        $packed = [];
+        foreach ($layout->kit->ids() as $n => $id) {
+            $mesh = MeshRegistry::get($id);
+            self::assertNotNull($mesh);
+            $packed[$id] = \PHPolygon\Geometry\PackedMeshData::fromMeshData($mesh->withoutUnusedTail())->pack();
+        }
+        MeshRegistry::clear();   // from here on the registry holds nothing the workers could lean on
+
+        $ran = [];
+        foreach ([0, 2] as $workers) {
+            if ($workers > 0 && !\PHPolygon\Thread\ParallelCapability::isAvailable()) {
+                continue;
+            }
+            $pool = new \PHPolygon\Thread\AsyncJobPool($workers, '512M', 60.0, 1);
+            $pool->register('merge', FigureMerger::class . '::job');
+            $pool->register('build', FigureRequestJob::class . '::run');
+            $pool->submit('a', 0, 0, 'merge', $payload);
+            $pool->submit('b', 0, 0, 'build', ['packed' => $packed, 'materials' => $materials, 'skinned' => true]);
+            $pool->submit('c', 0, 0, 'build', ['packed' => $packed, 'materials' => $materials, 'skinned' => false]);
+            $done = [];
+            $deadline = hrtime(true) + 90_000_000_000;
+            while (count($done) < 3 && hrtime(true) < $deadline) {
+                foreach ($pool->collect() as $r) {
+                    self::assertTrue($r->isOk(), (string) $r->error);
+                    $done[$r->key] = $r->value;
+                }
+                usleep(1000);
+            }
+            $pool->shutdown();
+            self::assertCount(3, $done, "workers={$workers}");
+            self::assertSame($expected, $done['a'], "workers={$workers}: the skinned merge differs from the calling thread");
+            self::assertSame($expected, $done['b']['result'], "workers={$workers}: building the request on the worker differs");
+            self::assertSame(0, $done['b']['registered'], 'the worker registered a kit mesh');
+            self::assertSame(array_map(static fn (array $g): string => $g[0], $expected), $done['c']['result'], 'the unskinned answer is the same meshes');
+            $ran[] = $workers;
+        }
+        if (!\PHPolygon\Thread\ParallelCapability::isAvailable()) {
+            self::markTestIncomplete('ext-parallel (ZTS) not available: only the inline pool ran');
+        }
+        self::assertSame([0, 2], $ran);
     }
 
     public function testARequestFromPackedMeshesNeverTouchesTheRegistry(): void
@@ -534,6 +586,83 @@ final class SkinnedFigureTest extends TestCase
         self::assertEquals(HumanoidMotion::aimPose($spec, $rig, 9.0)->raw(), HumanoidMotion::aimPose($spec, $rig, HumanoidMotion::AIM_MAX_PITCH)->raw());
     }
 
+    /** The documented way to aim while walking: the player walks, the game layers the aim on its rawPose and sets the palette. */
+    public function testAimOverAWalkingPlayerKeepsTheLegsOfTheWalk(): void
+    {
+        $spec = new HumanoidSpec();
+        $layout = self::boxed($spec);
+        $rig = HumanoidRig::forSpec($spec);
+        HumanoidMotion::document($spec)->register();
+        $figure = $layout->merged(self::MATERIALS, palette: self::binding(), skinned: true)->register();
+        $skin = $figure->skin();
+        self::assertNotNull($skin);
+
+        $world = new World();
+        $list = new RenderCommandList();
+        $world->addSystem(new PosePlayerSystem());
+        $world->addSystem(new Transform3DSystem());
+        $system = new SkinnedMeshRendererSystem($list);
+        $world->addSystem($system);
+        $e = $world->createEntity();
+        $e->attach(new Transform3D(position: new Vec3(0.0, 0.0, -6.0)));
+        $renderer = $figure->skinnedRenderer();
+        $e->attach($renderer);
+        $player = new PosePlayer('humanoid', [], 'humanoid/walk');
+        $e->attach($player);
+
+        $draw = static function () use ($world, $list): DrawSkinnedMesh {
+            $list->clear();
+            $list->add(new SetCamera(Mat4::lookAt(new Vec3(0.0, 1.5, 0.0), new Vec3(0.0, 1.0, -6.0), new Vec3(0.0, 1.0, 0.0)), Mat4::perspective(deg2rad(60.0), 1.0, 0.1, 500.0)));
+            $world->render();
+            $cmds = $list->ofType(DrawSkinnedMesh::class);
+            self::assertCount(1, $cmds);
+
+            return $cmds[0];
+        };
+        $world->update(0.37);
+        $walkOnly = $draw()->palettes[0];
+
+        $aim = HumanoidMotion::aimPose($spec, $rig, 0.5)->raw();
+        $mixed = HumanoidRig::layer($player->rawPose ?? [[], null], $aim);
+        $renderer->setPalette(SkinnedMeshData::paletteFor($rig, $mixed, $skin->jointNames, $skin->inverseBind));
+        $world->update(0.0);
+        $withAim = $draw()->palettes[0];
+
+        self::assertNotSame($walkOnly, $withAim);
+        $same = [];
+        $changed = [];
+        foreach ($skin->jointNames as $j => $name) {
+            $slice = static fn (string $p): string => substr($p, $j * 64, 64);
+            if ($slice($walkOnly) === $slice($withAim)) {
+                $same[] = $name;
+            } else {
+                $changed[] = $name;
+            }
+        }
+        foreach (['pelvis', ...HumanoidRig::LEGS] as $joint) {
+            self::assertContains($joint, $same, "{$joint} keeps the walk");
+        }
+        foreach (['shoulder_r', 'elbow_l', 'head'] as $joint) {
+            self::assertContains($joint, $changed, "{$joint} takes the aim");
+        }
+        $renderer->setPalette(null);
+        $world->update(0.0);
+        self::assertSame($walkOnly, $draw()->palettes[0], 'without the game palette the player poses it again');
+    }
+
+    public function testTheHeadTopAnchorIsTheTopOfTheSkull(): void
+    {
+        $spec = new HumanoidSpec();
+        $kit = new HumanoidKit($spec);
+        $rig = HumanoidRig::forSpec($spec);
+        $top = $kit->generate($kit->meshId('head'))->bounds()['max']->y + $spec->body->shoulderY + $spec->head->centerAboveShoulder;
+        $m = HumanoidRig::anchorMatrix($spec, $rig, [[], null], 'head_top')->getTranslation();
+        self::assertEqualsWithDelta($top, $m->y, 1e-3);
+        self::assertEqualsWithDelta(0.0, $m->x, 1e-9);
+        $this->expectException(\InvalidArgumentException::class);
+        HumanoidRig::anchor($spec, 'nowhere');
+    }
+
     public function testTheBaseClipsAreDataAndRoundTrip(): void
     {
         $spec = new HumanoidSpec();
@@ -546,22 +675,23 @@ final class SkinnedFigureTest extends TestCase
         $again->register();
         $rig = PoseLibrary::rig('humanoid');
         self::assertNotNull($rig);
-        // The saved walk plays like the walk that was baked.
-        $walk = PoseLibrary::clip('humanoid/walk');
-        self::assertNotNull($walk);
-        $gait = new HumanoidGait($spec);
-        foreach ([0.0, 0.25, 0.5, 0.75] as $u) {
-            $raw = $walk->sampleRaw($u);
-            $pose = HumanoidMotion::walkPose($spec, $rig, $gait, 2.0 * M_PI * $u)->raw();
-            foreach (['hip_r', 'knee_l', 'shoulder_l', 'elbow_r'] as $joint) {
-                self::assertGreaterThan(1.0 - 1e-6, abs(self::dot($raw[0][$joint] ?? [0.0, 0.0, 0.0, 1.0], $pose[0][$joint] ?? [0.0, 0.0, 0.0, 1.0])), "{$joint} at {$u}");
+        // Saved and loaded again, every key of the walks and the aim is the pose that was baked: every joint's rotation,
+        // every translation (the planted ankles) and the pelvis offset (the planted hip dip).
+        foreach (['walk' => false, 'walk_planted' => true] as $name => $planted) {
+            $clip = PoseLibrary::clip("humanoid/{$name}");
+            self::assertNotNull($clip);
+            $gait = new HumanoidGait($spec, $planted);
+            for ($k = 0; $k < 24; $k++) {
+                self::assertSamePose(HumanoidMotion::walkPose($spec, $rig, $gait, 2.0 * M_PI * $k / 24.0)->raw(), $clip->sampleRaw($k / 24.0), "{$name} key {$k}");
             }
+            self::assertEquals($clip->sampleRaw(0.0), $clip->keys()[count($clip->keys()) - 1][1]->raw(), "{$name}: the loop closes");
         }
-        // The planted walk keeps the hip dip and the explicit ankles; the loop closes.
         $planted = PoseLibrary::clip('humanoid/walk_planted');
         self::assertNotNull($planted);
-        self::assertEquals($planted->sampleRaw(0.0), $planted->keys()[count($planted->keys()) - 1][1]->raw());
-        self::assertNotNull($planted->sampleRaw(0.3)[1] ?? null, 'a planted walk dips the pelvis');
+        self::assertNotNull($planted->sampleRaw(0.25)[1] ?? null, 'a planted walk dips the pelvis');
+        $aim = PoseLibrary::clip('humanoid/aim');
+        self::assertNotNull($aim);
+        self::assertSamePose(HumanoidMotion::aimPose($spec, $rig, 0.0)->raw(), $aim->sampleRaw(0.0), 'aim');
     }
 
     public function testEulerDegreesRoundTrip(): void
@@ -629,7 +759,30 @@ final class SkinnedFigureTest extends TestCase
         return $max;
     }
 
-    /** @param array{0: float, 1: float, 2: float, 3: float}|list<float> $a @param array{0: float, 1: float, 2: float, 3: float}|list<float> $b */
+    /**
+     * Two raw poses are the same pose: every joint's rotation (up to sign), every translation and the root offset.
+     *
+     * @param array{0: array<string, array<int, float>>, 1: array<int, float>|null, 2?: array<string, array<int, float>>} $expected
+     * @param array{0: array<string, array<int, float>>, 1: array<int, float>|null, 2?: array<string, array<int, float>>} $actual
+     */
+    private static function assertSamePose(array $expected, array $actual, string $label): void
+    {
+        $identity = [0.0, 0.0, 0.0, 1.0];
+        foreach (array_keys($expected[0] + $actual[0]) as $joint) {
+            self::assertGreaterThan(1.0 - 1e-9, abs(self::dot($expected[0][$joint] ?? $identity, $actual[0][$joint] ?? $identity)), "{$label}: rotation of {$joint}");
+        }
+        $zero = [0.0, 0.0, 0.0];
+        foreach (array_keys(($expected[2] ?? []) + ($actual[2] ?? [])) as $joint) {
+            foreach ([0, 1, 2] as $a) {
+                self::assertEqualsWithDelta(($expected[2][$joint] ?? $zero)[$a], ($actual[2][$joint] ?? $zero)[$a], 1e-9, "{$label}: translation of {$joint}");
+            }
+        }
+        foreach ([0, 1, 2] as $a) {
+            self::assertEqualsWithDelta(($expected[1] ?? $zero)[$a], ($actual[1] ?? $zero)[$a], 1e-9, "{$label}: root offset");
+        }
+    }
+
+    /** @param array<int, float> $a @param array<int, float> $b */
     private static function dot(array $a, array $b): float
     {
         return $a[0] * $b[0] + $a[1] * $b[1] + $a[2] * $b[2] + ($a[3] ?? 1.0) * ($b[3] ?? 1.0);
