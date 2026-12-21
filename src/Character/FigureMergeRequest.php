@@ -18,7 +18,7 @@ use PHPolygon\Math\Mat4;
 final readonly class FigureMergeRequest
 {
     /**
-     * @param array{meshes: list<string>, placements: list<array{0: int, 1: int, 2: list<float>, 3?: array{0: float, 1: float}}>, groups: int, skin?: list<list<array{0: int, 1: float}>>} $payload
+     * @param array{meshes: list<string>, placements: list<array{0: int, 1: int, 2: list<float>, 3?: array{0: float, 1: float}}>, groups: int, skin?: list<list<array{0: int, 1: float}>>, softSkin?: array<int, array{0: int, 1: list<list<float|int>>}>} $payload
      * @param list<array{materialId: string, castShadows: bool, parts: list<string>}> $groups
      * @param list<FigurePart> $parts
      */
@@ -70,6 +70,8 @@ final readonly class FigureMergeRequest
         $placements = [];
         /** @var list<list<array{0: int, 1: float}>> $influences */
         $influences = [];
+        /** @var array<int, array{0: int, 1: list<list<float|int>>}> $softSkin placement index => start joint and links */
+        $softSkin = [];
         foreach ($parts as $part) {
             if ($part->materialId === '') {
                 throw new \InvalidArgumentException("FigureMergeRequest: part '{$part->name}' has no material.");
@@ -99,7 +101,14 @@ final readonly class FigureMergeRequest
             }
             $placements[] = $placement;
             if ($skin !== null) {
-                $influences[] = $skin->influences($part->name);
+                // A part with links gets its weights per vertex in the merger: its rigid slot stays empty here.
+                $table = $skin->table($part->name);
+                if ($table !== null) {
+                    $softSkin[count($influences)] = $table;
+                    $influences[] = [];
+                } else {
+                    $influences[] = $skin->influences($part->name);
+                }
             }
         }
 
@@ -111,6 +120,9 @@ final readonly class FigureMergeRequest
         $payload = ['meshes' => $meshes, 'placements' => $placements, 'groups' => count($groups)];
         if ($skin !== null) {
             $payload['skin'] = $influences;
+            if ($softSkin !== []) {
+                $payload['softSkin'] = $softSkin;
+            }
         }
 
         return new self($idPrefix, $payload, $groups, $parts, $skin);
@@ -120,7 +132,7 @@ final readonly class FigureMergeRequest
      * The job's input: scalars, strings and arrays of those, safe to hand to a worker thread
      * (`AsyncJobPool` handler `PHPolygon\Character\FigureMerger::job`).
      *
-     * @return array{meshes: list<string>, placements: list<array{0: int, 1: int, 2: list<float>, 3?: array{0: float, 1: float}}>, groups: int, skin?: list<list<array{0: int, 1: float}>>}
+     * @return array{meshes: list<string>, placements: list<array{0: int, 1: int, 2: list<float>, 3?: array{0: float, 1: float}}>, groups: int, skin?: list<list<array{0: int, 1: float}>>, softSkin?: array<int, array{0: int, 1: list<list<float|int>>}>}
      */
     public function payload(): array
     {

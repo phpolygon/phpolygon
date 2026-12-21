@@ -21,7 +21,7 @@ final class FigureMerger
     private function __construct() {}
 
     /**
-     * @param array{meshes: list<string>, placements: list<array{0: int, 1: int, 2: list<float>, 3?: array{0: float, 1: float}}>, groups: int, skin?: list<list<array{0: int, 1: float}>>} $payload
+     * @param array{meshes: list<string>, placements: list<array{0: int, 1: int, 2: list<float>, 3?: array{0: float, 1: float}}>, groups: int, skin?: list<list<array{0: int, 1: float}>>, softSkin?: array<int, array{0: int, 1: list<list<float|int>>}>} $payload
      * @return list<string> one {@see PackedMeshData::pack()} string per group
      */
     public static function merge(array $payload): array
@@ -52,7 +52,7 @@ final class FigureMerger
      * and the float32 weights (4 per vertex) of {@see \PHPolygon\Geometry\PackedSkinnedMeshData}. Every vertex of a
      * placement carries that placement's weights (rigid parts); unused slots are joint 0 with weight 0.
      *
-     * @param array{meshes: list<string>, placements: list<array{0: int, 1: int, 2: list<float>, 3?: array{0: float, 1: float}}>, groups: int, skin?: list<list<array{0: int, 1: float}>>} $payload
+     * @param array{meshes: list<string>, placements: list<array{0: int, 1: int, 2: list<float>, 3?: array{0: float, 1: float}}>, groups: int, skin?: list<list<array{0: int, 1: float}>>, softSkin?: array<int, array{0: int, 1: list<list<float|int>>}>} $payload
      * @return list<array{0: string, 1: string, 2: string}> per group: packed mesh, joint bytes, weight bytes
      */
     public static function mergeSkinned(array $payload): array
@@ -61,11 +61,21 @@ final class FigureMerger
         $meshes = self::merge($payload);
         /** @var array<int, int> $vertexCounts */
         $vertexCounts = [];
+        $soft = $payload['softSkin'] ?? [];
+        /** @var array<int, list<float>> $positions float32 positions of the meshes a soft placement reads */
+        $positions = [];
         $joints = array_fill(0, $payload['groups'], '');
         $weights = array_fill(0, $payload['groups'], '');
         foreach ($payload['placements'] as $i => $placement) {
             [$group, $mesh] = $placement;
             $vertexCounts[$mesh] ??= PackedMeshData::unpack($payload['meshes'][$mesh])->vertexCount;
+            if (isset($soft[$i])) {
+                $positions[$mesh] ??= array_map(static fn (mixed $v): float => is_float($v) ? $v : 0.0, array_values(unpack('g*', PackedMeshData::unpack($payload['meshes'][$mesh])->positions) ?: []));
+                [$softJoints, $softWeights] = self::softStreams($positions[$mesh], $placement[2], $soft[$i]);
+                $joints[$group] .= $softJoints;
+                $weights[$group] .= $softWeights;
+                continue;
+            }
             $slots = $influences[$i];
             $j = '';
             $w = [];
@@ -83,6 +93,42 @@ final class FigureMerger
         }
 
         return $out;
+    }
+
+    /**
+     * The joint bytes and weight bytes of one soft placement: per vertex of its mesh, in the figure's rest frame (the
+     * placement's matrix applied), the weights {@see HumanoidSoftWeights::weigh()} gives it.
+     *
+     * @param list<float> $positions x, y, z per vertex of the source mesh
+     * @param list<float> $m the placement's 16-float matrix
+     * @param array{0: int, 1: list<list<float|int>>} $soft start joint and links
+     * @return array{0: string, 1: string} joint bytes (4 per vertex), float32 weights (4 per vertex)
+     */
+    private static function softStreams(array $positions, array $m, array $soft): array
+    {
+        [$start, $links] = $soft;
+        $joints = '';
+        $weights = '';
+        for ($i = 0, $n = count($positions); $i + 2 < $n; $i += 3) {
+            $x = $positions[$i];
+            $y = $positions[$i + 1];
+            $z = $positions[$i + 2];
+            $slots = HumanoidSoftWeights::weigh(
+                $start,
+                $links,
+                $m[0] * $x + $m[4] * $y + $m[8] * $z + $m[12],
+                $m[1] * $x + $m[5] * $y + $m[9] * $z + $m[13],
+                $m[2] * $x + $m[6] * $y + $m[10] * $z + $m[14],
+            );
+            $w = [];
+            for ($k = 0; $k < SkinnedMeshData::INFLUENCES; $k++) {
+                $joints .= pack('C', $slots[$k][0] ?? 0);
+                $w[] = $slots[$k][1] ?? 0.0;
+            }
+            $weights .= pack('g4', ...$w);
+        }
+
+        return [$joints, $weights];
     }
 
     private static function withUniformUv(MeshData $mesh, float $u, float $v): MeshData
@@ -105,7 +151,7 @@ final class FigureMerger
      */
     public static function job(mixed $payload, WorkerCache $cache): array
     {
-        /** @var array{meshes: list<string>, placements: list<array{0: int, 1: int, 2: list<float>, 3?: array{0: float, 1: float}}>, groups: int, skin?: list<list<array{0: int, 1: float}>>} $payload */
+        /** @var array{meshes: list<string>, placements: list<array{0: int, 1: int, 2: list<float>, 3?: array{0: float, 1: float}}>, groups: int, skin?: list<list<array{0: int, 1: float}>>, softSkin?: array<int, array{0: int, 1: list<list<float|int>>}>} $payload */
         return isset($payload['skin']) ? self::mergeSkinned($payload) : self::merge($payload);
     }
 }
