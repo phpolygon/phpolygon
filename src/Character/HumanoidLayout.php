@@ -15,7 +15,11 @@ use PHPolygon\Math\Vec3;
  * Part order and names are stable: the optional ground part, Torso, Hip, Neck,
  * Head, Hair, Eyes, Pupils, Glints, Brows, Nose, Mouth, Cap, then per side i
  * (0 = at -X, the figure's own right; 1 = at +X) Deltoid_i, Leg_i, Shin_i,
- * Foot_i, Arm_i, Forearm_i, Hand_i.
+ * Foot_i, Arm_i, Forearm_i, Hand_i. A naked kit keeps names and order and only
+ * gives the garment parts the role {@see FigurePart::SKIN}; a coarse
+ * {@see HumanoidDetail} without a face leaves out Eyes to Mouth.
+ *
+ * The rest pose can be fused into a few meshes, one per material: {@see merged()}.
  */
 final class HumanoidLayout
 {
@@ -27,6 +31,9 @@ final class HumanoidLayout
 
     /** Face parts lie inside the head's silhouette, their shadow adds nothing. */
     private const array NO_SHADOW = ['Eyes', 'Pupils', 'Glints', 'Brows', 'Nose', 'Mouth'];
+
+    /** Roles a naked body turns into skin. */
+    private const array GARMENT_ROLES = [FigurePart::CHEST, FigurePart::PANTS, FigurePart::SHIRT, FigurePart::SHOE];
 
     /** [name, kit part, role] of the parts that share the head frame. */
     private const array HEAD_FRAME_PARTS = [
@@ -114,8 +121,11 @@ final class HumanoidLayout
         $fore = $kit->id(HumanoidKit::FOREARM);
         $headPos = new Vec3(0.0, $shoulderY + $kit->spec->head->centerAboveShoulder, 0.0);
 
+        // A naked body wears nothing: what is cloth in the clothed look is skin here.
+        $naked = $kit->spec->naked;
+        $face = $kit->spec->detail->face;
         $part = static fn (string $name, Vec3 $pos, string $mesh, string $role, ?Quaternion $rot = null): FigurePart
-            => new FigurePart($name, $pos, $rot ?? $identity, $one, $mesh, $role, self::castsShadow($name));
+            => new FigurePart($name, $pos, $rot ?? $identity, $one, $mesh, $naked && in_array($role, self::GARMENT_ROLES, true) ? FigurePart::SKIN : $role, self::castsShadow($name));
 
         $parts = $this->groundPart !== null ? [$this->groundPart] : [];
         $parts[] = $part('Torso', new Vec3(0.0, $d->torsoY, 0.0), $kit->id(HumanoidKit::TORSO), FigurePart::CHEST);
@@ -123,6 +133,9 @@ final class HumanoidLayout
         $parts[] = $part('Neck', new Vec3(0.0, $d->neckY, 0.0), $kit->id(HumanoidKit::NECK), FigurePart::SKIN);
         $parts[] = $part('Head', $headPos, $kit->id(HumanoidKit::HEAD), FigurePart::SKIN);
         foreach (self::HEAD_FRAME_PARTS as [$name, $kitPart, $role]) {
+            if (!$face && in_array($name, self::NO_SHADOW, true)) {
+                continue;
+            }
             $parts[] = $part($name, $headPos, $kit->id($kitPart), $role);
         }
 
@@ -167,5 +180,35 @@ final class HumanoidLayout
         }
 
         return $parts;
+    }
+
+    /**
+     * The rest pose as a merge job: the parts of {@see parts()} (the ground part is left out, it stays an entity of
+     * its own), their kit meshes resolved NOW on this thread (so authored assets win) and packed into plain data.
+     * Run it inline ({@see FigureMergeRequest::run()}) or hand {@see FigureMergeRequest::payload()} to a worker
+     * (`FigureMerger::job`) and give the result to {@see FigureMergeRequest::finish()}.
+     *
+     * @param array<string, string> $materials role => material id; roles that share a material share a mesh
+     */
+    public function mergeRequest(array $materials, float $armPitch = 0.0, ?float $elbowBend = null): FigureMergeRequest
+    {
+        $parts = array_values(array_filter(
+            $this->parts($materials, $armPitch, $elbowBend),
+            static fn (FigurePart $p): bool => $p->role !== FigurePart::GROUND,
+        ));
+
+        return FigureMergeRequest::of($this->kit->idPrefix(), $parts);
+    }
+
+    /**
+     * The rest pose fused into one mesh per material (and shadow flag): the figure as a handful of entities instead
+     * of one per part. Same parts, materials and shadow flags as {@see parts()}; the pose is fixed, so the figure
+     * cannot walk or swing its arms, but {@see MergedFigure::anchor()} keeps every part's rest frame for sockets.
+     *
+     * @param array<string, string> $materials role => material id
+     */
+    public function merged(array $materials, float $armPitch = 0.0, ?float $elbowBend = null): MergedFigure
+    {
+        return $this->mergeRequest($materials, $armPitch, $elbowBend)->run();
     }
 }

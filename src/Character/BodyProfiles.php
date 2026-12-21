@@ -117,4 +117,60 @@ final readonly class BodyProfiles
         /** How far the relaxed palm turns from "facing the body" toward the back (radians). */
         public float $handPronation = 0.30,
     ) {}
+
+    /** How much thinner the bare skin lies than the garment tables above (a few percent of ease). */
+    private const float NUDE_EASE = 0.96;
+
+    /**
+     * The same body without garments: every table of $base (default: the clothed
+     * adult above) with the cloth taken off. Ring heights and centres stay, so the
+     * sockets and joints do not move; radii shrink by a few percent of garment
+     * ease, the shirt hem flare and the trouser hem over the shoe fall away (the
+     * waist and the ankle taper), and no radius is larger than in $base. Clothes of
+     * another module sized for the clothed tables fit over this body.
+     */
+    public static function nude(?self $base = null): self
+    {
+        $b = $base ?? new self();
+        $k = self::NUDE_EASE;
+
+        return new self(
+            torso: self::eased($b->torso, $k, [11 => 0.93, 12 => 0.90]),
+            pelvis: self::eased($b->pelvis, $k),
+            neck: $b->neck,
+            upperArm: self::eased($b->upperArm, $k, [6 => 0.92]),
+            forearm: $b->forearm,
+            deltoid: self::eased($b->deltoid, $k),
+            thigh: self::eased($b->thigh, $k),
+            calf: self::eased($b->calf, $k, [5 => 0.74, 6 => 0.62]),
+            handCuff: $b->handCuff,
+            handLength: $b->handLength,
+            handThickness: $b->handThickness,
+            handTriangles: $b->handTriangles,
+            handPronation: $b->handPronation,
+        );
+    }
+
+    /**
+     * @param list<list<float>> $rings
+     * @param array<int, float> $perRing factor of single rings, instead of $k
+     * @return list<list<float>>
+     */
+    private static function eased(array $rings, float $k, array $perRing = []): array
+    {
+        $out = [];
+        foreach ($rings as $i => $ring) {
+            $f = min($k, $perRing[$i] ?? $k);
+            // Symmetric ring [y, half-width, front, back, z-centre]: radii 1..3; sided [y, +X, -X, front, back, x, z]: radii 1..4.
+            $last = count($ring) >= 7 ? 4 : 3;
+            foreach ($ring as $j => $v) {
+                if ($j >= 1 && $j <= $last) {
+                    $ring[$j] = $v * $f;
+                }
+            }
+            $out[] = $ring;
+        }
+
+        return $out;
+    }
 }

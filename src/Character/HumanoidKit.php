@@ -116,16 +116,28 @@ final class HumanoidKit
         return array_map($this->meshId(...), $this->parts());
     }
 
+    /**
+     * The id prefix of this kit's meshes: the prefix, extended for what changes the geometry of the default kit
+     * (`_nude` for a naked body, the detail tag of a coarser level), so those kits never collide with the
+     * default one in the global mesh registry. The default kit keeps its plain prefix.
+     */
+    public function idPrefix(): string
+    {
+        $detail = $this->spec->detail->tag();
+
+        return $this->prefix . ($this->spec->naked ? '_nude' : '') . ($detail === '' ? '' : '_' . $detail);
+    }
+
     /** The mesh id of a part. Registers nothing. */
     public function meshId(string $part): string
     {
-        return "{$this->prefix}_{$part}";
+        return "{$this->idPrefix()}_{$part}";
     }
 
     /** The part name behind a mesh id of this kit. */
     public function partOf(string $id): string
     {
-        $head = "{$this->prefix}_";
+        $head = "{$this->idPrefix()}_";
         $part = str_starts_with($id, $head) ? substr($id, strlen($head)) : '';
         if (!in_array($part, $this->parts(), true)) {
             throw new \InvalidArgumentException("Unknown character part '{$id}'");
@@ -181,20 +193,21 @@ final class HumanoidKit
         $p = $this->spec->profiles;
         $head = $this->spec->head;
         $face = $this->spec->face;
+        $seg = $this->spec->detail->segments(...);
 
         return match ($part) {
-            self::TORSO => self::loft($p->torso, 28, 0.004, 0.006, 3),
-            self::PELVIS => self::loft($p->pelvis, 24, 0.012, 0.014, 3),
-            self::NECK => self::loft($p->neck, 18, 0.010, 0.010, 3),
-            self::HEAD => self::squashZ(LatheMesh::generate($this->headProfile(), $head->segments), $head->depth),
+            self::TORSO => self::loft($p->torso, $seg(28), 0.004, 0.006, 3),
+            self::PELVIS => self::loft($p->pelvis, $seg(24), 0.012, 0.014, 3),
+            self::NECK => self::loft($p->neck, $seg(18), 0.010, 0.010, 3),
+            self::HEAD => self::squashZ(LatheMesh::generate($this->headProfile(), $seg($head->segments)), $head->depth),
             self::HAIR => $this->hairShell(),
             'hand_r' => $this->handMesh(),
-            'foot_r' => $this->shoeMesh(),
-            'deltoid_r' => self::loft($p->deltoid, 16, 0.008, 0.012, 3),
+            'foot_r' => $this->spec->naked ? $this->bareFootMesh() : $this->shoeMesh(),
+            'deltoid_r' => self::loft($p->deltoid, $seg(16), 0.008, 0.012, 3),
             // Thigh and calf keep the socket: joint at y = 0, the next joint at
             // y = -length, round ends so the segments overlap at the joints.
-            'thigh_r' => self::loft($p->thigh, 20, 0.052, 0.040),
-            'calf_r' => self::loft($p->calf, 20, 0.050, 0.004),
+            'thigh_r' => self::loft($p->thigh, $seg(20), 0.052, 0.040),
+            'calf_r' => self::loft($p->calf, $seg(20), 0.050, 0.004),
             self::CAP => $this->capMesh(),
             self::EYE => $this->eyePair(self::ellipsoid($face->eyeRadii[0], $face->eyeRadii[1], $face->eyeRadii[2], 8, 14), $face->eyeLift),
             self::PUPIL => $this->eyePair(self::ellipsoid($face->pupilRadii[0], $face->pupilRadii[1], $face->pupilRadii[2], 6, 12), $face->pupilLift, $face->pupilInward, $face->pupilRise),
@@ -203,8 +216,8 @@ final class HumanoidKit
             self::BROW => $this->browPair(),
             self::NOSE => $this->noseMesh(),
             self::MOUTH => $this->mouthMesh(),
-            self::UPPER_ARM => self::loft($p->upperArm, 16, 0.010, 0.006),
-            self::FOREARM => self::loft($p->forearm, 16, 0.030, 0.006, 3),
+            self::UPPER_ARM => self::loft($p->upperArm, $seg(16), 0.010, 0.006),
+            self::FOREARM => self::loft($p->forearm, $seg(16), 0.030, 0.006, 3),
             default => throw new \InvalidArgumentException("Unknown character part '{$id}'"),
         };
     }
@@ -403,7 +416,7 @@ final class HumanoidKit
         $t = $hair->thickness;
         $r0 = $head->width / 2.0;
         $depth = ($r0 * $head->depth + $t) / ($r0 + $t);
-        $segments = $hair->segments;
+        $segments = $this->spec->detail->segments($hair->segments);
         $rings = $hair->rings;
         $top = $hh + $t;
 
@@ -483,7 +496,7 @@ final class HumanoidKit
         $forearmX = Quaternion::fromAxisAngle($up, -$p->handPronation)->rotateVec3(new Vec3(1.0, 0.0, 0.0));
 
         return $this->handCache = self::transform(
-            HandMesh::generate(HandShape::relaxed($p->handLength, $p->handThickness)->withCuff($cuff, $forearmX), $p->handTriangles),
+            HandMesh::generate(HandShape::relaxed($p->handLength, $p->handThickness)->withCuff($cuff, $forearmX), $this->spec->detail->handTriangles ?? $p->handTriangles),
             Quaternion::fromAxisAngle($up, $p->handPronation),
             new Vec3(0.0, $this->spec->body->handDrop(), 0.0),
         );
@@ -498,6 +511,7 @@ final class HumanoidKit
     {
         $s = -$this->spec->body->footHeight / 2.0;
         $up = new Vec3(0.0, 1.0, 0.0);
+        $detail = $this->spec->detail;
         $upper = self::shoeStations($s, 0.18, [
             [0.130, 0.029, 0.027, 0.014, 0.046, 0.006],
             [0.108, 0.045, 0.043, 0.012, 0.059, 0.005],
@@ -518,11 +532,11 @@ final class HumanoidKit
             [-0.132, 0.040, 0.040, 0.000, 0.024, 0.000],
         ]);
         $parts = [
-            TubeLoftMesh::generate($upper, $up, 16, 0.012, 0.012, 3),
-            TubeLoftMesh::generate($sole, $up, 16, 0.006, 0.006, 2),
+            TubeLoftMesh::generate($upper, $up, $detail->segments(16), 0.012, 0.012, 3),
+            TubeLoftMesh::generate($sole, $up, $detail->segments(16), 0.006, 0.006, 2),
         ];
-        // Three lace bars across the instep.
-        foreach ([[0.052, 0.0715], [0.030, 0.0785], [0.008, 0.0865]] as [$z, $y]) {
+        // Three lace bars across the instep (a coarse level leaves them out).
+        foreach ($detail->segments > 0.5 ? [[0.052, 0.0715], [0.030, 0.0785], [0.008, 0.0865]] : [] as [$z, $y]) {
             $stations = [];
             foreach ([[-0.024, -0.011], [-0.013, -0.002], [0.0, 0.000], [0.013, -0.002], [0.024, -0.011]] as [$x, $drop]) {
                 $stations[] = TubeStation::ellipse(new Vec3($x, $s + $y + $drop, $z), 0.0045, 0.0032);
@@ -531,6 +545,28 @@ final class HumanoidKit
         }
 
         return MeshData::merge(...$parts);
+    }
+
+    /**
+     * The RIGHT bare foot of a naked body, same frame and extents as {@see shoeMesh()}: toe toward +Z, inner side
+     * +X, sole plane at -footHeight/2. One rounded skin loft (toes, ball, arch, instep, ankle, heel), no laces and
+     * no sole; its ankle end runs up into the calf.
+     */
+    private function bareFootMesh(): MeshData
+    {
+        $s = -$this->spec->body->footHeight / 2.0;
+        $stations = self::shoeStations($s, 0.3, [
+            [0.128, 0.018, 0.017, 0.000, 0.018, 0.004],
+            [0.108, 0.034, 0.032, 0.000, 0.030, 0.004],
+            [0.075, 0.047, 0.047, 0.000, 0.040, 0.002],
+            [0.030, 0.043, 0.046, 0.000, 0.052, 0.000],
+            [-0.020, 0.040, 0.044, 0.000, 0.072, -0.001],
+            [-0.065, 0.038, 0.040, 0.000, 0.090, 0.000],
+            [-0.100, 0.036, 0.037, 0.000, 0.070, 0.000],
+            [-0.126, 0.028, 0.028, 0.000, 0.040, 0.000],
+        ]);
+
+        return TubeLoftMesh::generate($stations, new Vec3(0.0, 1.0, 0.0), $this->spec->detail->segments(16), 0.010, 0.010, 3);
     }
 
     /**
@@ -559,7 +595,7 @@ final class HumanoidKit
     private function capMesh(): MeshData
     {
         $head = $this->spec->head;
-        $crown = self::loft($head->capRings, $head->capSegments, $head->capTopBulge, 0.0, 2);
+        $crown = self::loft($head->capRings, $this->spec->detail->segments($head->capSegments), $head->capTopBulge, 0.0, 2);
         $visor = self::transform(
             self::ellipsoid($head->capVisorRadii[0], $head->capVisorRadii[1], $head->capVisorRadii[2], 4, 16),
             Quaternion::fromAxisAngle(new Vec3(1.0, 0.0, 0.0), $head->capVisorTilt),

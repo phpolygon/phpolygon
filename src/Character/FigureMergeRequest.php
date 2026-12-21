@@ -1,0 +1,104 @@
+<?php
+
+declare(strict_types=1);
+
+namespace PHPolygon\Character;
+
+use PHPolygon\Geometry\MeshRegistry;
+use PHPolygon\Geometry\PackedMeshData;
+use PHPolygon\Math\Mat4;
+
+/**
+ * A figure waiting to be fused: everything {@see FigureMerger} needs as plain data (packed source meshes, matrices,
+ * group numbers), plus what the main thread keeps to read the answer (which material and which parts sit in which
+ * group, the rest frames). Build it with {@see HumanoidLayout::mergeRequest()}; the kit meshes are looked up there,
+ * so a worker never needs the mesh registry or the kit.
+ */
+final readonly class FigureMergeRequest
+{
+    /**
+     * @param array{meshes: list<string>, placements: list<array{0: int, 1: int, 2: list<float>}>, groups: int} $payload
+     * @param list<array{materialId: string, castShadows: bool, parts: list<string>}> $groups
+     * @param list<FigurePart> $parts
+     */
+    private function __construct(
+        private string $idPrefix,
+        private array $payload,
+        private array $groups,
+        private array $parts,
+    ) {}
+
+    /**
+     * @param list<FigurePart> $parts parts with a material, in layout order; their meshes must be registered
+     * @throws \LogicException when a part names a mesh that is not registered
+     */
+    public static function of(string $idPrefix, array $parts): self
+    {
+        $meshes = [];
+        $meshIndex = [];
+        $groupIndex = [];
+        $groups = [];
+        $placements = [];
+        foreach ($parts as $part) {
+            if ($part->materialId === '') {
+                throw new \InvalidArgumentException("FigureMergeRequest: part '{$part->name}' has no material.");
+            }
+            if (!isset($meshIndex[$part->meshId])) {
+                $source = MeshRegistry::get($part->meshId)
+                    ?? throw new \LogicException("FigureMergeRequest: mesh '{$part->meshId}' is not registered.");
+                $meshIndex[$part->meshId] = count($meshes);
+                $meshes[] = PackedMeshData::fromMeshData($source->withoutUnusedTail())->pack();
+            }
+            // One mesh per material; a part that must not cast a shadow cannot share a mesh with one that does.
+            $key = $part->materialId . "\0" . ($part->castShadows ? '1' : '0');
+            if (!isset($groupIndex[$key])) {
+                $groupIndex[$key] = count($groups);
+                $groups[] = ['materialId' => $part->materialId, 'castShadows' => $part->castShadows, 'parts' => []];
+            }
+            $g = $groupIndex[$key];
+            $groups[$g]['parts'][] = $part->name;
+            $placements[] = [$g, $meshIndex[$part->meshId], Mat4::trs($part->position, $part->rotation, $part->scale)->toArray()];
+        }
+
+        return new self($idPrefix, ['meshes' => $meshes, 'placements' => $placements, 'groups' => count($groups)], $groups, $parts);
+    }
+
+    /**
+     * The job's input: scalars, strings and arrays of those, safe to hand to a worker thread
+     * (`AsyncJobPool` handler `PHPolygon\Character\FigureMerger::job`).
+     *
+     * @return array{meshes: list<string>, placements: list<array{0: int, 1: int, 2: list<float>}>, groups: int}
+     */
+    public function payload(): array
+    {
+        return $this->payload;
+    }
+
+    /** Merge on this thread. */
+    public function run(): MergedFigure
+    {
+        return $this->finish(FigureMerger::merge($this->payload));
+    }
+
+    /**
+     * Read the answer of {@see FigureMerger::job()} (or {@see FigureMerger::merge()}).
+     *
+     * @param list<string> $packed one packed mesh per group, in group order
+     */
+    public function finish(array $packed): MergedFigure
+    {
+        if (count($packed) !== count($this->groups)) {
+            throw new \InvalidArgumentException('FigureMergeRequest: expected ' . count($this->groups) . ' meshes, got ' . count($packed) . '.');
+        }
+        $groups = [];
+        foreach ($this->groups as $i => $g) {
+            $groups[] = MergedFigureGroup::fromPacked($this->idPrefix, $g['materialId'], $g['castShadows'], $g['parts'], $packed[$i]);
+        }
+        $frames = [];
+        foreach ($this->parts as $part) {
+            $frames[$part->name] = $part;
+        }
+
+        return new MergedFigure($groups, $frames);
+    }
+}
