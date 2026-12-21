@@ -227,12 +227,12 @@ final class HumanoidSoftWeights
     /**
      * One link: from joint, to joint, plane point, axis, half width, group, lateral radii, then the digit polyline (x, y, z each).
      *
-     * @param list<float> $chain
+     * @param float ...$chain
      * @return list<float|int>
      */
-    private static function link(int $from, int $to, Vec3 $c, Vec3 $u, float $h, int $group, float $r0, float $r1, array $chain): array
+    private static function link(int $from, int $to, Vec3 $c, Vec3 $u, float $h, int $group, float $r0, float $r1, float ...$chain): array
     {
-        return [$from, $to, $c->x, $c->y, $c->z, $u->x, $u->y, $u->z, $h, $group, $r0, $r1, ...$chain];
+        return [$from, $to, $c->x, $c->y, $c->z, $u->x, $u->y, $u->z, $h, $group, $r0, $r1, ...array_values($chain)];
     }
 
     /**
