@@ -66,7 +66,7 @@ final class HumanoidSoftWeights
         $up = new Vec3(0.0, 1.0, 0.0);
         $down = new Vec3(0.0, -1.0, 0.0);
         $link = static fn (string $from, string $to, Vec3 $c, Vec3 $u, float $h, int $group = -1, float $r0 = -1.0, float $r1 = -1.0, array $chain = []): array
-            => [$index[$from], $index[$to], $c->x, $c->y, $c->z, $u->x, $u->y, $u->z, $h, $group, $r0, $r1, ...array_values($chain)];
+            => self::link($index[$from], $index[$to], $c, $u, $h, $group, $r0, $r1, $chain);
         $table = [];
 
         if ($soft) {
@@ -222,6 +222,17 @@ final class HumanoidSoftWeights
         }
 
         return array_map(static fn (array $e): array => [$e[0], $e[1] / $total], $kept);
+    }
+
+    /**
+     * One link: from joint, to joint, plane point, axis, half width, group, lateral radii, then the digit polyline (x, y, z each).
+     *
+     * @param list<float> $chain
+     * @return list<float|int>
+     */
+    private static function link(int $from, int $to, Vec3 $c, Vec3 $u, float $h, int $group, float $r0, float $r1, array $chain): array
+    {
+        return [$from, $to, $c->x, $c->y, $c->z, $u->x, $u->y, $u->z, $h, $group, $r0, $r1, ...$chain];
     }
 
     /**
