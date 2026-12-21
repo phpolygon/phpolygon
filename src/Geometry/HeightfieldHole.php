@@ -19,6 +19,9 @@ final class HeightfieldHole
     /** @var list<array{0: float, 1: float, 2: float}> per edge A, B, C of the half plane A x + B z + C >= 0 (inside); (A, B) is a unit vector */
     private array $planes = [];
 
+    /** @var array{0: float, 1: float, 2: float, 3: float} minX, minZ, maxX, maxZ: asked once per hole per height query, so worked out once */
+    private array $bounds;
+
     /**
      * @param list<array{0: float, 1: float}> $points at least three corners of a convex polygon, either winding
      */
@@ -41,6 +44,15 @@ final class HeightfieldHole
             $points = array_reverse($points);
         }
         $this->points = $points;
+        $minX = $minZ = INF;
+        $maxX = $maxZ = -INF;
+        foreach ($points as [$x, $z]) {
+            $minX = min($minX, $x);
+            $maxX = max($maxX, $x);
+            $minZ = min($minZ, $z);
+            $maxZ = max($maxZ, $z);
+        }
+        $this->bounds = [$minX, $minZ, $maxX, $maxZ];
         for ($i = 0; $i < $n; $i++) {
             $a = $this->points[$i];
             $b = $this->points[($i + 1) % $n];
@@ -115,16 +127,7 @@ final class HeightfieldHole
     /** @return array{0: float, 1: float, 2: float, 3: float} minX, minZ, maxX, maxZ */
     public function bounds(): array
     {
-        $minX = $minZ = INF;
-        $maxX = $maxZ = -INF;
-        foreach ($this->points as [$x, $z]) {
-            $minX = min($minX, $x);
-            $maxX = max($maxX, $x);
-            $minZ = min($minZ, $z);
-            $maxZ = max($maxZ, $z);
-        }
-
-        return [$minX, $minZ, $maxX, $maxZ];
+        return $this->bounds;
     }
 
     public function area(): float
@@ -157,6 +160,29 @@ final class HeightfieldHole
         }
 
         return $inside ? -$nearest : $nearest;
+    }
+
+    /**
+     * Whether (x, z) lies strictly inside the outline (a point on it does not): `signedDistance() < 0`, without measuring the
+     * outline distance for the many points that are plainly outside. What a height query asks of every hole near its point.
+     */
+    public function containsInterior(float $x, float $z): bool
+    {
+        foreach ($this->planes as [$pa, $pb, $pc]) {
+            if ($pa * $x + $pb * $z + $pc < 0.0) {
+                return false;
+            }
+        }
+        $n = count($this->points);
+        for ($i = 0; $i < $n; $i++) {
+            $a = $this->points[$i];
+            $b = $this->points[($i + 1) % $n];
+            if (RegionShape::segmentDistance($x, $z, $a[0], $a[1], $b[0], $b[1]) <= 0.0) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /** Content hash (xxh128 hex) of the outline: the corners as little-endian doubles. */

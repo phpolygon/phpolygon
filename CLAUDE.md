@@ -3332,6 +3332,13 @@ teeth; `closure($cell, [1 => 'grass', 2 => 'sand'])` is the `$zone` function for
 stores such lattices as text: `packHeights(list<?float>, width, offset, scale = 10000)` (uint16 per corner,
 0.1 mm, 0xFFFF = void, row delta to the previous ground corner, zlib, base64), `unpackHeights`,
 `unpackQuantised` + `quantisedAt` (2 bytes per corner, no PHP array), `packBytes` / `unpackBytes` (zone bytes).
+*Point queries are a hot path* (a consuming scene asks `groundHeightAt()` for every placement and mesh vertex while it is built): the
+hole outline box is worked out once in the constructor (`HeightfieldHole::bounds()`), `HeightfieldHole::containsInterior(x, z)`
+is `signedDistance() < 0` without measuring the outline for a point that is plainly outside, `groundHeightAt()` walks the
+flat height / mask arrays by offset instead of building corner lists per triangle, and the fill of `sample()` visits only the
+ring cells. All answer the bytes the straightforward versions did (`HeightfieldQueryEquivalenceTest` holds the old
+formulation as reference and compares float for float, `GroundGenerationPinTest` pins lattice hashes and region meshes);
+`ConformingRegionMesh::mesh()` clips a piece against a split line only when it can straddle it.
 
 *Smooth zone border (opt-in).* A zone border follows triangle edges (a triangle belongs to one zone, by its centroid), so a
 border at an angle to the lattice is a staircase one cell high (sand against grass on a 2 m lattice). Pass
