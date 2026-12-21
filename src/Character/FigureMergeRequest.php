@@ -37,7 +37,11 @@ final readonly class FigureMergeRequest
         $meshes = [];
         $meshIndex = [];
         $groupIndex = [];
-        $groups = [];
+        /** @var list<array{string, bool}> $groupKeys material id and shadow flag per group */
+        $groupKeys = [];
+        /** @var list<list<string>> $groupParts */
+        $groupParts = [];
+        /** @var list<array{0: int, 1: int, 2: list<float>}> $placements */
         $placements = [];
         foreach ($parts as $part) {
             if ($part->materialId === '') {
@@ -52,12 +56,19 @@ final readonly class FigureMergeRequest
             // One mesh per material; a part that must not cast a shadow cannot share a mesh with one that does.
             $key = $part->materialId . "\0" . ($part->castShadows ? '1' : '0');
             if (!isset($groupIndex[$key])) {
-                $groupIndex[$key] = count($groups);
-                $groups[] = ['materialId' => $part->materialId, 'castShadows' => $part->castShadows, 'parts' => []];
+                $groupIndex[$key] = count($groupKeys);
+                $groupKeys[] = [$part->materialId, $part->castShadows];
+                $groupParts[] = [];
             }
             $g = $groupIndex[$key];
-            $groups[$g]['parts'][] = $part->name;
-            $placements[] = [$g, $meshIndex[$part->meshId], Mat4::trs($part->position, $part->rotation, $part->scale)->toArray()];
+            $groupParts[$g][] = $part->name;
+            $placements[] = [$g, $meshIndex[$part->meshId], array_values(Mat4::trs($part->position, $part->rotation, $part->scale)->toArray())];
+        }
+
+        /** @var list<array{materialId: string, castShadows: bool, parts: list<string>}> $groups */
+        $groups = [];
+        foreach ($groupKeys as $g => [$materialId, $castShadows]) {
+            $groups[] = ['materialId' => $materialId, 'castShadows' => $castShadows, 'parts' => $groupParts[$g]];
         }
 
         return new self($idPrefix, ['meshes' => $meshes, 'placements' => $placements, 'groups' => count($groups)], $groups, $parts);
