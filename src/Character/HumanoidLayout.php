@@ -197,9 +197,9 @@ final class HumanoidLayout
      * @param array<string, string> $materials role => material id; roles that share a material share a mesh
      * @throws \InvalidArgumentException for a skinned request with a posed arm
      */
-    public function mergeRequest(array $materials, float $armPitch = 0.0, ?float $elbowBend = null, ?PaletteBinding $palette = null, bool $skinned = false): FigureMergeRequest
+    public function mergeRequest(array $materials, float $armPitch = 0.0, ?float $elbowBend = null, ?PaletteBinding $palette = null, bool $skinned = false, string $weights = HumanoidSoftWeights::RIGID, bool $fingers = false): FigureMergeRequest
     {
-        return FigureMergeRequest::of($this->kit->idPrefix(), $this->mergeParts($materials, $armPitch, $elbowBend, true, $skinned), $palette, $skinned ? FigureSkin::forSpec($this->kit->spec) : null);
+        return FigureMergeRequest::of($this->kit->idPrefix(), $this->mergeParts($materials, $armPitch, $elbowBend, true, $skinned), $palette, $skinned ? FigureSkin::forSpec($this->kit->spec, $weights, $fingers) : self::needsSkin($weights, $fingers));
     }
 
     /**
@@ -211,9 +211,19 @@ final class HumanoidLayout
      * @param array<string, string> $materials role => material id
      * @param array<string, string> $packedMeshes mesh id => packed string, see {@see HumanoidKit::packedMeshes()}
      */
-    public function mergeRequestPacked(array $materials, array $packedMeshes, float $armPitch = 0.0, ?float $elbowBend = null, ?PaletteBinding $palette = null, bool $skinned = false): FigureMergeRequest
+    public function mergeRequestPacked(array $materials, array $packedMeshes, float $armPitch = 0.0, ?float $elbowBend = null, ?PaletteBinding $palette = null, bool $skinned = false, string $weights = HumanoidSoftWeights::RIGID, bool $fingers = false): FigureMergeRequest
     {
-        return FigureMergeRequest::ofPacked($this->kit->idPrefix(), $this->mergeParts($materials, $armPitch, $elbowBend, false, $skinned), $packedMeshes, $palette, $skinned ? FigureSkin::forSpec($this->kit->spec) : null);
+        return FigureMergeRequest::ofPacked($this->kit->idPrefix(), $this->mergeParts($materials, $armPitch, $elbowBend, false, $skinned), $packedMeshes, $palette, $skinned ? FigureSkin::forSpec($this->kit->spec, $weights, $fingers) : self::needsSkin($weights, $fingers));
+    }
+
+    /** Weights and fingers are a skinned figure's: asking for them without `skinned` is a mistake, not a silent no-op. */
+    private static function needsSkin(string $weights, bool $fingers): null
+    {
+        if ($weights !== HumanoidSoftWeights::RIGID || $fingers) {
+            throw new \InvalidArgumentException('HumanoidLayout: soft weights and fingers belong to a skinned figure (skinned: true).');
+        }
+
+        return null;
     }
 
     /**
@@ -245,8 +255,8 @@ final class HumanoidLayout
      *
      * @param array<string, string> $materials role => material id
      */
-    public function merged(array $materials, float $armPitch = 0.0, ?float $elbowBend = null, ?PaletteBinding $palette = null, bool $skinned = false): MergedFigure
+    public function merged(array $materials, float $armPitch = 0.0, ?float $elbowBend = null, ?PaletteBinding $palette = null, bool $skinned = false, string $weights = HumanoidSoftWeights::RIGID, bool $fingers = false): MergedFigure
     {
-        return $this->mergeRequest($materials, $armPitch, $elbowBend, $palette, $skinned)->run();
+        return $this->mergeRequest($materials, $armPitch, $elbowBend, $palette, $skinned, $weights, $fingers)->run();
     }
 }
