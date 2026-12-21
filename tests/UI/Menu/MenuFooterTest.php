@@ -170,6 +170,20 @@ final class MenuFooterTest extends TestCase
         self::assertNotEmpty(array_filter($renderer->of('roundedOutline'), static fn(string $l): bool => str_contains($l, '#0.031,0.031,0.031')));
     }
 
+    public function testFooterBackingReachesTheScreenEdgesEvenWithInsets(): void
+    {
+        $style = new MenuStyle(safeInsets: new MenuInsets(left: 40.0, right: 60.0, bottom: 30.0), footerBackColor: Color::rgba(1, 1, 1, 200));
+        $bars = MenuLayout::compute(new LoggingRenderer2D(1280, 720), $this->menu($this->legend()), $style)->bars;
+        self::assertNotNull($bars);
+        self::assertNotNull($bars->strip);
+        self::assertSame(0.0, $bars->strip->x);
+        self::assertSame(1280.0, $bars->strip->width);
+        self::assertSame(720.0, $bars->strip->bottom());
+        // The content still keeps to the insets.
+        self::assertGreaterThanOrEqual(40.0, $bars->legend[0]['cap']->x);
+        self::assertSame(1280.0 - 60.0 - 64.0, $bars->infoRight);
+    }
+
     public function testFooterBackFillIsDrawnOnlyWhenAsked(): void
     {
         $menu = $this->menu($this->legend());

@@ -293,6 +293,18 @@ final class MenuInput
 
                 return null;
             }
+            // A click on one segment of a choice sets that option (the current one stays as it is); anything
+            // else activates the action.
+            $focused = $menu->focusedItem();
+            $option = $focused !== null && $focused->type === MenuItem::CHOICE ? $layout->optionAt($zone, $index, $x, $y) : null;
+            if ($focused !== null && $option !== null) {
+                $event = $menu->choose($focused, $option);
+                if ($event !== null) {
+                    $stack->sound(MenuSoundEvent::Confirm, $menu);
+                }
+
+                return $event;
+            }
             $event = $menu->activate();
             $stack->sound($event !== null ? MenuSoundEvent::Confirm : MenuSoundEvent::Denied, $menu);
 

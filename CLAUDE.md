@@ -4982,7 +4982,8 @@ The engine has no game look: every colour, size, text and sound comes from the g
   bottom, left))` keeps the panel, the header and the footer off the screen edges (the engine has no platform
   query for notches or overscan: the game passes the numbers; default zero). A panel that would run into the
   footer is moved up out of its way as far as the usable screen allows; the kit never scrolls, so a panel plus
-  footer taller than the screen overlap.
+  footer taller than the screen overlap. The header strip (top right) is not avoided: anchor the panel away from
+  it. `MenuStyle::$footerBackColor` fills the footer strip across the full screen width, also beyond the insets.
 - **Row extras**: `$item->withHint($text)` (second line under the label), `withBadge($text)` (plaque at the right
   end, e.g. a localized "soon"), `withDisabledReason($text)` (shown in place of the hint while the row is disabled,
   in `MenuStyle::$hintColor`, so it reads although the row is dimmed; disabled rows are never focusable, so the
@@ -5020,10 +5021,12 @@ The engine has no game look: every colour, size, text and sound comes from the g
 - **Text size**: `$style->withTextScale($factorOrTextScale)` returns a copy with type sizes, row height and panel
   width multiplied (padding, gaps and the 44 px minimum stay); factor 1.0 returns the same object. The layout wraps,
   so bigger text gets its room. There is no scrolling: a panel taller than the screen is the game's to avoid.
-- **Rounded outlines**: `drawRoundedRectOutline` with radius 0 and line width 1 loses two edges in php-vio's
-  `vio_rounded_rect` on every backend (php-vio 2.52.1; request to php-vio, the engine does not work around it;
-  `tests/Rendering/VioRoundedOutlineEdgesTest` reports incomplete until it is fixed). `MenuStyle::$cornerRadius` of 0.5
-  or more is not affected.
+- **Rounded outlines**: `drawRoundedRectOutline` with radius 0 loses two edges in php-vio's
+  `vio_rounded_rect` (php-vio 2.52.1, measured 2026-12-21 on an RTX 2080, headless, with D3D11, D3D12, Vulkan and
+  OpenGL; line width 2 fails too at some sub-pixel offsets; Metal and software adapters untested). Not fixed here:
+  it is a request to php-vio, the engine does not work around it, and
+  `tests/Rendering/VioRoundedOutlineEdgesTest` reports incomplete until it is fixed. Radii 0.5 to 3 drew all four
+  edges in that measurement, so a `MenuStyle::$cornerRadius` of 0.5 or more was not affected there.
 
 ```php
 $stack = new MenuStack();

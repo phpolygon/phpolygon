@@ -64,11 +64,14 @@ final class Menu
         return $this->items;
     }
 
+    /** An item by id: a row first, then a header or footer action. */
     public function item(string $id): ?MenuItem
     {
-        foreach ($this->items as $item) {
-            if ($item->id === $id) {
-                return $item;
+        foreach ([$this->items, $this->headerItems, $this->footerItems] as $items) {
+            foreach ($items as $item) {
+                if ($item->id === $id) {
+                    return $item;
+                }
             }
         }
 
@@ -102,7 +105,9 @@ final class Menu
      * Focusable actions in the strip above (header, right-aligned) or below (footer, next to the info text) the
      * panel: a language switch, credits. Items are the same {@see MenuItem}s as rows (action, toggle, choice) and
      * report the same events. Focus order: header actions, rows, footer actions; Tab / pad shoulder buttons move
-     * between them ({@see cycleZone()}), Left / Right inside a strip, Up / Down back to the rows.
+     * between them ({@see cycleZone()}), Left / Right inside a strip, Up / Down back to the rows. A strip is one line
+     * of actions (a choice is drawn as one segmented control): keep it to a few short ones, a choice with many
+     * options belongs in a row.
      *
      * @param list<MenuItem> $items
      */
@@ -205,6 +210,19 @@ final class Menu
         return true;
     }
 
+    /**
+     * Set a choice to $value (a click on one segment of a header / footer choice). Fires the change event only when
+     * the value differs; a disabled or unknown item, or a value that is no option, does nothing.
+     */
+    public function choose(MenuItem $item, string $value): ?MenuEvent
+    {
+        if (!$item->enabled || !$item->setOption($value)) {
+            return null;
+        }
+
+        return $this->fire($item, new MenuEvent(MenuEventKind::Change, $item->id, $item->value));
+    }
+
     /** Left (-1) / right (+1) between the actions of the focused strip, wrapping. Returns whether focus moved. */
     public function moveBar(int $direction): bool
     {
@@ -289,6 +307,13 @@ final class Menu
         $item->enabled = $enabled;
         if (!($this->items[$this->selected] ?? null)?->enabled) {
             $this->selected = $this->firstEnabled();
+        }
+        if (!$enabled) {
+            // A header / footer action that was focused cannot keep it.
+            $focused = $this->focusedItem();
+            if ($this->zone !== MenuZone::Rows && ($focused === null || !$focused->enabled)) {
+                $this->zone = MenuZone::Rows;
+            }
         }
     }
 

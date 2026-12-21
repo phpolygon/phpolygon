@@ -33,7 +33,7 @@ final class MenuRowExtrasTest extends TestCase
     {
         $menu = new Menu('m', [
             MenuItem::action('plain', 'Plain'),
-            MenuItem::action('slot', 'Slot 2')->withHint('1480 salvage, 2 of 3 freed'),
+            MenuItem::action('slot', 'Slot 2')->withHint('level 3, 14 of 20 items, 02.12.'),
         ]);
         $renderer = new LoggingRenderer2D(1280, 720);
         $layout = MenuRenderer::draw($renderer, $menu, new MenuStyle());
@@ -41,11 +41,11 @@ final class MenuRowExtrasTest extends TestCase
 
         $detail = $layout->details[1];
         self::assertSame(['Slot 2'], $detail->labelLines);
-        self::assertSame(['1480 salvage, 2 of 3 freed'], $detail->hintLines);
+        self::assertSame(['level 3, 14 of 20 items, 02.12.'], $detail->hintLines);
         // Label first, hint below it, both inside the row.
         $texts = $renderer->of('text');
         $label = self::findText($texts, 'Slot 2');
-        $hint = self::findText($texts, '1480 salvage');
+        $hint = self::findText($texts, 'level 3');
         self::assertLessThan($hint['y'], $label['y']);
         self::assertGreaterThan($layout->rows[1]->y, $label['y']);
         self::assertLessThan($layout->rows[1]->bottom(), $hint['y']);

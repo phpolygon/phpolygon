@@ -118,7 +118,7 @@ final class MenuBarsInputTest extends TestCase
         $menuInput = $this->open();
         $this->menu->focusBar(MenuZone::Header, 0);
         $this->frame($menuInput, [self::RIGHT]);
-        self::assertSame('header:help', $this->frame2());
+        self::assertSame('header:help', $this->focus());
         $this->frame($menuInput, [self::RIGHT]);
         self::assertSame('header:lang', $this->focus(), 'wraps');
         // The only other footer action is disabled: focus stays on the enabled one.
@@ -126,11 +126,6 @@ final class MenuBarsInputTest extends TestCase
         $this->frame($menuInput, [self::RIGHT]);
         self::assertSame('footer:credits', $this->focus());
         self::assertFalse($this->menu->focusBar(MenuZone::Footer, 1));
-    }
-
-    private function frame2(): string
-    {
-        return $this->focus();
     }
 
     public function testUpAndDownLeaveTheStripsForTheRows(): void
@@ -154,7 +149,7 @@ final class MenuBarsInputTest extends TestCase
         $this->menu->focusBar(MenuZone::Header, 0);
         $this->frame($menuInput, [self::ENTER]);
         self::assertSame(["change lang 'en'"], $this->log);
-        self::assertSame('en', $this->menu->item('play')?->value ?? 'en');
+        self::assertSame('en', $this->menu->item('lang')?->value);
         $this->menu->focusBar(MenuZone::Footer, 0);
         $this->frame($menuInput, [self::ENTER]);
         self::assertSame(["change lang 'en'", 'activate credits'], $this->log);
@@ -200,6 +195,55 @@ final class MenuBarsInputTest extends TestCase
         $this->input->setMouse($off->x + 2.0, $off->y + 2.0)->clickMouse();
         $menuInput->process($this->stack, $layout);
         self::assertSame(['activate help'], $this->log);
+    }
+
+    public function testClickOnASegmentOfAChoiceSetsThatOptionAndTheCurrentOneStays(): void
+    {
+        $menuInput = $this->open();
+        $layout = MenuLayout::compute(new LoggingRenderer2D(1280, 720), $this->menu, new MenuStyle());
+        self::assertNotNull($layout->bars);
+        $segments = $layout->bars->segments['header:0'];
+        self::assertCount(2, $segments);
+        $de = $segments[0]['rect'];
+        $en = $segments[1]['rect'];
+
+        // The current option is DE: clicking it changes nothing and fires nothing.
+        $this->input->setMouse($de->x + 3.0, $de->y + 3.0);
+        $menuInput->process($this->stack, $layout);
+        $this->input->clickMouse();
+        $menuInput->process($this->stack, $layout);
+        self::assertSame('de', $this->menu->item('lang')?->value);
+        self::assertSame([], $this->log);
+        $this->input->endFrame();
+        $this->input->releaseMouse();
+        $this->input->endFrame();
+        $menuInput->process($this->stack, $layout);
+
+        // EN is set directly, not "the next one".
+        $this->input->setMouse($en->x + 3.0, $en->y + 3.0)->clickMouse();
+        $menuInput->process($this->stack, $layout);
+        self::assertSame('en', $this->menu->item('lang')?->value);
+        self::assertSame(["change lang 'en'"], $this->log);
+        $this->input->endFrame();
+        $this->input->releaseMouse();
+        $this->input->endFrame();
+        $menuInput->process($this->stack, $layout);
+
+        // Clicking EN again keeps EN (a cycling choice would flip to DE).
+        $this->input->setMouse($en->x + 4.0, $en->y + 4.0)->clickMouse();
+        $menuInput->process($this->stack, $layout);
+        self::assertSame('en', $this->menu->item('lang')?->value);
+        self::assertSame(["change lang 'en'"], $this->log);
+    }
+
+    public function testItemLookupAndSetEnabledReachTheStrips(): void
+    {
+        self::assertSame('credits', $this->menu->item('credits')?->id);
+        self::assertSame('lang', $this->menu->item('lang')?->id);
+        $this->menu->focusBar(MenuZone::Footer, 0);
+        $this->menu->setEnabled('credits', false);
+        self::assertSame(MenuZone::Rows, $this->menu->zone(), 'a focused action that is switched off releases the focus');
+        self::assertFalse($this->menu->item('credits')?->enabled);
     }
 
     public function testOnlyScreensWithStripsPollTheZoneCommandsOnThePad(): void

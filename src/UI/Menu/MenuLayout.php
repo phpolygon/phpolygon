@@ -142,7 +142,7 @@ final class MenuLayout
         // footer is moved up out of its way (as far as the usable screen allows).
         $bars = null;
         if ($menu->hasBars() || $menu->footer !== null) {
-            $bars = MenuBarsLayout::compute($renderer, $menu, $style, $device, $usable);
+            $bars = MenuBarsLayout::compute($renderer, $menu, $style, $device, $usable, new Rect(0.0, 0.0, $screenW, $screenH));
             if ($bars->footerTop !== null && $y + $height > $bars->footerTop - self::FOOTER_CLEARANCE) {
                 $y = max($usable->y, round($bars->footerTop - self::FOOTER_CLEARANCE - $height));
             }
@@ -191,6 +191,12 @@ final class MenuLayout
         }
 
         return null;
+    }
+
+    /** The option of a header / footer choice under the pointer, or null. */
+    public function optionAt(MenuZone $zone, int $index, float $x, float $y): ?string
+    {
+        return $this->bars?->optionAt($zone, $index, $x, $y);
     }
 
     /**

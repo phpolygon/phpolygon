@@ -213,6 +213,17 @@ final class MenuItem
         return '';
     }
 
+    /** Sets a choice to one of its options. Returns whether the value changed (false for a non-choice or an unknown option). */
+    public function setOption(string $value): bool
+    {
+        if ($this->type !== self::CHOICE || $this->value === $value || !in_array($value, $this->options, true)) {
+            return false;
+        }
+        $this->value = $value;
+
+        return true;
+    }
+
     /** Moves a choice by $step options (wrapping) or sets a toggle (+1 on, -1 off). Returns whether the value changed. */
     public function adjust(int $step): bool
     {

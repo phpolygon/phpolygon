@@ -14,8 +14,8 @@ use PHPolygon\Rendering\Renderer2DInterface;
  * ```php
  * $backdrop = (new ParallaxBackdrop(Color::rgba(10, 12, 20)))
  *     ->addLayer(new BackdropLayer($drawSky, depth: 0.1, driftX: 6.0, wrapX: 1600.0))
- *     ->addLayer(new BackdropLayer($drawRuins, depth: 0.5))
- *     ->addLayer(new BackdropLayer($drawHatch, depth: 1.0, swayY: 2.0, swayPeriod: 9.0));
+ *     ->addLayer(new BackdropLayer($drawMidground, depth: 0.5))
+ *     ->addLayer(new BackdropLayer($drawForeground, depth: 1.0, swayY: 2.0, swayPeriod: 9.0));
  * $clock->advance($dt);
  * MenuRenderer::draw($renderer, $menu, $style, backdrop: $backdrop, clock: $clock);
  * ```

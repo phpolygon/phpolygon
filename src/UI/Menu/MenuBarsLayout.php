@@ -46,6 +46,7 @@ final class MenuBarsLayout
         MenuStyle $style,
         ?MenuInputDevice $device,
         Rect $usable,
+        Rect $screen,
     ): self {
         if ($style->fontId !== '') {
             $renderer->setFont($style->fontId);
@@ -186,7 +187,8 @@ final class MenuBarsLayout
 
         $strip = null;
         if ($style->footerBackColor !== null && $rows !== []) {
-            $strip = new Rect($usable->x, $top - 12.0, $usable->width, $usable->bottom() - ($top - 12.0));
+            // The backing reaches the screen edges (the content stays inside the safe insets).
+            $strip = new Rect($screen->x, $top - 12.0, $screen->width, $screen->bottom() - ($top - 12.0));
         }
 
         return new self(
@@ -215,6 +217,19 @@ final class MenuBarsLayout
                 if ($x >= $rect->x && $x < $rect->right() && $y >= $rect->y && $y < $rect->bottom()) {
                     return [$zone, $index];
                 }
+            }
+        }
+
+        return null;
+    }
+
+    /** The option of a header / footer choice under the pointer, or null (not a choice, or between segments). */
+    public function optionAt(MenuZone $zone, int $index, float $x, float $y): ?string
+    {
+        foreach ($this->segments[$zone->value . ':' . $index] ?? [] as $segment) {
+            $r = $segment['rect'];
+            if ($x >= $r->x && $x < $r->right() && $y >= $r->y && $y < $r->bottom()) {
+                return $segment['value'];
             }
         }
 
