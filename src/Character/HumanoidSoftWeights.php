@@ -65,8 +65,8 @@ final class HumanoidSoftWeights
         $dir = static fn (string $a, string $b): Vec3 => $pos($b)->sub($pos($a))->normalize();
         $up = new Vec3(0.0, 1.0, 0.0);
         $down = new Vec3(0.0, -1.0, 0.0);
-        $link = static fn (string $from, string $to, Vec3 $c, Vec3 $u, float $h, int $group = -1, float $r0 = -1.0, float $r1 = -1.0): array
-            => [$index[$from], $index[$to], $c->x, $c->y, $c->z, $u->x, $u->y, $u->z, $h, $group, $r0, $r1];
+        $link = static fn (string $from, string $to, Vec3 $c, Vec3 $u, float $h, int $group = -1, float $r0 = -1.0, float $r1 = -1.0, array $chain = []): array
+            => [$index[$from], $index[$to], $c->x, $c->y, $c->z, $u->x, $u->y, $u->z, $h, $group, $r0, $r1, ...array_values($chain)];
         $table = [];
 
         if ($soft) {
@@ -127,10 +127,12 @@ final class HumanoidSoftWeights
                     $hard = static fn (float $h): float => $smoothFingers ? $h * $k : self::HARD;
                     $reach = static fn (float $r0, float $r1): array => $smoothFingers ? [$r0 * $k, $r1 * $k] : [$r0 * $k, $r0 * $k + self::HARD];
                     [$r0, $r1] = $thumb ? $reach(0.016, 0.026) : $reach($width, $width + 0.007);
-                    $first[] = $link($wrist, $joint(1), $p[0], $u[0], $hard($thumb ? 0.012 : 0.008), 2 + $i, $r0, $r1);
+                    // The digit's own polyline limits every link: a curled fingertip is far from the first segment's line.
+                    $chain = self::flatten([$p[0], $p[1], $p[2], $tip]);
+                    $first[] = $link($wrist, $joint(1), $p[0], $u[0], $hard($thumb ? 0.012 : 0.008), 2 + $i, $r0, $r1, $chain);
                     [$r0, $r1] = $reach($width, $width + 0.007);
-                    $rest[] = $link($joint(1), $joint(2), $p[1], $u[0]->add($u[1])->normalize(), $hard(0.006), -1, $r0, $r1);
-                    $rest[] = $link($joint(2), $joint(3), $p[2], $u[1]->add($u[2])->normalize(), $hard(0.005), -1, $r0, $r1);
+                    $rest[] = $link($joint(1), $joint(2), $p[1], $u[0]->add($u[1])->normalize(), $hard(0.006), -1, $r0, $r1, $chain);
+                    $rest[] = $link($joint(2), $joint(3), $p[2], $u[1]->add($u[2])->normalize(), $hard(0.005), -1, $r0, $r1, $chain);
                 }
                 // Rigid weights keep the whole hand on the wrist; soft ones already start it on the elbow.
                 $existing = $table["Hand_{$i}"] ?? [$index[$wrist], []];
@@ -177,10 +179,14 @@ final class HumanoidSoftWeights
                     $t = 0.5 + 0.5 * $along / $h;
                     $s = $t >= 1.0 ? 1.0 : $t * $t * (3.0 - 2.0 * $t);
                     if ($l[10] >= 0.0) {
-                        $ax = $dx - $along * $l[5];
-                        $ay = $dy - $along * $l[6];
-                        $az = $dz - $along * $l[7];
-                        $dist = sqrt($ax * $ax + $ay * $ay + $az * $az);
+                        if (isset($l[12])) {
+                            $dist = self::distanceToChain($l, $x, $y, $z);
+                        } else {
+                            $ax = $dx - $along * $l[5];
+                            $ay = $dy - $along * $l[6];
+                            $az = $dz - $along * $l[7];
+                            $dist = sqrt($ax * $ax + $ay * $ay + $az * $az);
+                        }
                         if ($dist >= $l[11]) {
                             continue;
                         }
@@ -216,5 +222,43 @@ final class HumanoidSoftWeights
         }
 
         return array_map(static fn (array $e): array => [$e[0], $e[1] / $total], $kept);
+    }
+
+    /**
+     * @param list<Vec3> $points
+     * @return list<float>
+     */
+    private static function flatten(array $points): array
+    {
+        $out = [];
+        foreach ($points as $p) {
+            array_push($out, $p->x, $p->y, $p->z);
+        }
+
+        return $out;
+    }
+
+    /**
+     * Distance from a point to the polyline a link carries from index 12 on (x, y, z per point): the digit a finger
+     * link belongs to, so a curled fingertip far from its first segment still counts as that finger's.
+     *
+     * @param list<float|int> $link
+     */
+    private static function distanceToChain(array $link, float $x, float $y, float $z): float
+    {
+        $best = INF;
+        for ($i = 12, $n = count($link) - 3; $i < $n; $i += 3) {
+            $ax = $link[$i];
+            $ay = $link[$i + 1];
+            $az = $link[$i + 2];
+            $bx = $link[$i + 3] - $ax;
+            $by = $link[$i + 4] - $ay;
+            $bz = $link[$i + 5] - $az;
+            $length = $bx * $bx + $by * $by + $bz * $bz;
+            $t = $length > 0.0 ? max(0.0, min(1.0, (($x - $ax) * $bx + ($y - $ay) * $by + ($z - $az) * $bz) / $length)) : 0.0;
+            $best = min($best, ($x - $ax - $t * $bx) ** 2 + ($y - $ay - $t * $by) ** 2 + ($z - $az - $t * $bz) ** 2);
+        }
+
+        return sqrt($best);
     }
 }

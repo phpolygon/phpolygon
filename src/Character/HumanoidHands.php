@@ -36,6 +36,9 @@ final class HumanoidHands
     /** A finger pad's half thickness added to a cylinder's radius: the circle the joints follow. */
     private const float PAD = 0.0085;
 
+    /** How far a closed hand swings its thumb in toward the palm (radians, about the hand's Y axis). */
+    private const float THUMB_SWING = 0.6;
+
     /** The most one finger joint bends (radians). */
     private const float MAX_BEND = 1.75;
 
@@ -155,6 +158,12 @@ final class HumanoidHands
                 $clamped[] = $angle + $shift;
             }
             self::chain($out, $spec, $side, $name, $clamped, $rest);
+            if ($name === 'thumb') {
+                // Opposition: the thumb swings in toward the palm before it curls, as it does against the fingers.
+                $first = self::jointName('thumb', 1, $side);
+                $swing = Quaternion::fromAxisAngle(new Vec3(0.0, 1.0, 0.0), ($side < 0 ? 1.0 : -1.0) * self::THUMB_SWING);
+                $out[$first] = $swing->multiply($out[$first]);
+            }
         }
 
         return $out;

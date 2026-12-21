@@ -316,6 +316,38 @@ final class SoftWeightsTest extends TestCase
         }
     }
 
+    public function testAFingeredFigureHasFiniteNormalisedWeightsAndMovesItsFingersWithTheirJoints(): void
+    {
+        $skin = FigureSkin::forSpec(self::$spec, HumanoidSoftWeights::SOFT, true);
+        self::assertCount(47, $skin->jointNames);
+        $hand = self::part('Hand_0', $skin);
+        $onFingers = 0;
+        for ($v = 0, $n = $hand->mesh->vertexCount(); $v < $n; $v++) {
+            $sum = 0.0;
+            for ($k = 0; $k < 4; $k++) {
+                $w = $hand->weights[$v * 4 + $k];
+                self::assertFalse(is_nan($w), "vertex {$v}");
+                $sum += $w;
+                if ($w > 0.5 && $hand->joints[$v * 4 + $k] >= 17) {
+                    $onFingers++;
+                }
+            }
+            self::assertEqualsWithDelta(1.0, $sum, 2e-6, "vertex {$v}");
+        }
+        self::assertGreaterThan(100, $onFingers, 'a good part of the hand follows the finger joints');
+    }
+
+    public function testFingersAreOptInAndTheWorkerPathKeepsTheirBytes(): void
+    {
+        self::assertCount(17, FigureSkin::forSpec(self::$spec, HumanoidSoftWeights::SOFT)->jointNames);
+        $fingered = self::$layout->mergeRequestPacked(self::MATERIALS, self::$packed, skinned: true, weights: HumanoidSoftWeights::SOFT, fingers: true);
+        $plain = self::$layout->mergeRequestPacked(self::MATERIALS, self::$packed, skinned: true, weights: HumanoidSoftWeights::SOFT);
+        $ids = array_map(static fn ($g): string => $g->meshId, $fingered->run()->groups);
+        self::assertNotSame($ids, array_map(static fn ($g): string => $g->meshId, $plain->run()->groups));
+        $payload = unserialize(serialize($fingered->payload()));
+        self::assertSame(FigureMerger::mergeSkinned($fingered->payload()), FigureMerger::mergeSkinned($payload));
+    }
+
     public function testDetailLevelsKeepTheSkeletonAndGetSoftWeightsToo(): void
     {
         foreach ([HumanoidDetail::medium(), HumanoidDetail::low()] as $detail) {
