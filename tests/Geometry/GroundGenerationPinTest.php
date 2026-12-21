@@ -11,28 +11,38 @@ use PHPUnit\Framework\TestCase;
 
 /**
  * Pins the exact output of the ground generators that were made faster (masked lattice fill, region clipping): the hashes
- * were taken from the implementation before the change, so a faster version has to produce the very same bytes.
+ * were taken from the implementation before the change, so a faster version has to produce the very same bytes. The inputs avoid libm calls (sin, cos, hypot), and the region meshes
+ * are rounded to 9 decimals, because trig inside the region shapes differs in the last bits between platforms.
  */
 final class GroundGenerationPinTest extends TestCase
 {
     private static function terrain(float $x, float $z): float
     {
-        return 0.5 * $x + 0.25 * $z + sin($x * 0.3) * cos($z * 0.2);
+        return 0.5 * $x + 0.25 * $z + ($x * $x * 0.01 - $z * $x * 0.02 + $z * $z * 0.005);
     }
 
     private static function land(float $x, float $z): ?float
     {
-        return ($x > 30.0 || ($x >= 8.0 && $x <= 12.0 && $z >= 8.0 && $z <= 14.0) || hypot($x + 10.0, $z - 20.0) < 7.0) ? null : self::terrain($x, $z);
+        return ($x > 30.0 || ($x >= 8.0 && $x <= 12.0 && $z >= 8.0 && $z <= 14.0) || sqrt(($x + 10.0) * ($x + 10.0) + ($z - 20.0) * ($z - 20.0)) < 7.0) ? null : self::terrain($x, $z);
+    }
+
+    /**
+     * @param array<int, mixed> $values
+     * @return array<int, mixed>
+     */
+    private static function rounded(array $values): array
+    {
+        return array_map(static fn ($v) => is_float($v) ? round($v, 9) : $v, $values);
     }
 
     public function testMaskedLatticesAreByteIdentical(): void
     {
         $void = static fn (float $x, float $z): ?float => $x < 3.0 ? null : self::terrain($x, $z);
-        self::assertSame('16c13ed1b173bc6fd7e2149693919825', HeightfieldGrid::sample(-20.0, -20.0, 40.0, 40.0, 2.0, self::terrain(...))->contentHash());
-        self::assertSame('2be31b882fd41cb51ea76f5967d2c896', HeightfieldGrid::sample(-20.0, -20.0, 40.0, 40.0, 2.0, self::land(...))->contentHash());
-        self::assertSame('139f9187e16e173f423526613cbfa1ff', HeightfieldGrid::sample(-20.0, -20.0, 40.0, 40.0, 2.5, self::land(...), true)->contentHash());
-        self::assertSame('310ce6ff8f71c255401f0c4899a587e6', HeightfieldGrid::sample(24.0, -4.0, 44.0, 16.0, 1.0, self::land(...))->contentHash());
-        self::assertSame('dcb38e3f0822f25e4372a7f93fbf3a9f', HeightfieldGrid::sample(0.0, 0.0, 6.0, 6.0, 1.0, $void)->contentHash());
+        self::assertSame('bf3481418cb0ab0e4e974ca99ab0c885', HeightfieldGrid::sample(-20.0, -20.0, 40.0, 40.0, 2.0, self::terrain(...))->contentHash());
+        self::assertSame('27248a4042919e3a688870fe38a2d6a2', HeightfieldGrid::sample(-20.0, -20.0, 40.0, 40.0, 2.0, self::land(...))->contentHash());
+        self::assertSame('be72ff4a3fdce47999f46a628951b9a6', HeightfieldGrid::sample(-20.0, -20.0, 40.0, 40.0, 2.5, self::land(...), true)->contentHash());
+        self::assertSame('33b0df2f7ada5a785ba717259e199549', HeightfieldGrid::sample(24.0, -4.0, 44.0, 16.0, 1.0, self::land(...))->contentHash());
+        self::assertSame('7755dc8177f1b05d7ffc9db5f64dbd79', HeightfieldGrid::sample(0.0, 0.0, 6.0, 6.0, 1.0, $void)->contentHash());
     }
 
     public function testRegionMeshesWithSplitsAreByteIdentical(): void
@@ -54,15 +64,15 @@ final class GroundGenerationPinTest extends TestCase
             $g->mesh([['p', -1], ['u', 1]], $h),
         ];
         $expected = [
-            '131224302bce5bd62c583e3ea1324174',
-            '7d015af1966db0c05c569078fb3ee0cf',
-            '18977b9223882e60a55023f10f1eb89d',
-            '0edac75b81aeaac3ae2323633ed600e4',
-            '09f7d8ea050f5bc2ea8518587f953665',
-            'e7391753fbc9ec32d1c963af31ec1d26',
+            'f52a226391c8471d22ae6fec31417e56',
+            'daa915e9e01a3ee47337d573707dc35f',
+            '11c72ba48a632adf04c851fa3832b014',
+            '4924f83c5145049413689b865477693d',
+            'fe6d801846163633710b7d8d72660e55',
+            'e118880c1ca6c7c64736f29950c48684',
         ];
         foreach ($meshes as $i => $m) {
-            self::assertSame($expected[$i], hash('xxh128', serialize([$m->vertices, $m->normals, $m->uvs, $m->indices])), "region mesh {$i}");
+            self::assertSame($expected[$i], hash('xxh128', serialize([self::rounded($m->vertices), self::rounded($m->normals), self::rounded($m->uvs), $m->indices])), "region mesh {$i}");
         }
     }
 }
