@@ -251,7 +251,8 @@ final class HumanoidLayout
      *
      * With `$skinned` the same meshes (same vertices, same order) come with joint weights on the {@see HumanoidRig}
      * skeleton and draw through one {@see MergedFigure::skinnedRenderer()}: the figure walks, aims and idles through
-     * the pose system, still as ONE entity.
+     * the pose system, still as ONE entity. `$weights` ({@see HumanoidSoftWeights::RIGID}, the default, or
+     * {@see HumanoidSoftWeights::SOFT}) and `$fingers` (the 47-joint rig with finger joints) need `$skinned`.
      *
      * @param array<string, string> $materials role => material id
      */

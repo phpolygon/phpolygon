@@ -24,7 +24,7 @@ use PHPolygon\Math\Vec3;
  * Pivots: the shoulder, elbow, wrist, hip, knee and ankle are the joints the flat-part layout and
  * {@see HumanoidGait} already turn the limb parts about; the neck pivots at the shoulder line, the head at
  * `BodyDimensions::$neckY` (what {@see \PHPolygon\System\FigureFacingSystem} turns it about), the spine halfway
- * between pelvis and torso centre. The hand is one mesh, so there are no finger joints.
+ * between pelvis and torso centre. The hand is one mesh: finger joints exist only on `forSpec($spec, true)` (30 more after these 17).
  *
  * Rest rotations are the layout's: the shoulder carries the arm's abduction, the elbow the relaxed bend. A skinned
  * figure is baked at the rest pose of the spec (no `armPitch`), because the inverse bind comes from this rest pose.
@@ -136,7 +136,7 @@ final class HumanoidRig
     }
 
     /**
-     * Joint weights of a layout part ({@see HumanoidLayout} names): fully rigid, every vertex of the part follows one
+     * Joint weights of a layout part ({@see HumanoidLayout} names): rigid, every vertex of the part follows one
      * joint (the shoulder caps follow the chest, as the cap of the flat-part walker stays on the torso). The kit's limb
      * meshes overlap round ends at the joints, so a rigid bend at the elbow, knee, neck and waist looks as the
      * flat-part walker's does. A cap shared half and half between chest and upper arm was tried and rejected: a
