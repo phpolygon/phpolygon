@@ -7023,6 +7023,10 @@ exit(KitBaker::run($argv, $kit, $assetDir));               // editable <id>.mesh
   unchanged (`PaletteMergeTest::testWithoutAPaletteTheMergeIsUnchanged` pins the mesh ids). Measured (box kit, 25 parts per
   figure, 5 figures, `Renderer3DSystem` + `NullRenderer3D`, 2026-12-21): per material 55 entities / 55 draws, palette 5 / 5.
   GPU: `VioSurfacePaletteTest` max byte difference to one material per entry 2 near and far (headless vio, hardware adapter).
+  Real figure (25 parts, 15,296 triangles, 11 groups against 1) in the real renderer, D3D12 on the NVIDIA adapter, 512x512, sun with
+  High shadows, near and far, forward path and SSAO + SSR G-buffer path (2026-12-21): max 1 level, 0 pixels over 8 levels. Ray-traced
+  shadows and reflections were not testable (no ray queries on that run) and the ORM-map-left-out fallback was not rendered; both
+  stay as documented above.
 - **Merging off the main thread:** `$layout->mergeRequest(...)` resolves the kit meshes on the calling thread (authored
   assets win) and packs them into plain data; `FigureMerger::merge($request->payload())` is a pure function of that
   payload (no registry, no kit), `FigureMerger::job` is the `AsyncJobPool` handler (`'PHPolygon\Character\FigureMerger::job'`),
