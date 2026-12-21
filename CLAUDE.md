@@ -50,6 +50,168 @@ parameterize rather than silently leaving it.
 
 ---
 
+## Index: what the engine already does - look here first
+
+**Rule: before building anything a second game could also use, search this index (Grep for a keyword, English or
+German) and the matching `src/<Dir>/CLAUDE.md`. If the capability exists, use it and extend it. If it is missing,
+build it as an engine extension (spec and presets in, no game names or game values), not inside the game.**
+
+Columns: keywords (EN / DE) | namespace and main classes (under `src/`, `PHPolygon\...`) | section of this file
+(`"Heading"`, optionally `> bold lead-in`) | tests (under `tests/`). "no section" means the feature has no root
+section; the `src/<Dir>/CLAUDE.md` of its directory carries the short description. Every class, heading and test in
+this table existed in the tree when the index was written; keep a row correct when you move or rename a class.
+
+### People, figures, animation
+
+| Keywords | Code | Section | Tests |
+|---|---|---|---|
+| figure, human, humanoid, person, character, body, head, face, hair, skin tone, gender, body type, avatar, character creator, Figur, Mensch, Körper, Kopf, Gesicht, Haare, Hautton, Geschlecht | `Character\HumanoidSpec`, `Character\BodyDimensions`, `Character\BodyProfiles`, `Character\HeadSpec`, `Character\HairSpec`, `Character\FaceSpec`, `Character\Stance`, `Character\HumanoidKit`, `Character\HumanoidLayout`, `Character\KitBaker`, `Character\SocketContract` | "Humanoid figures" | `HumanoidKitTest`, `HumanoidLayoutTest`, `KitBakerTest` |
+| walk, gait, feet, stride, Gang, Laufen, Schritt | `Character\HumanoidGait`, `Character\PlantedGait`, `Character\FigureStance`, `Component\HumanoidWalker`, `System\HumanoidWalkSystem` | "Humanoid figures" | `PlantedGaitTest`, `HumanoidWalkSystemTest` |
+| first-person body, own arms, own hands, Ego-Perspektive, Ego-Arme, eigener Körper | `Character\FirstPersonBodyBuilder`, `Character\FirstPersonTuning`, `Character\BodyDriverInterface`, `Component\FigureBodyPart`, `System\FirstPersonBodySystem` | "Humanoid figures" | `FirstPersonBodySystemTest` |
+| carry, push, pull, grip, hands on object, tragen, schieben, ziehen, Griff | `Component\HumanoidHaul`, `Character\HaulRig`, `Component\HaulLink`, `System\HaulLinkSystem` | "Humanoid figures" | `HaulRigTest`, `HumanoidHaulWalkTest`, `HaulLinkSystemTest` |
+| talk, gesture, look around, conversation, idle, reden, Gespräch, umsehen | `Character\SocialRig`, `System\HumanoidSocialRigSystem`, `System\IdleSocialSystem`, `Component\Conversation`, `Social\ConversationTimeline` | "Route followers and transports" | `RouteTurningAndSocialTest`, `ConversationRigAndGroupTest` |
+| face a target, look at, turn to, Blickrichtung, zuwenden | `Component\FigureFacing`, `System\FigureFacingSystem`, `Component\IdleLook` | "Humanoid figures" | `FigureFacingSystemTest` |
+| studio shots of a figure, preview, Figurenvorschau | `Testing\FigurePreview`, `Testing\FigurePreviewShot` | "Humanoid figures" | `FigurePreviewTest` |
+| pose, keyframe, clip, joint, forward kinematics, work animation, Pose, Animation, Gelenk | `Animation\PoseRig`, `Animation\PoseClip`, `Animation\PoseLibrary`, `Animation\PoseDocument`, `Animation\PoseFigure`, `Component\PosePlayer`, `System\PosePlayerSystem` | "Pose clips" | `PoseClipTest`, `PoseDocumentTest` |
+| skeleton, skinning, bones, morph targets, blend shapes, crowd, vertex animation texture, Skelett, Skinning, Menschenmenge | `Geometry\SkinnedMeshData`, `Geometry\SkinnedMeshRegistry`, `Geometry\MorphTargets`, `Geometry\VatBaker`, `Geometry\PackedSkinnedMeshData`, `Animation\BakedClipSet`, `Component\SkinnedMeshRenderer`, `System\SkinnedMeshRendererSystem` | "GPU skinning"; "Skinned renderer component" | `SkinnedMeshRendererSystemTest`, `PackedSkinnedMeshDataTest`, `VioSkinnedRendererTest` |
+| facial expression, blink, eyes follow, Mimik, Blinzeln | `Animation\Face\Blink`, `Animation\Face\ExpressionSet`, `Animation\Face\LookAt` | "E-B / E-C / E-D data layer" | `SkinningTest` |
+| hair mesh, hair cards, strands, Haarmodell, Haarkarten | `Geometry\HairMesh`, `Geometry\HairCardMesh`, `Geometry\HairGuides`, `Geometry\HairGuide` | "Character engine work E-A" | `HairMeshTest`, `HairCardMeshTest`, `VioHairTest` |
+| hand mesh, fingers, Hand, Finger | `Geometry\Hand\HandMesh`, `Geometry\Hand\HandShape`, `Geometry\Hand\FingerShape` | "Procedural geometry" | `HandMeshTest` |
+| body template, subdivision, landmark warp, deform to a template | `Geometry\CatmullClark`, `Geometry\MeshAdjacency`, `Geometry\LandmarkWarp`, `Geometry\TemplateDeformer` | "Body template building blocks" | `CatmullClarkTest`, `LandmarkWarpTest` |
+
+### Combat, AI, movement
+
+| Keywords | Code | Section | Tests |
+|---|---|---|---|
+| weapon, shooting, damage, health, melee, projectile, perception, squad, Waffe, Schießen, Schaden, Leben, Nahkampf, Wahrnehmung, Trupp | `Component\Weapon`, `Component\WeaponReliability`, `Component\Health`, `Component\MeleeAttack`, `Component\Projectile`, `Component\Perception`, `Component\ShooterController`, `Component\ShooterIntent`, `Component\SquadMember`, `Component\SquadOrder`, `System\WeaponSystem`, `System\DamageSystem`, `System\PerceptionSystem`, `System\SquadSystem` | "Shooter combat" | `ShooterCombatTest`, `ShooterSystemsTest`, `PerceptionSystemTest`, `SquadSystemTest` |
+| navigation, pathfinding, navmesh, A*, funnel, avoidance, steering, Navigation, Wegfindung, Ausweichen | `Navigation\NavMesh`, `Navigation\NavMeshGenerator`, `Navigation\AStarPathfinder`, `Navigation\FunnelSmoother`, `Navigation\NavPathService`, `Navigation\TiledNavMesh`, `Navigation\Steering\LocalAvoidance`, `Navigation\Steering\SteeringPipeline`, `Component\NavMeshAgent`, `Component\NavMeshSurface`, `Component\NavMeshObstacle`, `System\NavigationSystem` | "Navigation agents" | `NavMeshTest`, `NavigationSystemTest`, `NavPathServiceTest`, `LocalAvoidanceTest` |
+| patrol, waypoints, route, timetable, transport run, Streife, Route, Fahrplan | `Component\Patrol`, `Component\RouteFollower`, `Component\TransportRun`, `Transport\RouteTimetable`, `Transport\TransportCycle`, `Component\HaulerBrain`, `System\HaulerBrainSystem`, `System\RouteFollowerSystem` | "Route followers and transports" | `RouteFollowerSystemTest`, `RouteTimetableTest`, `TransportCycleTest`, `HaulerBrainSystemTest` |
+| herd, grazing, swarm, flock, Herde, Schwarm | `Component\Grazer`, `System\HerdSystem`, `Component\Swarm`, `System\SwarmSystem` | "Grazing herds"; "Game hooks round" | `HerdSystemTest` |
+| platformer, 2D character, jump, Plattformer, Sprung | `Component\PlatformerController`, `System\PlatformerControllerSystem`, `System\Physics2DSystem`, `Physics\Collision2D` | no section | `PlatformerControllerTest`, `Physics2DSystemTest` |
+| far simulation, simulate off-screen, activity tier, dormancy, Fernsimulation, Aktivitätsstufe | `Simulation\FarSimulationSubsystem`, `Simulation\FarSimulationRunner`, `Activity\ActivityService`, `Activity\ActivityTier`, `Component\ActivityRegion` | "Phase 4 of the visibility plan" | `AsyncFarSimulationTest`, `ActivitySystemTest` |
+
+### Physics, collision, queries
+
+| Keywords | Code | Section | Tests |
+|---|---|---|---|
+| collision, collider, physics, rigid body, hinge, Kollision, Physik, Starrkörper | `Physics\Collision3D`, `Physics\CollisionMath`, `Physics\SpatialHash3D`, `Component\BoxCollider3D`, `Component\MeshCollider3D`, `Component\RigidBody3D`, `System\Physics3DSystem`, `System\RigidBody3DSystem` | "Box-collider index"; "Collider BVH" | `Collision3DTest`, `BoxColliderIndexTest`, `BVHTest`, `RigidBody3DSystemTest` |
+| character controller, ground, steps, slopes, ramp, Bodenkontakt, Treppe, Rampe | `Component\CharacterController3D`, `Physics\StepAssist`, `Physics\GroundProbe`, `Physics\GroundQuery`, `Physics\RampPose`, `Physics\OrientedBox` | "Character collision" | `GroundProbeTest`, `GroundQueryTest`, `RampPoseTest` |
+| raycast, line of sight, hitscan, segment test, Strahl, Sichtlinie | `Physics\Raycaster3D`, `Physics\RaycastHit3D`, `Physics\BVH` | "Physics queries" | `Raycaster3DTest`, `Raycaster3DSegmentBlockedTest` |
+| streamed colliders, collider grid, Kollisionsraster | `Physics\CellColliderGrid`, `Physics\ColliderCell`, `Physics\TriangleCell` | "CellColliderGrid" | `CellColliderGridTest`, `CellColliderGridTrianglesTest` |
+| triggers, collision events, Auslöser | `Event\TriggerEnter`, `Event\TriggerExit`, `Event\CollisionEnter`, `Event\CollisionExit` | no section | `EventsTest` |
+
+### World, terrain, plants, water, weather
+
+| Keywords | Code | Section | Tests |
+|---|---|---|---|
+| terrain, heightmap, coast, scatter, Gelände, Höhenkarte, Küste, Streuung | `Terrain\HeightmapData`, `Terrain\TerrainMeshBuilder`, `Terrain\TerrainScatterGenerator`, `Terrain\ScatterRules`, `Terrain\CoastField`, `Terrain\CoastTexture`, `Component\Terrain`, `Component\TerrainScatter` | "VioRenderer3D scene passes" > Water building blocks | `HeightmapDataTest`, `TerrainMeshBuilderTest`, `CoastFieldTest`, `TerrainScatterGeneratorTest` |
+| heightfield ground, zones, holes, flat blocks, Höhenfeld | `Geometry\HeightfieldGround`, `Geometry\HeightfieldGrid`, `Geometry\HeightfieldZones`, `Geometry\HeightfieldHole`, `Component\HeightmapCollider3D` | "Procedural geometry" | `HeightfieldGroundTest`, `HeightfieldZoneBorderTest` |
+| vegetation, plants, trees, bushes, grass, palm, forest, Vegetation, Pflanzen, Bäume, Gras, Wald | `Vegetation\PlantSpec`, `Vegetation\PlantVariant`, `Vegetation\PlantGenerator`, `Vegetation\PlantLibrary`, `Vegetation\PlantPlacement`, `Vegetation\GrassCellBuilder`, `Component\GrassField`, `System\GrassSystem`, `Prefab\PalmTree` | "Vegetation"; "Grass blades" | `PlantGeneratorTest`, `PlantPlacementTest`, `GrassSystemTest`, `PalmTreeTest` |
+| foliage instances, wind sway, Laub, Wind | `Component\FoliageInstances`, `System\FoliageInstanceSystem`, `Component\PalmSway`, `Component\Wind`, `System\WindSystem` | "Wind from rain and snow" | `FoliageInstanceSystemTest` |
+| water, ocean, waves, foam, disturbance, Wasser, Meer, Wellen, Schaum | `Rendering\Water\WaterShading`, `Rendering\Ocean\OceanSpectrum`, `Component\WaterDisturber`, `System\WaterDisturbanceSystem` | "VioRenderer3D scene passes" > Water building blocks | `VioWaterShadingTest`, `WaterDisturbanceSystemTest` |
+| weather, rain, snow, season, day night, sky, Wetter, Regen, Schnee, Jahreszeit, Tag und Nacht, Himmel | `Component\Weather`, `Component\Season`, `Component\DayNightCycle`, `System\WeatherSystem`, `System\SeasonSystem`, `System\DayNightSystem`, `System\RainShowerSystem`, `Rendering\ProceduralSky` | "Weather darkness"; "Game hooks round" | `WeatherLightDarknessTest`, `DayNightSystemTest` |
+| fog, atmosphere, haze, sun shafts, Nebel, Dunst, Sonnenstrahlen | `Component\Atmosphere`, `Component\FogVolume`, `Component\HeightFog`, `System\AtmosphereFogSystem`, `System\SunShaftsSystem`, `System\HeatHazeSystem` | no section | `AtmosphericEnvironmentalSystemTest`, `HeatHazeSystemTest` |
+| particles, GPU particles, Partikel | `Component\ParticleEmitter`, `System\ParticleSystem`, `System\GpuParticleBaker`, `System\GpuParticleLedger` | "Visual quality additions" | `ParticleSystemTest`, `GpuParticleBakerTest` |
+| interior volume, aging, heat source, Innenraum, Alterung | `Component\InteriorVolume`, `System\InteriorVolumeSystem`, `Component\AgingVolume`, `System\AgingSystem`, `Component\HeatSource` | no section | `InteriorVolumeSystemTest` |
+
+### Machines, scenes that change, interactive props
+
+| Keywords | Code | Section | Tests |
+|---|---|---|---|
+| roller shutter, gate, portcullis, door, Rolltor, Tor, Fallgitter, Tür | `Component\RollerShutter`, `System\RollerShutterSystem`, `Geometry\RollerShutterMesh`, `Prefab\Door\DoorBuilder`, `Prefab\Door\RollerShutterBuilder`, `Prefab\Door\PortcullisBuilder` | "Roller shutter gates"; "Portcullis" | `RollerShutterSystemTest`, `RollerShutterBuilderTest`, `DoorBuilderTest` |
+| signals, machine motion, switch, spin, Signale, Maschine | `Component\Signals`, `Component\SignalTrack`, `Component\SignalSwitch`, `Component\SignalSpin`, `System\SignalMotionSystem`, `Motion\SignalSource` | "Signal motion" | `SignalMotionSystemTest`, `SignalWiringTest` |
+| staged scene, progress-driven world change, repair stages, Baufortschritt, Stufen | `Component\StagedPart`, `Component\StagedMover`, `Component\StagedDemonstration`, `System\StagedSceneSystem`, `Staging\StagedDriver` | "Staged scenes" | `StagedSceneSystemTest`, `StagedSceneDataTest` |
+| progress board, sign with a bar, Fortschrittstafel | `Component\ProgressBoard`, `System\ProgressBoardSystem`, `Prefab\ProgressBoardPrefab` | "Progress board" | `ProgressBoardSystemTest` |
+| crane, slot stack, stacking, cargo, Kran, Stapel, Fracht | `Component\Crane`, `System\CraneSystem`, `Component\SlotStack`, `System\SlotStackSystem`, `Transport\CargoOrder` | "Overhead cranes"; "Stacks of equal things" | `CraneSystemTest` |
+| grid replay, recorded run, Aufzeichnung | `Staging\Grid\GridTimeline`, `Staging\Grid\GridRunDriver` | "Grid replays" | `GridTimelineTest` |
+| text on a surface, sign text, Schrift auf Flächen, Schilder | `Component\SurfaceText`, `System\SurfaceTextSystem`, `Rendering\Text\SurfaceTextBaker`, `Prefab\TextPlate` | "Text on surfaces" | `SurfaceTextSystemTest`, `TextPlateTest`, `SurfaceTextBakerTest` |
+| buildings, roofs, furniture, vehicles, Gebäude, Dächer, Möbel, Fahrzeuge | `Prefab\Roof\RoofBuilder`, `Prefab\Furniture\TableBuilder`, `Prefab\Furniture\ShelfBuilder`, `Prefab\Vehicles\Car` | "Procedural geometry" | `RoofBuilderTest`, `FurnitureBuilderTest`, `CarTest` |
+
+### Geometry and meshes
+
+| Keywords | Code | Section | Tests |
+|---|---|---|---|
+| procedural mesh, box, sphere, lathe, loft, sweep, extrude, bevel, Mesh, Geometrie, prozedural | `Geometry\MeshData`, `Geometry\MeshRegistry`, `Geometry\BoxMesh`, `Geometry\SphereMesh`, `Geometry\LatheMesh`, `Geometry\HullLoftMesh`, `Geometry\SweepMesh`, `Geometry\PolygonExtrude`, `Geometry\BevelBoxMesh` | "Procedural geometry" | `MeshDataTest`, `GeometryKitTest`, `HullLoftMeshTest` |
+| walls with openings, conforming surfaces, abutting, decals, Wände, Öffnungen, Anschlüsse | `Geometry\WallWithOpenings`, `Geometry\ConformingSurfaceSet`, `Geometry\ConformingRegionMesh`, `Geometry\DecalMeshBuilder` | "Procedural geometry" | `ConformingSurfaceSetTest`, `DecalMeshBuilderTest` |
+| mesh cache, merged registry, accumulator, packed mesh, Mesh-Cache | `Geometry\MeshCache`, `Geometry\MeshSetCache`, `Geometry\MeshAccumulator`, `Geometry\MergedMeshRegistry`, `Geometry\PackedMeshData` | "PackedMeshData"; "Mesh assets" | `MeshCacheTest`, `MeshAccumulatorTest`, `MeshRegistryPackedTest` |
+| mesh LOD, decimation, meshlets, hierarchical LOD, impostors, Detailstufen | `Geometry\MeshDecimator`, `Geometry\MeshSimplifier`, `Geometry\MeshletBuilder`, `Rendering\Hlod\HlodBuilder`, `Rendering\Impostor\ImpostorBaker` | "Procedural geometry"; "Visual quality additions" | `HlodBuilderTest`, `MeshletBuilderTest`, `VioImpostorTest` |
+| UV unwrap, atlas, chart packing | `Geometry\Atlas\ChartAtlas`, `Geometry\Atlas\AtlasPagePacker` | "UV unwrap and atlas packing" | `ChartAtlasTest`, `AtlasPagePackerTest` |
+| mirrors, reflections, Spiegel, Reflexion | `Rendering\Reflection\PlanarMirrors`, `Rendering\Reflection\MirrorSelector`, `Rendering\Reflection\ReflectionProbes`, `System\PlanarMirrorSystem`, `Component\PlanarMirror` | "Planar mirrors" | `PlanarMirrorSystemTest`, `MirrorSelectorTest` |
+| SDF volumes, baked light, probes, Distanzfelder | `Fieldtracing\Volume\SdfVolume`, `Fieldtracing\GpuProbeBaker`, `Fieldtracing\GpuSdfBaker`, `Fieldtracing\Bake\MeshSdfBaker` | "VioRenderer3D scene passes" > SDF trace pass | `SdfVolumeTest`, `MeshSdfBakerTest` |
+| vector math, matrices, quaternions, noise, random, Mathematik, Zufall | `Math\Vec3`, `Math\Mat4`, `Math\Quaternion`, `Math\Noise`, `Math\Rng`, `Math\KeyedRandom`, `Math\Polyline` | "3D Math" | `Mat4Test`, `QuaternionTest`, `RngNoiseTest` |
+
+### Rendering, shaders, graphics
+
+| Keywords | Code | Section | Tests |
+|---|---|---|---|
+| rendering, 3D renderer, passes, command list, Rendern | `Rendering\VioRenderer3D`, `Rendering\RenderCommandList`, `Rendering\Renderer3DInterface`, `Rendering\InstanceBatcher`, `System\Renderer3DSystem` | "Render interface: Layered"; "RenderCommandList"; "VioRenderer3D scene passes" | `VioEngineFrameOrderTest`, `InstanceBatcherTest` |
+| material, texture, PBR, material maps, albedo, Material, Textur | `Rendering\Material`, `Rendering\MaterialRegistry`, `Rendering\MaterialMap`, `Rendering\TextureManager`, `Rendering\SurfaceVariation`, `Rendering\EmissionFlicker` | "VioRenderer3D scene passes" > Material maps; "Surface variation"; "Emission flicker" | `MaterialTest`, `MaterialMapTest`, `SurfaceVariationTest`, `EmissionFlickerTest` |
+| shader, GLSL, shader cache, shader hooks, Shader | `Rendering\ShaderManager`, `Rendering\ShaderRegistry`, `Rendering\ProcModeShaderRegistry`, `Rendering\ShaderCacheWarmer` | "Shader management"; "Shaders" | `ValidateShadersTest`, `ShaderVariantRegistryTest` |
+| lights, shadows, point light shadow, cascades, light grid, Licht, Schatten | `Component\PointLight`, `Component\SpotLight`, `Component\DirectionalLight`, `Component\RectAreaLight`, `Component\AmbientLight`, `Component\EmissiveAreaLight`, `Rendering\Lighting\LightGrid`, `Rendering\Lighting\LocalLightBudget`, `Rendering\Shadow\PointShadowPlanner`, `Rendering\LightCones` | "Shadowed point lights"; "Sun shadow cascades" | `LightGridTest`, `LightConesTest`, `LocalLightBudgetTest` |
+| post processing, image look, tone mapping, fullscreen pass, Nachbearbeitung | `Rendering\PostProcess\FullscreenPass`, `Rendering\PostProcess\ImageLook`, `Rendering\PostProcess\VioImageChain` | "VioRenderer3D scene passes" > Fullscreen pass chain | `FullscreenPassRegistryTest`, `ImageLookTest` |
+| graphics quality, presets, upscaler, auto-tuning, anti-aliasing, Grafikqualität | `Rendering\GraphicsSettings`, `Rendering\GraphicsSettingsManager`, `Rendering\Quality\GraphicsAutoTuner`, `Rendering\Quality\AdaptiveQualityController`, `Rendering\Quality\AntiAliasing` | "Graphics Quality Settings" | `AdaptiveQualityControllerTest`, `GraphicsSettingsFieldtracingTest` |
+| GPU backend, php-vio, Vulkan, Metal, Direct3D | `Rendering\GpuAdapters`, `Rendering\BackendConventions`, `Rendering\VioInstanceBufferSink` | "GPU backends"; "Boundary to php-vio" | `BackendConventionsTest` |
+| draw order, culling, static chunks, instancing, Culling, Instanzierung | `Rendering\InstanceBatcher`, `Rendering\InstancedBatchCuller`, `Rendering\StaticChunks`, `Rendering\Frustum`, `Visibility\VisibilityService`, `Visibility\SpatialIndex` | "VisibilityService / SpatialIndex"; "Static chunks" | `InstancedBatchCullerTest`, `VisibilityServiceTest`, `SpatialIndexTest` |
+| transparency, glass, decals, depth bias, Transparenz, Glas | `Rendering\TransparentDrawSorter`, `Rendering\TransparentDrawBatcher`, `Rendering\Material`, `Component\DecalVolume`, `System\DecalSystem` | "Decal depth offset"; "VioRenderer3D scene passes" > Transparency | `TransparentDrawSorterTest`, `MaterialDepthBiasTest` |
+| 2D rendering, sprites, fonts, text, Schrift, Sprite | `Rendering\VioRenderer2D`, `Rendering\Renderer2DInterface`, `Rendering\SpriteSheet`, `Rendering\Text\FontChain`, `Rendering\Text\TextRasterizer`, `Rendering\Text\FontVerticalMetrics`, `Rendering\Effect2D\Effect2DRegistry` | "VioRenderer2D" | `Effect2DRegistryTest`, `FontVerticalMetricsTest` |
+| cameras, orbit, fly-through, cinematic, isometric, follow, Kamera, Kamerafahrt | `Camera\OrbitCamera`, `Camera\CameraFlight`, `Camera\CameraFlightChain`, `Camera\GroundCamera`, `Component\Camera3DComponent`, `Component\FollowCamera`, `Component\IsometricCamera` | "Camera flights"; "Orbit camera" | `OrbitCameraTest`, `CameraFlightTest`, `CameraFlightChainTest` |
+| timeline, beats, spoken line schedule, Zeitleiste | `Timeline\Beat`, `Timeline\BeatSchedule` | "Beat schedule" | `BeatScheduleTest` |
+
+### UI, input, text
+
+| Keywords | Code | Section | Tests |
+|---|---|---|---|
+| UI, immediate mode, widgets, buttons, text fields, dropdown, scroll, Oberfläche, Schaltfläche, Textfeld | `UI\UIContext`, `UI\UIStyle`, `UI\UIScale`, `UI\UISystem`, `UI\PanelLayout`, `UI\Widget\Button` | "UIContext" | `UIContextTest`, `UIScaleTest`, `ButtonVariantTest` |
+| menu, main menu, pause menu, dialog, settings screen, Menü, Hauptmenü, Pausenmenü | `UI\Menu\Menu`, `UI\GraphicsOptionsPanel` | "Menu kit" | `MenuTest`, `MenuInputRenderTest` |
+| accessibility, screen reader, keyboard focus, Barrierefreiheit | `UI\Accessibility\AccessibilityBridge`, `UI\Widget\FocusState`, `UI\Widget\FocusStyle` | "Widget accessibility" | `AccessibilityBridgeTest`, `KeyboardNavigationTest` |
+| text editing, text area, code editor widget, Texteingabe | `UI\TextEdit\TextEditModel`, `UI\TextAreaView` | "text areas (code editing)"; "UIContext — text fields" | `TextEditModelTest`, `UIContextTextAreaTest` |
+| input, key bindings, rebind, gamepad, Eingabe, Tastenbelegung | `Input\InputMap`, `Input\InputAction`, `Input\KeyLabel`, `Runtime\VioInput`, `System\InputMapSystem` | "InputMap"; "VioInput" | `InputMapTest`, `InputRebindTest`, `VioInputTest` |
+| localisation, language, translations, Sprache, Übersetzung | `Locale\LocaleManager`, `Locale\LocaleMatcher`, `Platform\LanguageResolver`, `Platform\SteamLanguage` | "Start language" | `LocaleManagerTest`, `LanguageResolverTest` |
+
+### Audio
+
+| Keywords | Code | Section | Tests |
+|---|---|---|---|
+| audio, sound, music, volume, channels, ducking, Audio, Klang, Musik, Lautstärke | `Audio\AudioManager`, `Audio\AudioChannel`, `Audio\AudioClip`, `Audio\VioAudioBackend`, `Component\AudioSource`, `System\AudioSystem` | "Audio channels" | `AudioManagerTest`, `AudioSystemTest`, `AudioDuckTest` |
+| 3D sound, listener, attenuation, pan, Raumklang | `Audio\Spatial\AudioListener`, `Audio\Spatial\Attenuation`, `Audio\SpatialAudioBackendInterface`, `System\AudioListenerSystem` | "Spatial audio" | `SpatialAudioManagerTest`, `AttenuationTest`, `AudioListenerTest` |
+| layered music, stems, Musikschichten | `Audio\StemPlayer`, `Audio\StemSchedule` | "Stem player" | `StemPlayerTest`, `StemScheduleTest` |
+| footsteps, step sounds, surface sound, Schrittgeräusche | `Audio\StepCadence`, `Audio\StepEvent`, `Audio\VariantBag` | "Footsteps" | `StepCadenceTest`, `VariantBagTest` |
+| DSP, resampling, vocoder, loudness, audio codecs, FLAC, Opus, WAV | `Audio\Dsp\Resampler`, `Audio\Dsp\Voice\Vocoder`, `Audio\Dsp\Fft`, `Audio\Codec\FlacWriter`, `Audio\Codec\WavReader` | "Audio DSP" | `ResamplerTest`, `VocoderTest`, `FlacWriterTest` |
+| speech synthesis, text to speech, voices, Sprachsynthese, Vertonung, Stimme | `Audio\Speech\SpeechConfig`, `Audio\Speech\ChatterboxSynthesizer`, `Audio\Dsp\Voice\VoiceChain`, `Audio\Dsp\Voice\VoiceProfile` | "Speech synthesis" | `SpeechConfigTest`, `VoiceChainTest`, `VoiceProfileTest` |
+
+### Runtime, data, infrastructure
+
+| Keywords | Code | Section | Tests |
+|---|---|---|---|
+| ECS, entity, component, system, world, query, Entität, Komponente | `ECS\World`, `ECS\Entity`, `ECS\EntityQuery`, `ECS\AbstractComponent`, `ECS\AbstractSystem`, `ECS\SystemPhase` | "ECS: Hybrid model" | `WorldTest` |
+| entity references, links between entities, Entitätsverweise | `ECS\EntityReferences`, `ECS\Attribute\EntityRef` | "Entity references" | `EntityRefMarkerTest`, `EntityReferenceLoadTest` |
+| scene, prefab, scene builder, layout sockets, scene loading, Szene, Vorlage | `Scene\Scene`, `Scene\SceneBuilder`, `Scene\SceneManager`, `Scene\Prefab`, `Scene\PrefabRegistry`, `Scene\SceneFrame` | "Scene authoring"; "Layout sockets"; "Turned groups" | `SceneBuilderTest`, `SceneManagerTest`, `LayoutSocketsTest`, `SceneFrameTest` |
+| save games, slots, autosave, Spielstand, Speichern | `SaveGame\SaveManager`, `SaveGame\SaveSlot`, `SaveGame\SaveSlotInfo`, `SaveGame\Autosave` | no section | `SaveManagerTest`, `AutosaveTest` |
+| world streaming, cells, async loading, frame budget, Streaming, Zellen | `Streaming\CellStreamer`, `Streaming\UnitStreamer`, `Streaming\FrameBudget`, `Runtime\FrameBudgetRunner`, `Thread\AsyncJobPool`, `Rendering\CellInstanceBuffers` | "World streaming"; "Frame-budgeted background work" | `CellStreamerTest`, `UnitStreamerTest`, `AsyncJobPoolTest`, `FrameBudgetRunnerTest` |
+| threads, parallel jobs, workers, background, Threads, parallele Jobs | `Thread\ThreadScheduler`, `Thread\AsyncJobPool`, `Thread\WorkerValue`, `Thread\Subsystem\AISubsystem`, `Thread\Subsystem\WorkerPoolSubsystem` | "Parallel threads for heavy logic"; "Thread scheduler" | `ThreadSchedulerTest`, `AsyncJobPoolTest`, `AISubsystemTest` |
+| game clock, calendar, supply, capacity, Spielzeit, Kalender, Versorgung | `Simulation\GameClock`, `Simulation\SupplyCircuit`, `Simulation\SupplyFailover` | "Game clock"; "Supply circuit" | `GameClockTest`, `SupplyCircuitTest` |
+| player command, command bus, serialisable action, Befehl, Spieleraktion | `Command\CommandBus`, `Command\CommandRegistry`, `Command\Refusal` | "Multiplayer" | `CommandBusTest` |
+| multiplayer, network, host, client, sockets, Steam networking, Mehrspieler, Netzwerk | `Net\HostSession`, `Net\ClientSession`, `Net\SocketTransport`, `Net\SteamTransport`, `Net\StateChannel`, `Net\Protocol` | "Multiplayer" | `SessionTest`, `SocketSessionTest`, `ProtocolTest` |
+| content packs, DLC ownership, Inhaltspakete | `Content\ContentPack`, `Content\ContentPacks` | "Content packs" | `ContentPacksTest` |
+| game loop, window, fixed timestep, clock, crash guard, Spielschleife, Fenster | `Runtime\GameLoop`, `Runtime\VioWindow`, `Runtime\Window`, `Runtime\Clock`, `Runtime\CrashGuard`, `Runtime\Heartbeat`, `Engine` | "Window"; "Headless mode" | `GameLoopPipelinedTest`, `WindowTest`, `HeadlessEngineTest` |
+| profiling, frame spikes, performance, logging, Leistungsmessung, Protokoll | `Runtime\PerfProfiler`, `Runtime\FrameSpikeRecorder`, `Runtime\HardwareProfiler`, `Log\Log`, `Log\LogFile` | "Performance profiling"; "Frame spike recorder"; "Engine log" | `PerfProfilerTest`, `FrameSpikeRecorderTest`, `LogTest` |
+| splash, loading screen, warm-up, shader precompile, Ladebildschirm, Vorwärmen | `Runtime\LoadingSequence`, `Runtime\Warmup\WarmupRunner`, `Branding\CodeStreamStudioSplash` | "Splash screen"; "Loading screens of a game"; "Warm-up tasks" | `LoadingSequenceTest`, `WarmupRunnerTest`, `CodeStreamStudioSplashTest` |
+| build, package, PHAR, icons, release assets, Build, Paketierung | `Build\GameBuilder`, `Build\PharBuilder`, `Build\PlatformPackager`, `Build\BuildConfig`, `Icon\WindowIconSet` | "Build system" | `BuildConfigTest`, `PharBuilderTest`, `PlatformPackagerTest` |
+| testing, visual regression, screenshots, scripted input, Tests, Bildvergleich | `Testing\GameTestCase`, `Testing\VisualTestCase`, `Testing\ScreenshotComparer`, `Testing\ScriptedInput` | "Testing and visual regression testing" | `GameTestCaseSelfTest`, `ScreenshotComparerTest`, `ScriptedInputTest` |
+| editor export, prototype export, component schema | `Prototype\PrototypeExporter`, `Prototype\ComponentSchemaGenerator`, `Scene\PrefabRegistry` | no section | `PrototypeExporterTest`, `ComponentSchemaGeneratorTest` |
+
+### Core components, events
+
+| Keywords | Code | Section | Tests |
+|---|---|---|---|
+| transform, position, mesh renderer, sprite renderer, 2D camera, Transform, Position, Sprite | `Component\Transform3D`, `Component\Transform2D`, `Component\MeshRenderer`, `Component\SpriteRenderer`, `Component\Camera2DComponent`, `System\Transform3DSystem`, `System\Renderer2DSystem`, `System\Camera2DSystem` | "3D Components"; "3D Systems" | `Transform3DSystemTest`, `Component3DTest`, `SceneRenderingTest` |
+| joints, hinge, linear joint, Gelenk, Scharnier | `Component\HingeJoint`, `Component\LinearJoint`, `Component\RigidBody3D` | no section | `RigidBody3DSystemTest` |
+| spawner, collectible, pickup, goal, mover, spin, bob, stomp, Spawner, Sammelobjekt, Ziel | `Component\Spawner`, `Component\Collectible`, `Component\Goal`, `Component\Mover`, `Component\SpinBob`, `Component\Stompable`, `System\SpawnerSystem`, `System\CollectibleSystem`, `System\GoalSystem`, `System\MoverSystem`, `System\StompSystem` | no section | `CollectibleSystemTest`, `GoalSystemTest` |
+| world text, name tag, billboard, outline, selection highlight, Weltschrift, Namensschild, Umriss | `Component\WorldText`, `Component\NameTag`, `Component\Billboard`, `Component\Outline`, `System\WorldTextSystem`, `System\BillboardSystem`, `System\OutlineSystem` | "Text on surfaces"; "Visual quality additions"; "VioRenderer3D scene passes" > Outline pass | `WorldTextSystemTest`, `BillboardSystemTest`, `OutlineSystemTest` |
+| events, event dispatcher, scene lifecycle events, Ereignisse | `Event\EventDispatcher`, `Event\SceneLoaded`, `Event\EntitySpawned`, `Event\EntityDestroyed`, `Event\RouteStopReached`, `Event\TransportDelivered` | no section | `EventsTest` |
+
+---
+
 ## Boundary to php-vio – the engine is the source of truth
 
 All information lives in the engine. At start-up (and later through worker threads, when the PHP
@@ -6833,6 +6995,20 @@ exit(KitBaker::run($argv, $kit, $assetDir));               // editable <id>.mesh
   caller captures.
 - `PHPolygon\Animation` (`PoseRig`, `PosePlayer`) is the keyframe player for work and idle clips; the gait and first-person
   kinematics here do not use it.
+- **Building a look from specs (what a character creator needs):**
+  - Skin tone, hair colour, clothes and shoes are material ids per `FigurePart` role (`skin`, `hair`, `shirt`, `chest`,
+    `pants`, `shoe`, `eye_white`, `pupil`, `glint`, `mouth`, `hat`): another colour is another `$materials` map in
+    `HumanoidLayout::parts()`, no new mesh.
+  - Body shape (height, build, proportions, head, face, hair shell) is a `HumanoidSpec`. Every number of
+    `BodyDimensions`, `BodyProfiles` (cross-section tables), `HeadSpec`, `FaceSpec`, `HairSpec` is a constructor
+    argument. One spec = one mesh prefix, so each body type of a game gets its own `HumanoidKit` prefix.
+  - Extra or replaced part meshes: `HumanoidKit::withPart()` (returns a new kit); the game places an extra part itself,
+    and `extraUpperBodyParts` leans it with a haul.
+  - Not in the engine (build it here, not in a game): named body-type presets (the engine ships one neutral adult
+    default, a game keeps its presets as spec factories), a hairstyle library (`HairSpec` is one shell; the strand and
+    card hair of `Geometry\HairMesh` / `HairCardMesh` is not wired into the kit), a creator UI (compose `UI\UIContext`
+    or `UI\Menu`; `Testing\FigurePreview` gives the studio views).
+  - Source of truth for the class list and tests: `src/Character/CLAUDE.md`.
 
 ---
 
