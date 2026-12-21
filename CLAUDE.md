@@ -66,6 +66,7 @@ this table existed in the tree when the index was written; keep a row correct wh
 | Keywords | Code | Section | Tests |
 |---|---|---|---|
 | figure, human, humanoid, person, character, body, head, face, hair, skin tone, gender, body type, avatar, character creator, Figur, Mensch, Körper, Kopf, Gesicht, Haare, Hautton, Geschlecht | `Character\HumanoidSpec`, `Character\BodyDimensions`, `Character\BodyProfiles`, `Character\HeadSpec`, `Character\HairSpec`, `Character\FaceSpec`, `Character\Stance`, `Character\HumanoidKit`, `Character\HumanoidLayout`, `Character\KitBaker`, `Character\SocketContract` | "Humanoid figures" | `HumanoidKitTest`, `HumanoidLayoutTest`, `KitBakerTest` |
+| merged figure, one mesh per figure, fuse parts, naked body, nude, base body for clothes, figure LOD, detail level, nackter Körper, verschmelzen, Detailgrad | `Character\MergedFigure`, `Character\MergedFigureGroup`, `Character\FigureMergeRequest`, `Character\FigureMerger`, `Character\HumanoidDetail`, `Character\HumanoidSpec`, `Character\BodyProfiles` | "Humanoid figures" | `MergedFigureTest`, `NakedBodyTest`, `MergedFigureDrawTest` |
 | walk, gait, feet, stride, Gang, Laufen, Schritt | `Character\HumanoidGait`, `Character\PlantedGait`, `Character\FigureStance`, `Component\HumanoidWalker`, `System\HumanoidWalkSystem` | "Humanoid figures" | `PlantedGaitTest`, `HumanoidWalkSystemTest` |
 | first-person body, own arms, own hands, Ego-Perspektive, Ego-Arme, eigener Körper | `Character\FirstPersonBodyBuilder`, `Character\FirstPersonTuning`, `Character\BodyDriverInterface`, `Component\FigureBodyPart`, `System\FirstPersonBodySystem` | "Humanoid figures" | `FirstPersonBodySystemTest` |
 | carry, push, pull, grip, hands on object, tragen, schieben, ziehen, Griff | `Component\HumanoidHaul`, `Character\HaulRig`, `Component\HaulLink`, `System\HaulLinkSystem` | "Humanoid figures" | `HaulRigTest`, `HumanoidHaulWalkTest`, `HaulLinkSystemTest` |
@@ -6995,6 +6996,37 @@ exit(KitBaker::run($argv, $kit, $assetDir));               // editable <id>.mesh
   caller captures.
 - `PHPolygon\Animation` (`PoseRig`, `PosePlayer`) is the keyframe player for work and idle clips; the gait and first-person
   kinematics here do not use it.
+- **Merged rest pose (`HumanoidLayout::merged()`):** for a figure that stands still, the 25 parts fuse into one mesh per
+  material and shadow flag (11 groups with the usual role palette, 8 naked) and the figure is as many entities as there are
+  groups. `$layout->merged($materials, $armPitch, $elbowBend): MergedFigure`; roles that share a material id share a mesh,
+  roles without an entry and the ground part are left out; parts that cast no shadow (the face) never share a mesh with
+  casters. Per group: `MergedFigureGroup::$meshId` (content-addressed `<idPrefix>_fig_<hash>`, so another pose, spec or
+  asset is another id and `register()` never leaves stale geometry), `$materialId`, `$castShadows`, `$parts`, `mesh()`.
+  Draw each group as one entity at the figure's root transform (`MeshRenderer`, `batchable: true`: figures of one look still
+  share one instanced draw per group). `MergedFigure::anchor('Hand_0')` gives the rest frame (position, rotation) of any
+  layout part: the sockets for a weapon or a garment. A merged figure cannot walk, haul or turn its parts: those systems
+  address parts by name, so animated figures stay on `parts()`. One mesh holds ONE material (`MeshRenderer` has one
+  `materialId`, `MeshData` no vertex colours or sub-meshes), hence a group per material: 2 entities per figure means 1 material.
+- **Merging off the main thread:** `$layout->mergeRequest(...)` resolves the kit meshes on the calling thread (authored
+  assets win) and packs them into plain data; `FigureMerger::merge($request->payload())` is a pure function of that
+  payload (no registry, no kit), `FigureMerger::job` is the `AsyncJobPool` handler (`'PHPolygon\Character\FigureMerger::job'`),
+  `$request->finish($packedMeshes)` reads the answer. Same bytes for any number of workers (`MergedFigureTest`); without
+  `parallel` run `$request->run()`. Merging took 11-23 ms per full figure (median of 9, three runs on a busy machine, 2026-12-21; `benchmarks/humanoid-merge.php`); building the
+  kit meshes (about 4 s, nearly all of it the hand) is what costs, so build them once and merge per look.
+- **Naked body (base for clothes):** `new HumanoidKit((new HumanoidSpec())->asNaked())` (or `new HumanoidSpec(profiles:
+  BodyProfiles::nude(), naked: true)` to keep your own tables). Same part names, order and joints; the garment roles (chest,
+  shirt, pants, shoe) become `FigurePart::SKIN`, so a skin material alone dresses the whole body; the shoe is a bare foot in
+  the shoe's frame; `BodyProfiles::nude($base)` takes every ring table of `$base` a few percent smaller (never larger, so
+  clothes cut for the clothed tables fit over it) and drops shirt and trouser hems. The default stays the clothed look,
+  byte for byte. A naked kit has its own mesh ids (`HumanoidKit::idPrefix()` = `char_nude`), so both look kits live in the
+  one registry; any OTHER difference in the spec still needs its own prefix.
+- **Detail levels (`HumanoidDetail`, `HumanoidSpec::withDetail()`):** `full()` (default, unchanged), `medium()` (75 % of the
+  segments, hand 700 + nails), `low()` (50 %, hand 200 + nails, no laces, no face parts in the layout). A level carries its own
+  mesh ids (`char_d50_200_0_*`). Measured triangles per figure (`benchmarks/humanoid-merge.php`, 2026-12-21): full 15,296
+  (without the cap), medium 11,104, low 5,780; a figure is built once per level. The engine
+  does NOT pick a level by distance: `Renderer3DSystem` only drops a mesh below a screen-size ratio, and only skinned meshes
+  (`SkinnedMeshRegistry::registerLods`), foliage and grass have distance LODs. The game swaps the mesh ids per figure; a
+  `MeshRenderer` LOD list would be an engine addition (see the Gaps line in `src/Character/CLAUDE.md`).
 - **Building a look from specs (what a character creator needs):**
   - Skin tone, hair colour, clothes and shoes are material ids per `FigurePart` role (`skin`, `hair`, `shirt`, `chest`,
     `pants`, `shoe`, `eye_white`, `pupil`, `glint`, `mouth`, `hat`): another colour is another `$materials` map in
