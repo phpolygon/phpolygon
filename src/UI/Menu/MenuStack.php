@@ -16,6 +16,9 @@ final class MenuStack
 
     private int $revision = 0;
 
+    /** @var (\Closure(MenuSoundEvent, Menu): void)|null */
+    private ?\Closure $soundHook = null;
+
     public function push(Menu $menu): void
     {
         $this->screens[] = $menu;
@@ -69,6 +72,27 @@ final class MenuStack
         return $this->screens === [];
     }
 
+    /**
+     * Sound hook: called with {@see MenuSoundEvent} and the screen it happened on, for what the player does through
+     * {@see handle()} and through {@see MenuInput}'s pointer. The engine ships no sounds; the game plays its own.
+     * Null removes the hook.
+     *
+     * @param (\Closure(MenuSoundEvent, Menu): void)|null $hook
+     */
+    public function onSound(?\Closure $hook): void
+    {
+        $this->soundHook = $hook;
+    }
+
+    /** Report a menu sound (no-op without a hook). Used by the input layer for pointer actions. */
+    public function sound(MenuSoundEvent $event, ?Menu $menu = null): void
+    {
+        $menu ??= $this->top();
+        if ($this->soundHook !== null && $menu !== null) {
+            ($this->soundHook)($event, $menu);
+        }
+    }
+
     /** Escape: runs the top screen's back callback, then pops it unless it is the root. */
     public function back(): ?MenuEvent
     {
@@ -77,6 +101,10 @@ final class MenuStack
             return null;
         }
         $depth = count($this->screens);
+        // A root without a back callback ignores Escape: nothing happened, so there is nothing to hear either.
+        if ($depth > 1 || $top->onBack !== null) {
+            $this->sound(MenuSoundEvent::Back, $top);
+        }
         $event = $top->back();
         // The callback may have changed the stack itself (popped, pushed); only pop what is still on top.
         if ($depth > 1 && count($this->screens) === $depth && $this->top() === $top) {
@@ -97,17 +125,77 @@ final class MenuStack
         return match ($command) {
             MenuCommand::Up => $this->move($top, -1),
             MenuCommand::Down => $this->move($top, 1),
-            MenuCommand::Left => $top->adjust(-1),
-            MenuCommand::Right => $top->adjust(1),
-            MenuCommand::Confirm => $top->activate(),
+            MenuCommand::Left => $this->sideways($top, -1),
+            MenuCommand::Right => $this->sideways($top, 1),
+            MenuCommand::Confirm => $this->confirm($top),
             MenuCommand::Back => $this->back(),
-            MenuCommand::Secondary => $top->secondary(),
+            MenuCommand::Secondary => $this->secondary($top),
+            MenuCommand::NextZone => $this->zone($top, 1),
+            MenuCommand::PrevZone => $this->zone($top, -1),
         };
     }
 
+    /** Up / Down: between rows; out of a header / footer strip back into the rows. */
     private function move(Menu $menu, int $direction): null
     {
-        $menu->moveSelection($direction);
+        $zone = $menu->zone();
+        $before = $menu->selectedIndex();
+        if ($zone === MenuZone::Rows) {
+            $menu->moveSelection($direction);
+            $moved = $menu->selectedIndex() !== $before;
+        } elseif (($zone === MenuZone::Header && $direction > 0) || ($zone === MenuZone::Footer && $direction < 0)) {
+            $moved = $menu->focusRows();
+        } else {
+            $moved = false;
+        }
+        if ($moved) {
+            $this->sound(MenuSoundEvent::Move, $menu);
+        }
+
+        return null;
+    }
+
+    /** Left / Right: change a row's value; inside a header / footer strip move between its actions. */
+    private function sideways(Menu $menu, int $direction): ?MenuEvent
+    {
+        if ($menu->zone() !== MenuZone::Rows) {
+            if ($menu->moveBar($direction)) {
+                $this->sound(MenuSoundEvent::Move, $menu);
+            }
+
+            return null;
+        }
+        $event = $menu->adjust($direction);
+        if ($event !== null) {
+            $this->sound(MenuSoundEvent::Move, $menu);
+        }
+
+        return $event;
+    }
+
+    private function confirm(Menu $menu): ?MenuEvent
+    {
+        $event = $menu->activate();
+        $this->sound($event !== null ? MenuSoundEvent::Confirm : MenuSoundEvent::Denied, $menu);
+
+        return $event;
+    }
+
+    private function secondary(Menu $menu): ?MenuEvent
+    {
+        $event = $menu->secondary();
+        if ($event !== null) {
+            $this->sound(MenuSoundEvent::Confirm, $menu);
+        }
+
+        return $event;
+    }
+
+    private function zone(Menu $menu, int $direction): null
+    {
+        if ($menu->cycleZone($direction)) {
+            $this->sound(MenuSoundEvent::Move, $menu);
+        }
 
         return null;
     }

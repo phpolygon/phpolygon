@@ -11,7 +11,7 @@ final class VioMenuPad
 
     /**
      * Held-state reader: d-pad = up/down/left/right, A = confirm, B = back, X = secondary,
-     * any connected pad.
+     * right / left shoulder = next / previous zone (header, rows, footer), any connected pad.
      * Null when php-vio lacks the pad functions, in which case the menu simply has no pad input.
      *
      * @return (\Closure(MenuCommand): bool)|null
@@ -29,6 +29,8 @@ final class VioMenuPad
             MenuCommand::Confirm->value => 'VIO_GAMEPAD_A',
             MenuCommand::Back->value => 'VIO_GAMEPAD_B',
             MenuCommand::Secondary->value => 'VIO_GAMEPAD_X',
+            MenuCommand::NextZone->value => 'VIO_GAMEPAD_RIGHT_BUMPER',
+            MenuCommand::PrevZone->value => 'VIO_GAMEPAD_LEFT_BUMPER',
         ];
 
         return static function (MenuCommand $command) use ($constants): bool {

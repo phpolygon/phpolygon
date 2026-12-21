@@ -34,6 +34,9 @@ final class MenuInput
     private const KEY_UP = 265;
     private const KEY_KP_ENTER = 335;
     private const KEY_DELETE = 261;
+    private const KEY_TAB = 258;
+    private const KEY_LEFT_SHIFT = 340;
+    private const KEY_RIGHT_SHIFT = 344;
     private const KEY_W = 87;
     private const KEY_A = 65;
     private const KEY_S = 83;
@@ -51,6 +54,10 @@ final class MenuInput
     private bool $latchPending = true;
     private ?MenuStack $stack = null;
     private int $revision = 0;
+
+    /** Whether the top screen has header / footer actions, i.e. whether the zone keys and buttons are polled. */
+    private bool $zones = false;
+    private MenuInputDevice $device = MenuInputDevice::Keyboard;
 
     /**
      * @param (\Closure(MenuCommand): bool)|null $pad whether the pad control for a command is held right now
@@ -72,6 +79,15 @@ final class MenuInput
     }
 
     /**
+     * The device the player used last for a menu command (keyboard until a pad button was pressed); hand it to
+     * {@see MenuRenderer::draw()} to show the matching footer legend. The mouse counts as the keyboard.
+     */
+    public function device(): MenuInputDevice
+    {
+        return $this->device;
+    }
+
+    /**
      * Call once per frame. $layout (from the last {@see MenuRenderer::draw()}) enables mouse picking.
      *
      * @return list<MenuEvent> what the menus did this frame
@@ -79,6 +95,7 @@ final class MenuInput
     public function process(MenuStack $stack, ?MenuLayout $layout = null): array
     {
         $this->releaseLatches();
+        $this->zones = $stack->top()?->hasBars() ?? false;
         if ($this->latchPending || $stack !== $this->stack || $stack->revision() !== $this->revision) {
             $this->latch($stack);
         }
@@ -97,7 +114,7 @@ final class MenuInput
             }
         }
         if ($layout !== null && $layout->menu === $stack->top()) {
-            $event = $this->pointer($layout);
+            $event = $this->pointer($layout, $stack);
             if ($event !== null) {
                 $events[] = $event;
             }
@@ -114,23 +131,37 @@ final class MenuInput
     {
         $commands = [];
         $padNow = [];
-        foreach (MenuCommand::cases() as $command) {
+        // Tab is read once: it is both "next zone" and, with Shift, "previous zone".
+        $tab = $this->zones && !isset($this->latchedKeys[self::KEY_TAB]) && $this->input->isKeyPressed(self::KEY_TAB);
+        $shift = $tab && ($this->input->isKeyDown(self::KEY_LEFT_SHIFT) || $this->input->isKeyDown(self::KEY_RIGHT_SHIFT));
+        foreach ($this->activeCommands() as $command) {
             $fired = false;
-            foreach ($this->keysOf($command) as $code) {
-                if (isset($this->latchedKeys[$code])) {
-                    continue;
+            if ($command === MenuCommand::NextZone || $command === MenuCommand::PrevZone) {
+                $fired = $command === MenuCommand::PrevZone ? $shift : ($tab && !$shift);
+            } else {
+                foreach ($this->keysOf($command) as $code) {
+                    if (isset($this->latchedKeys[$code])) {
+                        continue;
+                    }
+                    // Navigation repeats while held; confirm, back and secondary fire once per press.
+                    $hit = match ($command) {
+                        MenuCommand::Up, MenuCommand::Down, MenuCommand::Left, MenuCommand::Right => $this->input->isKeyTyped($code),
+                        default => $this->input->isKeyPressed($code),
+                    };
+                    $fired = $fired || $hit;
                 }
-                // Navigation repeats while held; confirm, back and secondary fire once per press.
-                $hit = match ($command) {
-                    MenuCommand::Up, MenuCommand::Down, MenuCommand::Left, MenuCommand::Right => $this->input->isKeyTyped($code),
-                    MenuCommand::Confirm, MenuCommand::Back, MenuCommand::Secondary => $this->input->isKeyPressed($code),
-                };
-                $fired = $fired || $hit;
+            }
+            if ($fired) {
+                $this->device = MenuInputDevice::Keyboard;
             }
             if ($this->pad !== null) {
                 $held = ($this->pad)($command);
                 $padNow[$command->value] = $held;
-                $fired = $fired || ($held && !($this->padPrev[$command->value] ?? false));
+                $edge = $held && !($this->padPrev[$command->value] ?? false);
+                if ($edge) {
+                    $this->device = MenuInputDevice::Pad;
+                }
+                $fired = $fired || $edge;
             }
             if ($fired) {
                 $commands[] = $command;
@@ -152,7 +183,22 @@ final class MenuInput
             MenuCommand::Confirm => [self::KEY_ENTER, self::KEY_KP_ENTER, self::KEY_SPACE],
             MenuCommand::Back => [self::KEY_ESCAPE],
             MenuCommand::Secondary => $this->secondaryKeys,
+            MenuCommand::NextZone, MenuCommand::PrevZone => [self::KEY_TAB],
         };
+    }
+
+    /**
+     * The commands read this frame: all of them for a screen with header / footer actions, otherwise the original
+     * seven, so a pad reader written before the zone commands existed is never asked about them.
+     *
+     * @return list<MenuCommand>
+     */
+    private function activeCommands(): array
+    {
+        return array_values(array_filter(
+            MenuCommand::cases(),
+            fn(MenuCommand $c): bool => $this->zones || ($c !== MenuCommand::NextZone && $c !== MenuCommand::PrevZone),
+        ));
     }
 
     /** Remember everything that is held (or was pressed this frame) as belonging to the previous screen. */
@@ -160,12 +206,13 @@ final class MenuInput
     {
         $this->stack = $stack;
         $this->revision = $stack->revision();
+        $this->zones = $stack->top()?->hasBars() ?? false;
         // A suppressed input reports nothing; look again once it can be read.
         $this->latchPending = $this->input->isSuppressed();
 
         $this->latchedKeys = [];
         $this->padPrev = [];
-        foreach (MenuCommand::cases() as $command) {
+        foreach ($this->activeCommands() as $command) {
             foreach ($this->keysOf($command) as $code) {
                 $down = $this->input->isKeyDown($code);
                 $pressed = $this->input->isKeyPressed($code);
@@ -209,7 +256,7 @@ final class MenuInput
         }
     }
 
-    private function pointer(MenuLayout $layout): ?MenuEvent
+    private function pointer(MenuLayout $layout, MenuStack $stack): ?MenuEvent
     {
         $menu = $layout->menu;
         $x = $this->input->getMouseX();
@@ -219,19 +266,61 @@ final class MenuInput
         $this->lastY = $y;
 
         $row = $layout->rowAt($x, $y);
-        if ($row === null) {
+        $action = $row === null ? $layout->actionAt($x, $y) : null;
+        if ($row === null && $action === null) {
             return null;
         }
         $clicked = !$this->latchedMouse && $this->input->isMouseButtonPressed(self::MOUSE_LEFT);
+        $zoneBefore = $menu->zone();
+        $focusBefore = $menu->barIndex($zoneBefore);
+
+        if ($action !== null) {
+            [$zone, $index] = $action;
+            // A resting pointer must not fight the keyboard: hover only focuses once it moved.
+            if ($moved || $clicked) {
+                $menu->focusBar($zone, $index);
+            }
+            $here = $menu->zone() === $zone && $menu->barIndex($zone) === $index;
+            if (!$clicked) {
+                if ($here && ($zoneBefore !== $zone || $focusBefore !== $index)) {
+                    $stack->sound(MenuSoundEvent::Move, $menu);
+                }
+
+                return null;
+            }
+            if (!$here) {
+                $stack->sound(MenuSoundEvent::Denied, $menu);
+
+                return null;
+            }
+            $event = $menu->activate();
+            $stack->sound($event !== null ? MenuSoundEvent::Confirm : MenuSoundEvent::Denied, $menu);
+
+            return $event;
+        }
+
         // A resting pointer must not fight the keyboard: hover only selects once it moved.
         if ($moved || $clicked) {
             $menu->selectIndex($row);
         }
+        $here = $menu->zone() === MenuZone::Rows && $menu->selectedIndex() === $row;
 
-        if (!$clicked || $menu->selectedIndex() !== $row) {
+        if (!$clicked) {
+            if ($here && ($zoneBefore !== MenuZone::Rows || $focusBefore !== $row)) {
+                $stack->sound(MenuSoundEvent::Move, $menu);
+            }
+
+            return null;
+        }
+        if (!$here) {
+            $stack->sound(MenuSoundEvent::Denied, $menu);
+
             return null;
         }
 
-        return $layout->secondaryAt($x, $y) === $row ? $menu->secondary() : $menu->activate();
+        $event = $layout->secondaryAt($x, $y) === $row ? $menu->secondary() : $menu->activate();
+        $stack->sound($event !== null ? MenuSoundEvent::Confirm : MenuSoundEvent::Denied, $menu);
+
+        return $event;
     }
 }

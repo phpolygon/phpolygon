@@ -165,7 +165,7 @@ this table existed in the tree when the index was written; keep a row correct wh
 | Keywords | Code | Section | Tests |
 |---|---|---|---|
 | UI, immediate mode, widgets, buttons, text fields, dropdown, scroll, Oberfläche, Schaltfläche, Textfeld | `UI\UIContext`, `UI\UIStyle`, `UI\UIScale`, `UI\UISystem`, `UI\PanelLayout`, `UI\Widget\Button` | "UIContext" | `UIContextTest`, `UIScaleTest`, `ButtonVariantTest` |
-| menu, main menu, pause menu, dialog, settings screen, Menü, Hauptmenü, Pausenmenü | `UI\Menu\Menu`, `UI\GraphicsOptionsPanel` | "Menu kit" | `MenuTest`, `MenuInputRenderTest` |
+| menu, main menu, pause menu, dialog, settings screen, menu footer, key legend, menu background, parallax, menu sound, panel anchor, safe area, language switch, Menü, Hauptmenü, Pausenmenü, Fußzeile, Tastenlegende, Menühintergrund | `UI\Menu\Menu`, `UI\Menu\MenuItem`, `UI\Menu\MenuFooter`, `UI\Menu\MenuAnchor`, `UI\Menu\MenuBackdrop`, `UI\Menu\ParallaxBackdrop`, `UI\Menu\MenuSoundEvent`, `UI\GraphicsOptionsPanel` | "Menu kit" | `MenuTest`, `MenuInputRenderTest`, `MenuRowExtrasTest`, `MenuFooterTest`, `MenuBarsInputTest`, `MenuBackdropTest`, `MenuSoundTest` |
 | accessibility, screen reader, keyboard focus, Barrierefreiheit | `UI\Accessibility\AccessibilityBridge`, `UI\Widget\FocusState`, `UI\Widget\FocusStyle` | "Widget accessibility" | `AccessibilityBridgeTest`, `KeyboardNavigationTest` |
 | text editing, text area, code editor widget, Texteingabe | `UI\TextEdit\TextEditModel`, `UI\TextAreaView` | "text areas (code editing)"; "UIContext — text fields" | `TextEditModelTest`, `UIContextTextAreaTest` |
 | input, key bindings, rebind, gamepad, Eingabe, Tastenbelegung | `Input\InputMap`, `Input\InputAction`, `Input\KeyLabel`, `Runtime\VioInput`, `System\InputMapSystem` | "InputMap"; "VioInput" | `InputMapTest`, `InputRebindTest`, `VioInputTest` |
@@ -4967,9 +4967,63 @@ Tab-focus model does. The pieces are headless and drawn on any `Renderer2DInterf
   Rows are at least `MenuStyle::MIN_HIT_SIZE` (44) logical px high. `focusContrast()` is the WCAG ratio of focus
   text on focus fill (default 10+; check yours >= 4.5). The focused row is a filled bar plus outline and marker
   bar, so focus does not rely on colour alone.
-- `MenuRenderer::draw($renderer, $menu, $style): MenuLayout` draws the screen and returns the geometry for
-  `MenuInput::process()`. Scale: draw through `ScaledRenderer2D`/`ScaledInput` on one `UIScale` (see above), the
-  layout then works in logical pixels.
+- `MenuRenderer::draw($renderer, $menu, $style, backdrop:, clock:, device:): MenuLayout` draws the screen and
+  returns the geometry for `MenuInput::process()`. Scale: draw through `ScaledRenderer2D`/`ScaledInput` on one
+  `UIScale` (see above), the layout then works in logical pixels.
+
+### Main-menu options (all optional; a menu that uses none of them draws exactly as before)
+
+`tests/UI/Menu/MenuLegacyRenderTest` pins the draw calls of plain menus, so the options below cannot change them.
+The engine has no game look: every colour, size, text and sound comes from the game.
+
+- **Panel anchoring and safe area**: `MenuStyle(anchor: new MenuAnchor(x, y, offsetX, offsetY))` (also
+  `MenuAnchor::left($y)`, `right($y)`, `center()`; `$x`/`$y` are 0..1 fractions of the free room inside the margin,
+  the offsets are logical px) or `Menu::$anchor` per screen. `MenuStyle(safeInsets: new MenuInsets(top, right,
+  bottom, left))` keeps the panel, the header and the footer off the screen edges (the engine has no platform
+  query for notches or overscan: the game passes the numbers; default zero). A panel that would run into the
+  footer is moved up out of its way as far as the usable screen allows; the kit never scrolls, so a panel plus
+  footer taller than the screen overlap.
+- **Row extras**: `$item->withHint($text)` (second line under the label), `withBadge($text)` (plaque at the right
+  end, e.g. a localized "soon"), `withDisabledReason($text)` (shown in place of the hint while the row is disabled,
+  in `MenuStyle::$hintColor`, so it reads although the row is dimmed; disabled rows are never focusable, so the
+  reason is always on screen). Texts are literals or locale keys and wrap (`TextWrap`), nothing is cut: the row
+  grows (`MenuLayout::$rows` heights, `$details`, `$badges`). `MenuStyle::$hintColor/$badgeColor/$hintSize/
+  $badgeSize`; on a focused row the hint takes the focus text colour, the plaque keeps its panel backing.
+  `MenuStyle::readability()` returns the WCAG ratio of every text colour on its background by name (assert >= 4.5
+  in the game's tests).
+- **Footer**: `$menu->footer = new MenuFooter([new MenuLegendEntry('Enter', 'menu.confirm'), ...], 'v1.2.3',
+  padLegend: [...])`. Legend on the left, info on the right; `MenuStyle::$footerSize/$footerColor/$footerKeyColor/
+  $footerBackColor/$barMargin/$barGap`. A longer language wraps the legend onto more lines; the info and the footer
+  actions move to a line of their own when they do not fit beside it. Pass `device: $menuInput->device()` to
+  `MenuRenderer::draw()` to show `padLegend` once the player used the pad.
+- **Header / footer actions**: `$menu->setHeaderItems([...])`, `setFooterItems([...])` take ordinary `MenuItem`s (an
+  action, a toggle, a choice such as `MenuItem::localeChoice(...)`, drawn as a segmented "DE | EN" with the current
+  option underlined). Focus order: header actions, rows, footer actions (`MenuZone`; `$menu->zone()`, `focusedItem()`,
+  `cycleZone()`, `moveBar()`). Tab / Shift+Tab and the pad shoulder buttons (`MenuCommand::NextZone` / `PrevZone`;
+  `VioMenuPad` maps RB / LB) cycle the zones, Left/Right move inside a strip, Up/Down return to the rows, Enter / A /
+  a click activates (a choice cycles). Focus looks like a focused row (fill, 2 px accent outline). The zone commands
+  are only polled while the top screen has such actions, so a pad reader written before them is never asked about
+  them. Disabled actions are skipped.
+- **Backdrop**: `MenuBackdrop::draw($renderer, $time, $reducedMotion)` is drawn first, below dimming, panel and
+  footer (`MenuRenderer::draw(..., backdrop: $b, clock: $clock)`). `MenuBackdropClock` (`advance($dt)` per frame,
+  `reset()`) follows `EffectRegistry::reducedMotion()` through `MotionTime::reduced()`: its time is 0 under reduced
+  motion. `ParallaxBackdrop` is the ready-made one: `addLayer(new BackdropLayer($draw, depth:, driftX:, driftY:,
+  wrapX:, wrapY:, swayX:, swayY:, swayPeriod:))`; the callback gets `(renderer, width, height, dx, dy)` and draws its
+  picture shifted by the offset; a layer with `wrapX` loops seamlessly (drawn three times); `setPointer()` /
+  `setPointerPixels()` shift layers by depth (`$pointerRange` px). Under reduced motion every layer sits at its rest
+  position whatever time it gets (still end frame). The sway period is at least 0.5 s (max 2 Hz).
+- **Sounds**: `$stack->onSound(fn(MenuSoundEvent $e, Menu $m) => ...)` with `Move` (selection or focus moved, a toggle
+  or choice changed), `Confirm` (a row, bar action or secondary action activated), `Back` (a screen was left; a root
+  without a back callback ignores Escape and stays silent), `Denied` (confirm with nothing enabled, a click on a
+  disabled row). Fired for keyboard, pad and pointer (hover = one Move, a resting pointer is silent). The engine
+  ships no sounds: the game maps the events to its own.
+- **Text size**: `$style->withTextScale($factorOrTextScale)` returns a copy with type sizes, row height and panel
+  width multiplied (padding, gaps and the 44 px minimum stay); factor 1.0 returns the same object. The layout wraps,
+  so bigger text gets its room. There is no scrolling: a panel taller than the screen is the game's to avoid.
+- **Rounded outlines**: `drawRoundedRectOutline` with radius 0 and line width 1 loses two edges in php-vio's
+  `vio_rounded_rect` on every backend (php-vio 2.52.1; request to php-vio, the engine does not work around it;
+  `tests/Rendering/VioRoundedOutlineEdgesTest` reports incomplete until it is fixed). `MenuStyle::$cornerRadius` of 0.5
+  or more is not affected.
 
 ```php
 $stack = new MenuStack();
