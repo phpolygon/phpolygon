@@ -11,6 +11,7 @@ use PHPolygon\Geometry\LatheMesh;
 use PHPolygon\Geometry\LoftRing;
 use PHPolygon\Geometry\MeshData;
 use PHPolygon\Geometry\MeshRegistry;
+use PHPolygon\Geometry\PackedMeshData;
 use PHPolygon\Geometry\SphereMesh;
 use PHPolygon\Geometry\SweepMesh;
 use PHPolygon\Geometry\TubeLoftMesh;
@@ -155,6 +156,24 @@ final class HumanoidKit
         }
 
         return $id;
+    }
+
+    /**
+     * Every part mesh of the kit as {@see PackedMeshData::pack()} strings by id, for
+     * {@see HumanoidLayout::mergeRequestPacked()}: a registered (authored) mesh wins, the rest is generated; nothing
+     * is registered. Build it once on the main thread (the hand takes seconds) and hand the strings to workers.
+     *
+     * @return array<string, string>
+     */
+    public function packedMeshes(): array
+    {
+        $out = [];
+        foreach ($this->ids() as $id) {
+            $mesh = MeshRegistry::get($id) ?? $this->generate($id);
+            $out[$id] = PackedMeshData::fromMeshData($mesh->withoutUnusedTail())->pack();
+        }
+
+        return $out;
     }
 
     /** Part name of a sided part: $side < 0 = at -X (the figure's right), else at +X (its left). */

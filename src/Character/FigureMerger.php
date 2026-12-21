@@ -6,6 +6,7 @@ namespace PHPolygon\Character;
 
 use PHPolygon\Geometry\MeshData;
 use PHPolygon\Geometry\PackedMeshData;
+use PHPolygon\Geometry\SkinnedMeshData;
 use PHPolygon\Math\Mat4;
 use PHPolygon\Thread\WorkerCache;
 
@@ -20,7 +21,7 @@ final class FigureMerger
     private function __construct() {}
 
     /**
-     * @param array{meshes: list<string>, placements: list<array{0: int, 1: int, 2: list<float>, 3?: array{0: float, 1: float}}>, groups: int} $payload
+     * @param array{meshes: list<string>, placements: list<array{0: int, 1: int, 2: list<float>, 3?: array{0: float, 1: float}}>, groups: int, skin?: list<list<array{0: int, 1: float}>>} $payload
      * @return list<string> one {@see PackedMeshData::pack()} string per group
      */
     public static function merge(array $payload): array
@@ -45,6 +46,45 @@ final class FigureMerger
         return $out;
     }
 
+    /**
+     * {@see merge()} with the skin of the payload (`skin`: per placement the `[joint index, weight]` pairs, see
+     * {@see FigureSkin::influences()}): the same meshes, byte for byte, plus per group the joint bytes (4 per vertex)
+     * and the float32 weights (4 per vertex) of {@see \PHPolygon\Geometry\PackedSkinnedMeshData}. Every vertex of a
+     * placement carries that placement's weights (rigid parts); unused slots are joint 0 with weight 0.
+     *
+     * @param array{meshes: list<string>, placements: list<array{0: int, 1: int, 2: list<float>, 3?: array{0: float, 1: float}}>, groups: int, skin?: list<list<array{0: int, 1: float}>>} $payload
+     * @return list<array{0: string, 1: string, 2: string}> per group: packed mesh, joint bytes, weight bytes
+     */
+    public static function mergeSkinned(array $payload): array
+    {
+        $influences = $payload['skin'] ?? throw new \InvalidArgumentException('FigureMerger::mergeSkinned: the payload has no skin.');
+        $meshes = self::merge($payload);
+        /** @var array<int, int> $vertexCounts */
+        $vertexCounts = [];
+        $joints = array_fill(0, $payload['groups'], '');
+        $weights = array_fill(0, $payload['groups'], '');
+        foreach ($payload['placements'] as $i => $placement) {
+            [$group, $mesh] = $placement;
+            $vertexCounts[$mesh] ??= PackedMeshData::unpack($payload['meshes'][$mesh])->vertexCount;
+            $slots = $influences[$i];
+            $j = '';
+            $w = [];
+            for ($k = 0; $k < SkinnedMeshData::INFLUENCES; $k++) {
+                $j .= pack('C', $slots[$k][0] ?? 0);
+                $w[] = $slots[$k][1] ?? 0.0;
+            }
+            $joints[$group] .= str_repeat($j, $vertexCounts[$mesh]);
+            $weights[$group] .= str_repeat(pack('g4', ...$w), $vertexCounts[$mesh]);
+        }
+
+        $out = [];
+        foreach ($meshes as $g => $packed) {
+            $out[] = [$packed, $joints[$g], $weights[$g]];
+        }
+
+        return $out;
+    }
+
     private static function withUniformUv(MeshData $mesh, float $u, float $v): MeshData
     {
         $uvs = [];
@@ -60,11 +100,12 @@ final class FigureMerger
      * The `AsyncJobPool` handler: register it as `'PHPolygon\Character\FigureMerger::job'`, submit
      * {@see FigureMergeRequest::payload()}, and give the result value to {@see FigureMergeRequest::finish()}.
      *
-     * @return list<string>
+     * @return list<string>|list<array{0: string, 1: string, 2: string}> packed meshes; a payload with a skin gives
+     *         per group the mesh, the joint bytes and the weight bytes
      */
     public static function job(mixed $payload, WorkerCache $cache): array
     {
-        /** @var array{meshes: list<string>, placements: list<array{0: int, 1: int, 2: list<float>, 3?: array{0: float, 1: float}}>, groups: int} $payload */
-        return self::merge($payload);
+        /** @var array{meshes: list<string>, placements: list<array{0: int, 1: int, 2: list<float>, 3?: array{0: float, 1: float}}>, groups: int, skin?: list<list<array{0: int, 1: float}>>} $payload */
+        return isset($payload['skin']) ? self::mergeSkinned($payload) : self::merge($payload);
     }
 }

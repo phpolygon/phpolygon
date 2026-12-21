@@ -67,6 +67,7 @@ this table existed in the tree when the index was written; keep a row correct wh
 |---|---|---|---|
 | figure, human, humanoid, person, character, body, head, face, hair, skin tone, gender, body type, avatar, character creator, Figur, Mensch, Körper, Kopf, Gesicht, Haare, Hautton, Geschlecht | `Character\HumanoidSpec`, `Character\BodyDimensions`, `Character\BodyProfiles`, `Character\HeadSpec`, `Character\HairSpec`, `Character\FaceSpec`, `Character\Stance`, `Character\HumanoidKit`, `Character\HumanoidLayout`, `Character\KitBaker`, `Character\SocketContract` | "Humanoid figures" | `HumanoidKitTest`, `HumanoidLayoutTest`, `KitBakerTest` |
 | merged figure, one mesh per figure, fuse parts, naked body, nude, base body for clothes, figure LOD, detail level, nackter Körper, verschmelzen, Detailgrad | `Character\MergedFigure`, `Character\MergedFigureGroup`, `Character\FigureMergeRequest`, `Character\FigureMerger`, `Character\HumanoidDetail`, `Character\HumanoidSpec`, `Character\BodyProfiles` | "Humanoid figures" | `MergedFigureTest`, `NakedBodyTest`, `MergedFigureDrawTest` |
+| skinned figure, animated merged figure, one entity that walks, rigged humanoid, humanoid skeleton, aim pose, hold weapon, weapon on hand, joint anchor, base clips, idle walk aim, skinniertes Männchen, Skelett der Figur, Zielpose | `Character\HumanoidRig`, `Character\HumanoidMotion`, `Character\FigureSkin`, `Character\MergedFigure`, `Character\FigureMergeRequest`, `Character\FigureMerger`, `Character\HumanoidLayout` | "Humanoid figures" > Skinned figure | `SkinnedFigureTest`, `VioSkinnedFigureTest` |
 | surface palette, several looks in one material, one entity per figure, palette texture, Materialpalette | `Rendering\SurfacePalette`, `Rendering\PaletteEntry`, `Character\PaletteBinding` | "Humanoid figures" > Surface palette | `SurfacePaletteTest`, `PaletteMergeTest`, `VioSurfacePaletteTest` |
 | walk, gait, feet, stride, Gang, Laufen, Schritt | `Character\HumanoidGait`, `Character\PlantedGait`, `Character\FigureStance`, `Component\HumanoidWalker`, `System\HumanoidWalkSystem` | "Humanoid figures" | `PlantedGaitTest`, `HumanoidWalkSystemTest` |
 | first-person body, own arms, own hands, Ego-Perspektive, Ego-Arme, eigener Körper | `Character\FirstPersonBodyBuilder`, `Character\FirstPersonTuning`, `Character\BodyDriverInterface`, `Component\FigureBodyPart`, `System\FirstPersonBodySystem` | "Humanoid figures" | `FirstPersonBodySystemTest` |
@@ -7006,7 +7007,7 @@ exit(KitBaker::run($argv, $kit, $assetDir));               // editable <id>.mesh
   Draw each group as one entity at the figure's root transform (`MeshRenderer`, `batchable: true`: figures of one look still
   share one instanced draw per group). `MergedFigure::anchor('Hand_0')` gives the rest frame (position, rotation) of any
   layout part: the sockets for a weapon or a garment. A merged figure cannot walk, haul or turn its parts: those systems
-  address parts by name, so animated figures stay on `parts()`. One mesh holds ONE material (`MeshRenderer` has one
+  address parts by name, so animated figures stay on `parts()`, or are merged skinned (next bullets but one). One mesh holds ONE material (`MeshRenderer` has one
   `materialId`, `MeshData` no vertex colours or sub-meshes), hence a group per material unless a surface palette is used (next bullet).
 - **Surface palette (one entity per figure):** `SurfacePalette::of([$key => new PaletteEntry($albedo, $roughness, $metallic, $emission)])`
   or `SurfacePalette::fromMaterials([$materialIds])` (reads albedo, roughness, metallic, emission of registered materials; refuses
@@ -7033,6 +7034,76 @@ exit(KitBaker::run($argv, $kit, $assetDir));               // editable <id>.mesh
   `$request->finish($packedMeshes)` reads the answer. Same bytes for any number of workers (`MergedFigureTest`); without
   `parallel` run `$request->run()`. Merging took 11-23 ms per full figure (median of 9, three runs on a busy machine, 2026-12-21; `benchmarks/humanoid-merge.php`); building the
   kit meshes (about 4 s, nearly all of it the hand) is what costs, so build them once and merge per look.
+- **Skinned figure (one entity that walks, aims and idles):** `$layout->merged($materials, palette: $binding, skinned: true)`
+  gives the SAME meshes (same vertices, same order: the mesh bytes are equal, `SkinnedFigureTest::testTheSkinnedMeshIsTheUnskinnedMeshWithWeights`) with joint weights on the
+  skeleton of `Character\HumanoidRig::forSpec($spec)`. The groups live in the `SkinnedMeshRegistry` (`$figure->register()`, ids
+  `<prefix>_skin_<hash>`, bounds that hold every pose from `HumanoidRig::bounds()`), and ONE `$figure->skinnedRenderer()`
+  (`SkinnedMeshRenderer`, a part per group) on the root entity draws all of it: one entity with a palette (one `DrawSkinnedMesh`), one
+  entity and one command per material without. The pose comes from a `PosePlayer` on the rig id (no bindings: `PosePlayerSystem` keeps
+  `rawPose`, `SkinnedMeshRendererSystem` builds and shares the palette) or from `SkinnedMeshRenderer::setPalette()`. Default `merged()`
+  is untouched (`SkinnedFigureTest::testTheUnskinnedMergeIsUnchanged` pins the ids of plain, palette, naked and low-detail merges).
+  ```php
+  $spec = new HumanoidSpec();                                   // or ->asNaked(), ->withDetail(...): the rig and its bind are the same
+  HumanoidMotion::document($spec)->register();                  // rig 'humanoid' + clips 'humanoid/idle', '/walk', '/walk_planted', '/aim'
+  $figure = $layout->merged($materials, palette: $binding, skinned: true)->register();
+  $e->attach($figure->skinnedRenderer());
+  $e->attach(new PosePlayer('humanoid', [], 'humanoid/walk'));  // speed: HumanoidMotion::walkSpeed($spec, true, $metresPerSecond)
+  ```
+  - **Rig** (17 joints, FK order): `pelvis` > `spine` > `chest` > `neck` > `head`; `chest` > `shoulder_r|l` > `elbow_*` > `wrist_*`;
+    `pelvis` > `hip_*` > `knee_*` > `ankle_*` (`_r` = the figure's right = layout index 0). Derived from the spec's `BodyDimensions` and
+    `Stance` only, never from the parts worn: naked, dressed and every detail level share names and inverse bind, so one palette fits
+    all of them and `registerLods` between detail levels works. The rest rotations are the layout's (shoulder = arm abduction, elbow =
+    relaxed bend), so the figure must be skinned at the spec's rest pose: `merged(skinned: true)` throws for `armPitch` / `elbowBend`
+    (pose arms with the rig). No finger joints: the hand is one mesh.
+  - **Weights: rigid.** Every `FigurePart` is bound 100 % to one joint (`HumanoidRig::influences()`: Hip > pelvis, Torso > chest, Neck >
+    neck, head parts > head, Leg/Shin/Foot > hip/knee/ankle, Arm/Forearm/Hand > shoulder/elbow/wrist) except the shoulder caps
+    (Deltoid), 50 % shoulder and 50 % chest (the share `HaulRig` also gives the cap). Elbow, knee, neck and waist are NOT blended: the kit's
+    limb meshes overlap with round ends at the joints for exactly this, so a rigid bend looks like the flat-part walker's (a skinned
+    walk is within 2e-4 m of the flat parts, `testAWalkingSkinnedFigureMatchesTheFlatParts`). Soft seams would need per-vertex weights
+    by height along the limb: not built, not needed so far.
+  - **Motion** (`Character\HumanoidMotion`): `walkPose()` = `HumanoidGait::pose()` carried onto the rig by `HumanoidRig::poseFromParts()`
+    (rotation `rest^-1 * parentWorld^-1 * partWorld`, a joint translation where the forward chain misses the part, e.g. the planted
+    gait's explicit ankles; the hip dip is the pelvis offset); `walkClip()` bakes it to a looping keyframe clip (24 keys; stick or
+    planted gait; planted feet only hold when `PosePlayer::$speed` = `walkSpeed()`); `idleClip()` (breathing); `aimPose($spec, $rig,
+    $pitch, $rightGrip, $leftGrip)`: both hands on grips in front of the chest by the two-bone IK, pitched about the shoulder line
+    (positive = up, clamped to +-1.3 rad), head follows by half. `HumanoidRig::layer($walk, $aim)` takes arms and head from the aim
+    and legs and pelvis from the walk. Poses from `HaulRig` convert the same way (`poseFromParts`). `document($spec)` returns rig and
+    clips (`idle`, `walk`, `walk_planted`, `aim` at pitch 0) as a `PoseDocument`: all keyframes in degrees, so `toJson()` saves a
+    `*.pose.json` the editor can load (`testTheBaseClipsAreDataAndRoundTrip`). An aim at a free pitch is a pure function, not a clip:
+    set `rawPose` yourself (`SkinnedMeshRenderer::setPalette()` with `SkinnedMeshData::palette($rig, $raw)`); every distinct pitch is
+    a distinct palette, so quantise it when many figures aim.
+  - **Anchors in joint space:** `HumanoidRig::jointMatrix($rig, $rawPose, 'wrist_r')` is a joint's root-space matrix under a pose;
+    `$figure->jointAnchor($rig, 'Hand_0')` is a rest frame (`MergedFigure::anchor()`) in the joint's space; their product is that frame
+    under the pose (`testAnAnchorFollowsItsJoint`: equals `anchor()` at rest and the flat walker's hand under a gait pose). Named
+    anchors: `HumanoidRig::anchor($spec, 'hand_grip_r' | 'hand_grip_l' | 'head_top' | 'eyes' | 'back')`, `anchorMatrix()` under a pose.
+    A weapon entity takes `figureWorld * anchorMatrix(...)` each frame.
+  - **Worker path:** `FigureMerger::mergeSkinned($payload)` / `FigureMerger::job` (a payload with a `skin` key answers per group
+    `[mesh, joint bytes, weight bytes]`, an unskinned one stays a list of strings), bytes identical inline and on any number of workers,
+    no registry read (`testTheWorkerPathGivesTheSameBytesWithoutARegistry`). The merge itself never touched a registry; the request
+    BUILD did: `mergeRequest()` runs `HumanoidKit::id()`, which builds and registers the kit meshes in the calling thread's registry
+    (the hand takes seconds), and `FigureMergeRequest::of()` reads it. For a worker that builds requests: `$kit->packedMeshes()` once
+    on the main thread, then `$layout->mergeRequestPacked($materials, $packed, ...)` (`FigureMergeRequest::ofPacked`,
+    `HumanoidLayout::geometry($pitch, $bend, registerMeshes: false)`) touches no registry and gives the same payload bit for bit
+    (`testARequestFromPackedMeshesNeverTouchesTheRegistry`). `HumanoidSpec` is plain data, a kit with `withPart()` closures is not:
+    build those requests on the main thread.
+  - **Renderer limits for a figure** (read from the calls in `VioRenderer3D` / `VioSkinnedDraws`, and the rows of the skinned-renderer
+    notes above): skinned draws are emitted in the depth prepass, the opaque pass, the transparent pass, the cascade, spot and point
+    shadow passes and planar mirrors, and carry previous-frame palettes for motion vectors. Not covered, per those notes and no call in
+    the code: the minimap, the ray-traced scene (RT shadows and reflections would not see the figure; not run), meshlets and
+    tessellation, `ShaderProfiles`, the non-MRT forward G-buffer SSAO pre-pass. A palette material is opaque by construction
+    (`SurfacePalette::canCarry()` refuses transparent), so the transparent-skinned limit does not touch a palette figure.
+  - **Measured** (2026-12-21, PHP 8.5.12 CLI, `benchmarks/humanoid-skinned.php 9 150`, two runs, dev machine, other work running):
+    full clothed 15,296 triangles / 8,687 vertices, medium 11,104 / 6,509, low 5,780 / 3,458, full naked 14,224 / 8,019. Bake
+    (`mergeRequest()->run()`, kit meshes built, palette figure): skinned 13.6-13.7 ms against unskinned 14.3-14.9 ms (full), 10.7-11.0 / 9.9-10.5
+    (medium), 5.3-7.3 / 5.0-7.1 (low): no measurable cost for the weights; the rig and its bind take 0.07 ms. GPU vertex data 543 kB per
+    full mesh (64 bytes per vertex). Per frame on the CPU, `PosePlayerSystem` + `SkinnedMeshRendererSystem` (no GPU, all poses moving):
+    squad of 4 in 4 poses 0.5 ms; 200 figures in 8 shared poses 6.6-7.0 ms (8 palettes solved per frame); 200 figures all in one pose
+    3.9 ms; 200 figures each in their own pose 23.9-24.5 ms (about 0.1 ms per palette solved). The `palettes` stat counts current and
+    previous palettes, so twice the poses.
+  - **GPU** (`VioSkinnedFigureTest`, D3D12 on the NVIDIA GeForce RTX 2080, headless hardware, 192x192, 2026-12-21): the low-detail naked
+    figure with a palette material, rest pose skinned against the unskinned palette mesh: max byte difference 0, forward path and
+    G-buffer path with SSAO; walking pose against the CPU-posed mesh: 0; with sun shadows on a floor: 0 (the figure covers about 3,000
+    pixels, the walk moves 655 of them). Only that adapter and backend were run.
 - **Naked body (base for clothes):** `new HumanoidKit((new HumanoidSpec())->asNaked())` (or `new HumanoidSpec(profiles:
   BodyProfiles::nude(), naked: true)` to keep your own tables). Same part names, order and joints; the garment roles (chest,
   shirt, pants, shoe) become `FigurePart::SKIN`, so a skin material alone dresses the whole body; the shoe is a bare foot in

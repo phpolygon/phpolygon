@@ -88,12 +88,23 @@ final readonly class SkinnedMeshData
                 $weights[] = 0.0;
             }
         }
+        return new self($mesh, $joints, $weights, $names, self::restInverseBind($rig));
+    }
+
+    /**
+     * The inverse bind matrices of a rig's rest pose, one per joint in the rig's order: what
+     * {@see fromInfluences()} stores, for a mesh that is skinned without arrays (a packed one).
+     *
+     * @return list<list<float>>
+     */
+    public static function restInverseBind(PoseRig $rig): array
+    {
         $bind = [];
         foreach (self::jointMatrices($rig, $rig->solveRaw([[], null])) as $m) {
             $bind[] = self::invertRigid($m);
         }
 
-        return new self($mesh, $joints, $weights, $names, $bind);
+        return $bind;
     }
 
     /**

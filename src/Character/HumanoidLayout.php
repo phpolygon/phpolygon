@@ -104,21 +104,23 @@ final class HumanoidLayout
     }
 
     /**
-     * Every part without materials (registers missing kit meshes). $armPitch and
-     * $elbowBend pose both arms ({@see armPose()}).
+     * Every part without materials (registers missing kit meshes; with `$registerMeshes` false only the ids are
+     * named, nothing is built or registered). $armPitch and $elbowBend pose both arms ({@see armPose()}).
      *
      * @return list<FigurePart>
      */
-    public function geometry(float $armPitch = 0.0, ?float $elbowBend = null): array
+    public function geometry(float $armPitch = 0.0, ?float $elbowBend = null, bool $registerMeshes = true): array
     {
         $kit = $this->kit;
+        $id = $registerMeshes ? $kit->id(...) : $kit->meshId(...);
+        $sided = $registerMeshes ? $kit->sided(...) : static fn (string $part, int $side): string => $kit->meshId(HumanoidKit::sidedPart($part, $side));
         $d = $kit->spec->body;
         $one = new Vec3(1.0, 1.0, 1.0);
         $identity = Quaternion::identity();
         $hipJointY = $d->hipHeight();
         $shoulderY = $d->shoulderY;
-        $arm = $kit->id(HumanoidKit::UPPER_ARM);
-        $fore = $kit->id(HumanoidKit::FOREARM);
+        $arm = $id(HumanoidKit::UPPER_ARM);
+        $fore = $id(HumanoidKit::FOREARM);
         $headPos = new Vec3(0.0, $shoulderY + $kit->spec->head->centerAboveShoulder, 0.0);
 
         // A naked body wears nothing: what is cloth in the clothed look is skin here.
@@ -128,26 +130,26 @@ final class HumanoidLayout
             => new FigurePart($name, $pos, $rot ?? $identity, $one, $mesh, $naked && in_array($role, self::GARMENT_ROLES, true) ? FigurePart::SKIN : $role, self::castsShadow($name));
 
         $parts = $this->groundPart !== null ? [$this->groundPart] : [];
-        $parts[] = $part('Torso', new Vec3(0.0, $d->torsoY, 0.0), $kit->id(HumanoidKit::TORSO), FigurePart::CHEST);
-        $parts[] = $part('Hip', new Vec3(0.0, $d->pelvisY, 0.0), $kit->id(HumanoidKit::PELVIS), FigurePart::PANTS);
-        $parts[] = $part('Neck', new Vec3(0.0, $d->neckY, 0.0), $kit->id(HumanoidKit::NECK), FigurePart::SKIN);
-        $parts[] = $part('Head', $headPos, $kit->id(HumanoidKit::HEAD), FigurePart::SKIN);
+        $parts[] = $part('Torso', new Vec3(0.0, $d->torsoY, 0.0), $id(HumanoidKit::TORSO), FigurePart::CHEST);
+        $parts[] = $part('Hip', new Vec3(0.0, $d->pelvisY, 0.0), $id(HumanoidKit::PELVIS), FigurePart::PANTS);
+        $parts[] = $part('Neck', new Vec3(0.0, $d->neckY, 0.0), $id(HumanoidKit::NECK), FigurePart::SKIN);
+        $parts[] = $part('Head', $headPos, $id(HumanoidKit::HEAD), FigurePart::SKIN);
         foreach (self::HEAD_FRAME_PARTS as [$name, $kitPart, $role]) {
             if (!$face && in_array($name, self::NO_SHADOW, true)) {
                 continue;
             }
-            $parts[] = $part($name, $headPos, $kit->id($kitPart), $role);
+            $parts[] = $part($name, $headPos, $id($kitPart), $role);
         }
 
         // Mirrored limbs, each side with its own sided mesh.
         foreach ([-1, 1] as $i => $side) {
             $lx = $side * $d->legSpacing;
             $ax = $side * $d->armSpacing;
-            $thigh = $kit->sided(HumanoidKit::THIGH, $side);
-            $calf = $kit->sided(HumanoidKit::CALF, $side);
-            $foot = $kit->sided(HumanoidKit::FOOT, $side);
-            $hand = $kit->sided(HumanoidKit::HAND, $side);
-            $parts[] = $part("Deltoid_{$i}", new Vec3($ax, $shoulderY, 0.0), $kit->sided(HumanoidKit::DELTOID, $side), FigurePart::SHIRT);
+            $thigh = $sided(HumanoidKit::THIGH, $side);
+            $calf = $sided(HumanoidKit::CALF, $side);
+            $foot = $sided(HumanoidKit::FOOT, $side);
+            $hand = $sided(HumanoidKit::HAND, $side);
+            $parts[] = $part("Deltoid_{$i}", new Vec3($ax, $shoulderY, 0.0), $sided(HumanoidKit::DELTOID, $side), FigurePart::SHIRT);
             $parts[] = $part("Leg_{$i}", new Vec3($lx, $hipJointY, 0.0), $thigh, FigurePart::PANTS);
             $parts[] = $part("Shin_{$i}", new Vec3($lx, $hipJointY - $d->thighLength, 0.0), $calf, FigurePart::PANTS);
             $parts[] = $part("Foot_{$i}", new Vec3($lx, $hipJointY - $d->thighLength - $d->calfLength - $d->footDrop(), $d->footForward), $foot, FigurePart::SHOE);
@@ -170,10 +172,10 @@ final class HumanoidLayout
      * @param array<string, string> $materials role => material id
      * @return list<FigurePart>
      */
-    public function parts(array $materials, float $armPitch = 0.0, ?float $elbowBend = null): array
+    public function parts(array $materials, float $armPitch = 0.0, ?float $elbowBend = null, bool $registerMeshes = true): array
     {
         $parts = [];
-        foreach ($this->geometry($armPitch, $elbowBend) as $part) {
+        foreach ($this->geometry($armPitch, $elbowBend, $registerMeshes) as $part) {
             if (isset($materials[$part->role])) {
                 $parts[] = $part->withMaterial($materials[$part->role]);
             }
@@ -188,16 +190,46 @@ final class HumanoidLayout
      * Run it inline ({@see FigureMergeRequest::run()}) or hand {@see FigureMergeRequest::payload()} to a worker
      * (`FigureMerger::job`) and give the result to {@see FigureMergeRequest::finish()}.
      *
+     * With `$skinned` every part is bound to its joint of {@see HumanoidRig} (rigid, shoulder caps shared with the
+     * chest) and the answer is a skinned figure; that needs the rest pose of the spec, so `$armPitch` must be 0 and
+     * `$elbowBend` null.
+     *
      * @param array<string, string> $materials role => material id; roles that share a material share a mesh
+     * @throws \InvalidArgumentException for a skinned request with a posed arm
      */
-    public function mergeRequest(array $materials, float $armPitch = 0.0, ?float $elbowBend = null, ?PaletteBinding $palette = null): FigureMergeRequest
+    public function mergeRequest(array $materials, float $armPitch = 0.0, ?float $elbowBend = null, ?PaletteBinding $palette = null, bool $skinned = false): FigureMergeRequest
     {
-        $parts = array_values(array_filter(
-            $this->parts($materials, $armPitch, $elbowBend),
+        return FigureMergeRequest::of($this->kit->idPrefix(), $this->mergeParts($materials, $armPitch, $elbowBend, true, $skinned), $palette, $skinned ? FigureSkin::forSpec($this->kit->spec) : null);
+    }
+
+    /**
+     * {@see mergeRequest()} that touches no mesh registry: the kit meshes come packed
+     * ({@see HumanoidKit::packedMeshes()}, built once on the main thread), nothing is built or registered here. Safe
+     * on a worker thread that can rebuild the layout (a {@see HumanoidSpec} is plain data; a kit with
+     * {@see HumanoidKit::withPart()} closures is not, build those requests on the main thread).
+     *
+     * @param array<string, string> $materials role => material id
+     * @param array<string, string> $packedMeshes mesh id => packed string, see {@see HumanoidKit::packedMeshes()}
+     */
+    public function mergeRequestPacked(array $materials, array $packedMeshes, float $armPitch = 0.0, ?float $elbowBend = null, ?PaletteBinding $palette = null, bool $skinned = false): FigureMergeRequest
+    {
+        return FigureMergeRequest::ofPacked($this->kit->idPrefix(), $this->mergeParts($materials, $armPitch, $elbowBend, false, $skinned), $packedMeshes, $palette, $skinned ? FigureSkin::forSpec($this->kit->spec) : null);
+    }
+
+    /**
+     * @param array<string, string> $materials
+     * @return list<FigurePart>
+     */
+    private function mergeParts(array $materials, float $armPitch, ?float $elbowBend, bool $registerMeshes, bool $skinned): array
+    {
+        if ($skinned && ($armPitch !== 0.0 || $elbowBend !== null)) {
+            throw new \InvalidArgumentException('HumanoidLayout: a skinned figure is bound at the rest pose of its spec; pose the arms with the rig, not with armPitch / elbowBend.');
+        }
+
+        return array_values(array_filter(
+            $this->parts($materials, $armPitch, $elbowBend, $registerMeshes),
             static fn (FigurePart $p): bool => $p->role !== FigurePart::GROUND,
         ));
-
-        return FigureMergeRequest::of($this->kit->idPrefix(), $parts, $palette);
     }
 
     /**
@@ -207,10 +239,14 @@ final class HumanoidLayout
      * With a {@see PaletteBinding} the parts whose material is a palette entry join ONE mesh (one entity per figure,
      * see {@see \PHPolygon\Rendering\SurfacePalette}); without it the output is what it always was.
      *
+     * With `$skinned` the same meshes (same vertices, same order) come with joint weights on the {@see HumanoidRig}
+     * skeleton and draw through one {@see MergedFigure::skinnedRenderer()}: the figure walks, aims and idles through
+     * the pose system, still as ONE entity.
+     *
      * @param array<string, string> $materials role => material id
      */
-    public function merged(array $materials, float $armPitch = 0.0, ?float $elbowBend = null, ?PaletteBinding $palette = null): MergedFigure
+    public function merged(array $materials, float $armPitch = 0.0, ?float $elbowBend = null, ?PaletteBinding $palette = null, bool $skinned = false): MergedFigure
     {
-        return $this->mergeRequest($materials, $armPitch, $elbowBend, $palette)->run();
+        return $this->mergeRequest($materials, $armPitch, $elbowBend, $palette, $skinned)->run();
     }
 }
