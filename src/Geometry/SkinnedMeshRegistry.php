@@ -240,6 +240,12 @@ final class SkinnedMeshRegistry
         return isset(self::$meshes[$id]) || isset(self::$packed[$id]);
     }
 
+    /** Whether any skinned mesh is registered (plain or packed). */
+    public static function any(): bool
+    {
+        return self::$meshes !== [] || self::$packed !== [];
+    }
+
     /** Bumped by every register(); the renderer re-uploads on a change. */
     public static function version(string $id): int
     {

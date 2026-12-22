@@ -6272,6 +6272,14 @@ Materials registered **after** `warmShaders()` (a game's `onInit`) change the au
   tess twins of tessellated materials, with `depthPrepass` the `#pz` twins of the base programs). Afterwards the first
   frame finds nothing to build. Nothing to do = no steps. Runs `warmShaders()` first when that has not happened
   (synchronous, not stepped). Returns the step count.
+- **GPU skinning programs** (`feat/warm-all-programs`): with `skinningAvailable()` and skinned meshes registered
+  (`SkinnedMeshRegistry::any()`), the warm also builds `default_skin`, `default_skin_mrt`, `shadow_skin` (one step
+  `default_skin`), the motion twin `default_skin_mrt_mv` (when the motion mesh program exists) and the skin twins of the frame
+  base variants (`default_skin@tier:nogrid`, Lite). Before, the first frame that drew a figure compiled them (measured
+  2026-12-22, cold private shader cache, D3D12 WARP: 5 compiles, 0.33 + 0.15 + 0.03 + 0.15 + 0.16 s, cache 57 -> 59 files; now 0
+  late compiles). `setWarmSkinnedPrograms(true)` for a game that registers figures after the loading screen, `false` to
+  keep them out (null = automatic). Programs of the temporal path (`default_mrt_mv` and its twins) are still built at the first
+  temporal frame, not by the warm. Test: `VioSkinnedWarmTest`.
 - **Abandoning the generator midway is safe:** a stepped rebuild sets `pendingRebuild`; the next `beginFrame()` /
   `render()` finishes it synchronously (with the slow-build warning), the next `warmMaterialPrograms()` plans it again.
   Nothing runs in a `finally`.
