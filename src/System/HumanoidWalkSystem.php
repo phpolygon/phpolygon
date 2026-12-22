@@ -419,7 +419,8 @@ class HumanoidWalkSystem extends AbstractSystem
             return;
         }
         // A skinned figure has no part entities for the limbs: its poses go to the sink the palette is built from.
-        $sink?->write($poses);
+        // Parts without a joint (contact shadow, the load, worn extras) are not part of the palette.
+        $sink?->write(array_diff_key($poses, [$this->groundPart => true, $this->loadPart => true, ...array_fill_keys($this->extraUpperBodyParts, true)]));
         $children = $this->children($world, $state, $root);
 
         foreach ($poses as $name => [$pos, $rot]) {

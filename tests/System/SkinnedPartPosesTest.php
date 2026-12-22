@@ -151,8 +151,8 @@ final class SkinnedPartPosesTest extends TestCase
         self::assertNull(self::sink($world, $a)->cacheKey);
         $palettes->update($world, 0.1);
         $before = $palettes->builds();
-        (new HumanoidWalkSystem())->update($world, 0.0);
-        $palettes->update($world, 0.0);
+        (new HumanoidWalkSystem())->update($world, 0.1);
+        $palettes->update($world, 0.1);
         self::assertGreaterThan($before, $palettes->builds());
     }
 
@@ -166,5 +166,25 @@ final class SkinnedPartPosesTest extends TestCase
         $world->attachComponent($a, $look);
         (new HumanoidSocialRigSystem())->update($world, 0.1);
         self::assertNull(self::sink($world, $a)->cacheKey);
+    }
+
+    public function testAStandingHaulerDoesNotRebuildAnUnchangedPalette(): void
+    {
+        $spec = new HumanoidSpec();
+        [$world, [$a, $b]] = self::twoWalkers();
+        $world->getComponent($a, NavMeshAgent::class)->currentVelocity = new Vec3(0.0, 0.0, 0.0);
+        $world->getComponent($b, NavMeshAgent::class)->currentVelocity = new Vec3(0.0, 0.0, 0.0);
+        $world->attachComponent($a, \PHPolygon\Component\HumanoidHaul::carry(new Vec3(0.3, 0.3, 0.3), new Vec3(0.0, 1.0, 0.3)));
+        $walk = new HumanoidWalkSystem(ground: static fn (float $x, float $z, float $maxY): float => 0.0, groundPartLift: 0.02);
+        $palettes = new SkinnedPartPoseSystem($spec, FigureSkin::forSpec($spec), HumanoidRig::forSpec($spec));
+
+        $walk->update($world, 0.1);
+        $palettes->update($world, 0.1);
+        $built = $palettes->builds();
+        self::assertGreaterThan(0, $built);
+
+        $walk->update($world, 0.1);
+        $palettes->update($world, 0.1);
+        self::assertSame($built, $palettes->builds(), 'the same pose again is no new palette');
     }
 }
