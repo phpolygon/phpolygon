@@ -6891,6 +6891,13 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
                     }
                 });
             }
+            // The cut-out shadow twin (hair cards): built from the shadow sources alone, so it has no grid-less or
+            // Lite variant. Without it the first shadow pass with a cut-out caster compiled it inside the frame.
+            $add('shadow_skin_cutout', function (): void {
+                if ($this->ensureSkinPrograms()) {
+                    $this->ensureSkinCutoutShadow();
+                }
+            });
             $skinBases = [];
             if ($this->gridlessPossible()) {
                 $skinBases[] = ProcModeShaderRegistry::NOGRID_VARIANT;

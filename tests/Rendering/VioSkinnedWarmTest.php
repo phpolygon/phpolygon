@@ -179,6 +179,42 @@ final class VioSkinnedWarmTest extends TestCase
         self::assertSame([], iterator_to_array($r->warmMaterialPrograms(), false), 'and nothing is left to warm');
     }
 
+    public function testTheCutOutShadowProgramIsWarmAndTheFirstHairFrameBuildsNothing(): void
+    {
+        self::registerFigure();
+        $r = $this->renderer();
+        // A hair card: alpha-cut albedo texture on a skinned caster, which the shadow pass draws with shadow_skin_cutout.
+        $tex = vio_texture($this->ctx, ['data' => "\xFF\xFF\xFF\x00\xFF\xFF\xFF\xFF", 'width' => 2, 'height' => 1, 'filter' => VIO_FILTER_NEAREST]);
+        self::assertNotFalse($tex);
+        $r->registerGpuTexture('half', $tex);
+        MaterialRegistry::register('cut', new Material(albedo: new Color(0.2, 0.8, 0.2), useEnvironmentMap: false, albedoTexture: 'half', alphaCutoff: 0.5, twoSided: true));
+
+        foreach ($r->warmMaterialPrograms() as $_) {
+        }
+        $warm = self::compiled($r);
+        self::assertContains('shadow_skin_cutout', $warm, 'the cut-out shadow program is built by the warm-up');
+
+        $list = new RenderCommandList();
+        $list->add(new SetCamera(
+            Mat4::lookAt(new Vec3(0.0, 2.0, 6.0), new Vec3(0.0, -0.3, 0.0), new Vec3(0.0, 1.0, 0.0)),
+            Mat4::perspective(0.8, 1.0, 0.1, 50.0),
+        ));
+        $list->add(new SetAmbientLight(new Color(1.0, 1.0, 1.0), 0.3));
+        $list->add(new SetDirectionalLight(new Vec3(0.3, -1.0, -0.2), new Color(1.0, 1.0, 1.0), 2.0));
+        $list->add(new DrawMesh('ground', 'g', Mat4::translation(0.0, -1.5, 0.0)));
+        foreach (self::figureDraws() as $d) {
+            $list->add(new DrawSkinnedMesh($d->meshId, 'cut', $d->models, $d->palettes));
+        }
+        $r->renderToImage($list, self::SIZE, self::SIZE, new Color(0.0, 0.0, 0.0));
+        // The colour programs of a cut-out material (`default_skin@...+cutout`) are not part of this warm-up;
+        // the shadow program of the caster is.
+        self::assertSame([], array_values(array_filter(
+            array_diff(self::compiled($r), $warm),
+            static fn(string $id): bool => str_starts_with($id, 'shadow'),
+        )), 'the first frame with a cut-out caster compiles no shadow program');
+        self::assertSame(1, count(array_keys(self::compiled($r), 'shadow_skin_cutout', true)), 'built once');
+    }
+
     public function testTheTemporalMotionTwinIsWarmToo(): void
     {
         self::registerFigure();
