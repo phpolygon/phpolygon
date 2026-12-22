@@ -167,7 +167,8 @@ final class HumanoidLayout
 
     /**
      * The parts a figure wears, with materials. A part whose role has no entry is
-     * left out (no cap, no ground part).
+     * left out (no cap, no ground part). Skin forearms and hands take the material of
+     * {@see FigurePart::FOREARM} / {@see FigurePart::HAND} when the caller gives one (sleeves, gloves).
      *
      * @param array<string, string> $materials role => material id
      * @return list<FigurePart>
@@ -176,12 +177,23 @@ final class HumanoidLayout
     {
         $parts = [];
         foreach ($this->geometry($armPitch, $elbowBend, $registerMeshes) as $part) {
-            if (isset($materials[$part->role])) {
-                $parts[] = $part->withMaterial($materials[$part->role]);
+            $material = ($part->role === FigurePart::SKIN ? $materials[self::limbRole($part->name)] ?? null : null) ?? $materials[$part->role] ?? null;
+            if ($material !== null) {
+                $parts[] = $part->withMaterial($material);
             }
         }
 
         return $parts;
+    }
+
+    /** The override role of a skin part: forearms and hands have one, everything else none (an unmatched key). */
+    private static function limbRole(string $name): string
+    {
+        return match (true) {
+            str_starts_with($name, 'Forearm_') => FigurePart::FOREARM,
+            str_starts_with($name, 'Hand_') => FigurePart::HAND,
+            default => '',
+        };
     }
 
     /**
