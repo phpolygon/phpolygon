@@ -24,9 +24,10 @@ final class SpatialIndex
     public const float CELL_SIZE = 32.0;
 
     /**
-     * Bumped on every register()/remove() (register() calls remove() first,
-     * so one call can bump it twice - the magnitude never matters, only
-     * whether it changed). Lets VisibilityService memoize a frame's
+     * Bumped on every register()/remove() that changes the index (a register()
+     * of an entry identical to the one held leaves it alone; a replacing one
+     * can bump it twice - the magnitude never matters, only whether it
+     * changed). Lets VisibilityService memoize a frame's
      * classification: if the camera/light and this version are both
      * unchanged since the last beginFrame() call, nothing in the index could
      * have moved either, so reclassifying would just repeat the same work -
