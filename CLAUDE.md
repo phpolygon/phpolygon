@@ -199,6 +199,7 @@ this table existed in the tree when the index was written; keep a row correct wh
 | game loop, window, fixed timestep, clock, crash guard, Spielschleife, Fenster | `Runtime\GameLoop`, `Runtime\VioWindow`, `Runtime\Window`, `Runtime\Clock`, `Runtime\CrashGuard`, `Runtime\Heartbeat`, `Engine` | "Window"; "Headless mode" | `GameLoopPipelinedTest`, `WindowTest`, `HeadlessEngineTest` |
 | profiling, frame spikes, performance, logging, Leistungsmessung, Protokoll | `Runtime\PerfProfiler`, `Runtime\FrameSpikeRecorder`, `Runtime\HardwareProfiler`, `Log\Log`, `Log\LogFile` | "Performance profiling"; "Frame spike recorder"; "Engine log" | `PerfProfilerTest`, `FrameSpikeRecorderTest`, `LogTest` |
 | splash, loading screen, warm-up, shader precompile, Ladebildschirm, Vorwärmen | `Runtime\LoadingSequence`, `Runtime\Warmup\WarmupRunner`, `Branding\CodeStreamStudioSplash` | "Splash screen"; "Loading screens of a game"; "Warm-up tasks" | `LoadingSequenceTest`, `WarmupRunnerTest`, `CodeStreamStudioSplashTest` |
+| first frame, first-frame hitch, dry run, scene warm-up, shadow warm-up, visibility warm-up, erster Frame, Szene vorwärmen | `Engine`, `Rendering\VioRenderer3D`, `System\Renderer3DSystem`, `System\Camera3DSystem`, `Visibility\VisibilityService` | "Material programs, stepped (`warmMaterialPrograms()`)" > Scene first frame | `VioSceneWarmTest`, `Renderer3DSystemDryRunTest`, `Camera3DSystemDryRunTest`, `EngineWarmFirstFrameTest` |
 | build, package, PHAR, icons, release assets, Build, Paketierung | `Build\GameBuilder`, `Build\PharBuilder`, `Build\PlatformPackager`, `Build\BuildConfig`, `Icon\WindowIconSet` | "Build system" | `BuildConfigTest`, `PharBuilderTest`, `PlatformPackagerTest` |
 | testing, visual regression, screenshots, scripted input, Tests, Bildvergleich | `Testing\GameTestCase`, `Testing\VisualTestCase`, `Testing\ScreenshotComparer`, `Testing\ScriptedInput` | "Testing and visual regression testing" | `GameTestCaseSelfTest`, `ScreenshotComparerTest`, `ScriptedInputTest` |
 | editor export, prototype export, component schema | `Prototype\PrototypeExporter`, `Prototype\ComponentSchemaGenerator`, `Scene\PrefabRegistry` | no section | `PrototypeExporterTest`, `ComponentSchemaGeneratorTest` |
@@ -6289,6 +6290,41 @@ Materials registered **after** `warmShaders()` (a game's `onInit`) change the au
   that skips the splash calls it itself, after `warmShaders()` (otherwise `warmShaders()` runs unstepped inside the first step).
 - **Limit:** events are pumped between programs, never inside one `vio_shader()` call. The stepped API gives
   progress, pumping between programs and no second compile, not an interruptible compile.
+- **Scene first frame** (`feat/warm-shadow-first-frame`): `Engine::warmFirstFrame(): bool` runs the first frame of the scene that is loaded
+  now once, unseen, so a loading screen pays for it: the visibility structure (`VisibilityService` index of every entity,
+  first `syncFromWorld()`/classification) and the 3D renderer's first shadow pass (shadow map targets, caster uploads,
+  pipelines). Call it AFTER the scene is built and after `warmMaterialPrograms()` is done, from the update step or a loading
+  step, never inside a render callback. How: every system's `render()` runs once inside `warmRender()` (2D redirected into
+  a private target), `Renderer3DSystem::beginDryRun()` makes the 3D system keep its built command list instead of submitting
+  it, and `finishDryRun()` hands it to `VioRenderer3D::warmScene($list, ?$w, ?$h)`, a `renderToImage()`-style frame into a private
+  target with no read-back: no temporal path (no TAA history), animation clock and frame timer put back, and nothing
+  presented (the frame is opened with `vio_begin($ctx, ['present' => false])`; without `VIO_FEATURE_EXPLICIT_PRESENT` the
+  target stays bound at `vio_end`, which php-vio's legacy rule treats as no present; `vio_end` of an unbound frame would
+  put the cleared back buffer on the screen, covered by `testTheDryRunPresentsNothingToTheSwapchain`). A `Camera3DSystem`
+  keeps its `CameraCutDetector` state across the dry run (`beginDryRun()`/`endDryRun()`), so the first real frame still
+  reports its camera cut for the temporal passes (`Camera3DSystemDryRunTest`). Returns false (does nothing, and runs no
+  `render()`) headless, without the Vio 3D renderer or a `Renderer3DSystem`, while `deferProgramRefresh(true)` is set (the
+  renderer draws nothing then), or with an empty list. Caveat: all systems' `render()` run one extra time, so a render
+  system with effects beyond drawing sees it. Engine-free use: `$sys->beginDryRun(); $world->render(); $sys->finishDryRun();`
+  (the camera system must be in the world or the list has no `SetCamera` and the shadow pass is skipped; also call the
+  camera system's `beginDryRun()`/`endDryRun()`). What it does NOT warm: the colour path of the real window (offscreen scene
+  target, MRT, post chain, TAA/temporal programs and targets) - the dry run is a `renderToImage()`-style frame. Tests:
+  `VioSceneWarmTest` (pixel identity of a warmed vs a cold first frame, shadow stats, clock restored, not presented,
+  deferral refusal, system dry run with a Vio renderer), `Renderer3DSystemDryRunTest` (spy renderer, runs in CI),
+  `Camera3DSystemDryRunTest`, `EngineWarmFirstFrameTest` (headless no-op, no system rendered).
+- **Measured 2026-12-22**, RTX 2080 (D3D12, `headless_hardware` / the engine's default device; the unit tests above ran on the
+  adapter `VioTestContext` picks), warm disk shader cache, first run of each pair discarded, 4 interleaved runs, medians; scene: 3000
+  mesh entities, 40 skinned figures (half cut-out), one sun, Medium shadows. Engine-free World probe at 1280x720: first frame 420 ms
+  before (`visibility.begin_frame` 55 ms, `render3d.shadow.draw` 14.4 ms, `vio_submit` 317 ms of first-use work); with
+  `shadow_skin_cutout` warm: shadow draw 4.7 ms; with the dry run before the frame: frame 0 = 47.6 ms (visibility 1.6, shadow draw 0.3,
+  submit 16.3), steady 21.6-23 ms, the dry run itself 379-391 ms. **Through the real Engine loop** (offscreen, TAA on, same scene
+  without cut-out): `visibility.begin_frame` of frame 0 51-55 ms -> 1.7 ms, `render3d.shadow.draw` 3.5-4.4 ms -> 0.25-0.3 ms, the dry run
+  124-129 ms; `render3d.vio_submit` of the first real frame stays 750-810 ms with and without the warm (first use of the offscreen
+  scene target, TAA and post chain, not warmed) and `render3d.flush` of frame 1 stays 31-39 ms. The 15.7 ms (warm cache) / 45 ms (cold) of
+  `shadow_skin_cutout` were measured by a game in its first mission frame the same day; the probe's 14.4 -> 4.7 ms is the same effect.
+  Cold shader cache was not measured here.
+- **`shadow_skin_cutout`** is part of the skinning warm above (no grid-less or Lite twin exists). The colour programs of a
+  skinned cut-out material (`default_skin@<variant>+cutout`, `default_skin_mrt@...`) are still built by the first frame that draws one.
 - `beginFrame()` behaves as before for a game that never calls it, but when the refresh it does takes over 0.5 s
   (`SLOW_PROGRAM_BUILD_MS`) it writes a warning with the time to STDERR and the engine log.
 - `shaderCompileTimings()`: every `compileShader()` / tessellation compile as `[program id, ms]` in compile order

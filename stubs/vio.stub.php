@@ -208,7 +208,11 @@ function vio_create(string $backend, array $config): VioContext|false {}
 
 function vio_destroy(VioContext $ctx): void {}
 
-function vio_begin(VioContext $ctx): void {}
+/**
+ * @param array{present?: bool, window?: VioWindow|null} $options 'present' => false: a frame that only renders into
+ *                                                                targets (VIO_FEATURE_EXPLICIT_PRESENT)
+ */
+function vio_begin(VioContext $ctx, array $options = []): void {}
 
 function vio_end(VioContext $ctx): void {}
 

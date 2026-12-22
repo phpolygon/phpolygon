@@ -4310,6 +4310,12 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
 
     private bool $programRefreshDeferred = false;
 
+    /** Whether {@see deferProgramRefresh()} is set: frames draw no 3D meshes, so {@see warmScene()} refuses. */
+    public function programRefreshDeferred(): bool
+    {
+        return $this->programRefreshDeferred;
+    }
+
     /**
      * For frames that have to be real although the game deferred its programs (the
      * first-launch calibration times them): compiles what is missing, one program per
@@ -4530,6 +4536,60 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             return '';
         }
 
+        $this->drawListInto($rt, $commandList, $width, $height, $clear);
+
+        // Read the OFFSCREEN target, not the swapchain: the scene was drawn into
+        // $rt. vio_read_render_target returns top-down RGBA8 on every backend.
+        $rgba = vio_read_render_target($rt);
+        return $rgba === false ? '' : $rgba;
+    }
+
+    /**
+     * Dry-run a scene's first frame into a private target nobody sees: its shadow pass (shadow map targets,
+     * caster mesh uploads, shadow pipelines), mesh and texture uploads and first-use state are built here,
+     * behind a loading screen, instead of in the first visible frame. Nothing is presented and no pixels are read back.
+     *
+     * Call it with no frame open (from the update step or a loading step, not from inside a render callback), after
+     * {@see warmMaterialPrograms()} and with the scene's commands, e.g. through {@see \PHPolygon\System\Renderer3DSystem::finishDryRun()}
+     * or {@see \PHPolygon\Engine::warmFirstFrame()}. The frame runs like {@see renderToImage()}'s: no temporal
+     * path (no TAA history, no motion vectors), and the animation clock and the frame timer are put back, so the
+     * next real frame is the one it would have been. Returns false when it did nothing: program refresh deferred
+     * ({@see deferProgramRefresh()}), no render target, or no command list to draw.
+     *
+     * $width/$height default to the renderer's current size.
+     */
+    public function warmScene(RenderCommandList $commandList, ?int $width = null, ?int $height = null): bool
+    {
+        if ($this->programRefreshDeferred || $commandList->getCommands() === []) {
+            return false;
+        }
+        $width = max(1, $width ?? $this->width);
+        $height = max(1, $height ?? $this->height);
+        $rt = vio_render_target($this->ctx, ['width' => $width, 'height' => $height]);
+        if ($rt === false) {
+            return false;
+        }
+        $time = $this->globalTime;
+        $frameTime = $this->frameTimeMs;
+        $frameStart = $this->lastFrameStart;
+        try {
+            $this->drawListInto($rt, $commandList, $width, $height, new Color(0.0, 0.0, 0.0), false);
+        } finally {
+            $this->globalTime = $time;
+            $this->frameTimeMs = $frameTime;
+            $this->lastFrameStart = $frameStart;
+        }
+
+        return true;
+    }
+
+    /**
+     * One frame of $commandList into $rt, the way {@see renderToImage()} runs it (see there for the call order).
+     * With $present false nothing reaches the swapchain: vio_end would present the (cleared) back buffer of a
+     * window otherwise, a black frame over the loading screen.
+     */
+    private function drawListInto(\VioRenderTarget $rt, RenderCommandList $commandList, int $width, int $height, ?Color $clear, bool $present = true): void
+    {
         // Clear colour must be set before vio_begin() opens the render pass.
         if ($clear !== null) {
             vio_clear($this->ctx, $clear->r, $clear->g, $clear->b, $clear->a);
@@ -4539,7 +4599,9 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         $this->externalSceneTarget = $rt;
         try {
             $this->beginFrame();
-            vio_begin($this->ctx);
+            // Explicit no-present where php-vio has it; else the legacy rule: a target still bound at vio_end skips the present.
+            $explicit = !$present && defined('VIO_FEATURE_EXPLICIT_PRESENT') && vio_supports_feature($this->ctx, (int) constant('VIO_FEATURE_EXPLICIT_PRESENT'));
+            $explicit ? vio_begin($this->ctx, ['present' => false]) : vio_begin($this->ctx);
             vio_bind_render_target($this->ctx, $rt);
             // Clear the bound target itself: in-frame vio_clear is eager on every
             // backend (the pre-begin call above only covered the swapchain).
@@ -4549,17 +4611,14 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             vio_viewport($this->ctx, 0, 0, $width, $height);
             $this->render($commandList);
             $this->endFrame();
-            vio_unbind_render_target($this->ctx);
+            if ($present || $explicit) {
+                vio_unbind_render_target($this->ctx);
+            }
             vio_end($this->ctx);
         } finally {
             $this->renderingToImage = false;
             $this->externalSceneTarget = null;
         }
-
-        // Read the OFFSCREEN target, not the swapchain: the scene was drawn into
-        // $rt. vio_read_render_target returns top-down RGBA8 on every backend.
-        $rgba = vio_read_render_target($rt);
-        return $rgba === false ? '' : $rgba;
     }
 
     /**
@@ -6891,6 +6950,13 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
                     }
                 });
             }
+            // The cut-out shadow twin (hair cards): built from the shadow sources alone, so it has no grid-less or
+            // Lite variant. Without it the first shadow pass with a cut-out caster compiled it inside the frame.
+            $add('shadow_skin_cutout', function (): void {
+                if ($this->ensureSkinPrograms()) {
+                    $this->ensureSkinCutoutShadow();
+                }
+            });
             $skinBases = [];
             if ($this->gridlessPossible()) {
                 $skinBases[] = ProcModeShaderRegistry::NOGRID_VARIANT;
