@@ -139,10 +139,24 @@ final class SpatialIndex
         EntryKind $kind = EntryKind::Entity,
         ?int $owner = null,
     ): void {
+        $cellKey = self::cellKeyFor($x, $z);
+        $old = $this->entries[$handle] ?? null;
+        if ($old !== null
+            && $old['x'] === $x && $old['y'] === $y && $old['z'] === $z && $old['radius'] === $radius
+            && $old['kind'] === $kind && $old['owner'] === $owner && $old['castsShadow'] === $castsShadow
+            && $old['unbounded'] === $unbounded && $old['alwaysVisible'] === $alwaysVisible
+        ) {
+            // Nothing changed (a moved list also carries entities whose bounds did not):
+            // the index stays as it is, so the memo of the frame stays valid.
+            return;
+        }
+        if ($old !== null && $old['cellKey'] === $cellKey && !$unbounded && !$alwaysVisible && !$old['unbounded'] && !$old['alwaysVisible']) {
+            $this->moveWithinCell($handle, $old, $cellKey, $x, $y, $z, $radius, $castsShadow, $kind, $owner);
+            return;
+        }
         $this->remove($handle);
         $this->version++;
 
-        $cellKey = self::cellKeyFor($x, $z);
         $this->entries[$handle] = [
             'kind' => $kind,
             'owner' => $owner,
@@ -327,6 +341,40 @@ final class SpatialIndex
             }
         }
         return [$inside, $intersected];
+    }
+
+    /**
+     * A bounded handle that stays in its cell: what remove() + register() would leave behind,
+     * without scanning the cell for the bounds the old entry may have defined. The handle goes
+     * to the end of the cell, as it would after the remove.
+     *
+     * @param array{kind: EntryKind, owner: ?int, cellKey: string, x: float, y: float, z: float, radius: float, unbounded: bool, alwaysVisible: bool, castsShadow: bool} $old
+     */
+    private function moveWithinCell(int $handle, array $old, string $cellKey, float $x, float $y, float $z, float $radius, bool $castsShadow, EntryKind $kind, ?int $owner): void
+    {
+        $this->version++;
+        $this->entries[$handle] = [
+            'kind' => $kind,
+            'owner' => $owner,
+            'cellKey' => $cellKey,
+            'x' => $x,
+            'y' => $y,
+            'z' => $z,
+            'radius' => $radius,
+            'unbounded' => false,
+            'alwaysVisible' => false,
+            'castsShadow' => $castsShadow,
+        ];
+        unset($this->cells[$cellKey][$handle]);
+        $this->cells[$cellKey][$handle] = true;
+
+        $b = $this->cellBounds[$cellKey];
+        // Only an old entry sitting on an edge of the bounds can shrink them.
+        if ($old['y'] - $old['radius'] <= $b['loY'] || $old['y'] + $old['radius'] >= $b['hiY'] || $old['radius'] >= $b['maxRadius']) {
+            $this->rebuildCellBounds($cellKey);
+            return;
+        }
+        $this->growCellBounds($cellKey, $y, $radius);
     }
 
     private function growCellBounds(string $cellKey, float $y, float $radius): void
