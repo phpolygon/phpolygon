@@ -26,6 +26,13 @@ class SkinnedPartPoses extends AbstractComponent
     /** True while `$parts` changed since the palette was last built. */
     public bool $dirty = false;
 
+    /**
+     * Names the pose when it is a pure function of a quantised stride (the walk system's own output and nothing
+     * else): figures with the same key have the same palette, so {@see \PHPolygon\System\SkinnedPartPoseSystem}
+     * builds it once. Null when anything else shaped the pose (grips, head turns, gestures).
+     */
+    public ?string $cacheKey = null;
+
     /** @param array<string, array{0: Vec3, 1: Quaternion}> $poses */
     public function write(array $poses): void
     {

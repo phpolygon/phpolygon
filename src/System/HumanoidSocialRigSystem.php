@@ -112,7 +112,7 @@ class HumanoidSocialRigSystem extends AbstractSystem
             $state['handOn'] = false;
         }
         $this->apply($state['parts'], $poses);
-        $world->tryGetComponent($id, SkinnedPartPoses::class)?->write($poses);
+        self::writeSink($world, $id, $poses);
         $this->figures[$id] = $state;
     }
 
@@ -125,7 +125,7 @@ class HumanoidSocialRigSystem extends AbstractSystem
         }
         $poses = ($state['headOn'] ? $this->rig->headRest() : []) + ($state['handOn'] ? $this->rig->handRest() : []);
         $this->apply($state['parts'], $poses);
-        $world->tryGetComponent($id, SkinnedPartPoses::class)?->write($poses);
+        self::writeSink($world, $id, $poses);
     }
     /**
      * @param array<string, Transform3D> $parts
@@ -138,6 +138,16 @@ class HumanoidSocialRigSystem extends AbstractSystem
                 $parts[$name]->position = $position;
                 $parts[$name]->rotation = $rotation;
             }
+        }
+    }
+
+    /** @param array<string, array{0: Vec3, 1: Quaternion}> $poses */
+    private static function writeSink(World $world, int $id, array $poses): void
+    {
+        $sink = $world->tryGetComponent($id, SkinnedPartPoses::class);
+        if ($sink instanceof SkinnedPartPoses && $poses !== []) {
+            $sink->write($poses);
+            $sink->cacheKey = null; // the pose is no longer the plain stride
         }
     }
 

@@ -102,4 +102,69 @@ final class SkinnedPartPosesTest extends TestCase
         $palettes->update($world, 0.1);
         self::assertNotSame($first, $renderer->palette(), 'a later stride gives another palette');
     }
+
+    /** @return array{0: World, 1: list<int>} two skinned walkers whose stride phases differ by less than one cache step */
+    private static function twoWalkers(): array
+    {
+        $builder = new SceneBuilder();
+        foreach (['A', 'B'] as $name) {
+            $agent = new NavMeshAgent();
+            $agent->currentVelocity = new Vec3(1.2, 0.0, 0.0);
+            $builder->entity($name)
+                ->with(new Transform3D(position: new Vec3(0.0, 0.4, 0.0)))
+                ->with($agent)
+                ->with(new HumanoidWalker())
+                ->with(new SkinnedMeshRenderer('figure', 'mat'))
+                ->with(new SkinnedPartPoses());
+        }
+        $world = new World();
+        $ids = $builder->materialize($world);
+
+        return [$world, [$ids['A'], $ids['B']]];
+    }
+
+    public function testFiguresInTheSameStrideStepShareOnePalette(): void
+    {
+        $spec = new HumanoidSpec();
+        [$world, [$a, $b]] = self::twoWalkers();
+        $world->getComponent($a, HumanoidWalker::class)->phase = 1.001;
+        $world->getComponent($b, HumanoidWalker::class)->phase = 1.003;
+        $palettes = new SkinnedPartPoseSystem($spec, FigureSkin::forSpec($spec), HumanoidRig::forSpec($spec));
+
+        (new HumanoidWalkSystem())->update($world, 0.0001);
+        $palettes->update($world, 0.0001);
+
+        $first = $world->getComponent($a, SkinnedMeshRenderer::class)->palette();
+        self::assertNotNull($first);
+        self::assertSame($first, $world->getComponent($b, SkinnedMeshRenderer::class)->palette());
+        self::assertSame(1, $palettes->builds(), 'the second figure took the cached palette');
+    }
+
+    public function testAHaulingFigureIsNeverServedFromTheCache(): void
+    {
+        $spec = new HumanoidSpec();
+        [$world, [$a]] = self::twoWalkers();
+        $world->attachComponent($a, \PHPolygon\Component\HumanoidHaul::carry(new Vec3(0.3, 0.3, 0.3), new Vec3(0.0, 1.0, 0.3)));
+        $palettes = new SkinnedPartPoseSystem($spec, FigureSkin::forSpec($spec), HumanoidRig::forSpec($spec));
+
+        (new HumanoidWalkSystem())->update($world, 0.1);
+        self::assertNull(self::sink($world, $a)->cacheKey);
+        $palettes->update($world, 0.1);
+        $before = $palettes->builds();
+        (new HumanoidWalkSystem())->update($world, 0.0);
+        $palettes->update($world, 0.0);
+        self::assertGreaterThan($before, $palettes->builds());
+    }
+
+    public function testASocialPoseDropsTheCacheKey(): void
+    {
+        [$world, [$a]] = self::twoWalkers();
+        (new HumanoidWalkSystem())->update($world, 0.1);
+        self::assertNotNull(self::sink($world, $a)->cacheKey);
+        $look = new IdleLook(1);
+        $look->headYaw = 0.4;
+        $world->attachComponent($a, $look);
+        (new HumanoidSocialRigSystem())->update($world, 0.1);
+        self::assertNull(self::sink($world, $a)->cacheKey);
+    }
 }

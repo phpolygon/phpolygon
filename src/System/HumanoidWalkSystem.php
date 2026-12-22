@@ -62,7 +62,14 @@ class HumanoidWalkSystem extends AbstractSystem
         'Arm_0', 'Arm_1', 'Forearm_0', 'Forearm_1', 'Hand_0', 'Hand_1',
     ];
 
+    /** Stride steps per cycle and amplitude steps of a skinned figure ({@see stridePose()}). */
+    private const int PHASE_STEPS = 32;
+    private const int AMPLITUDE_STEPS = 8;
+
     private readonly HumanoidGait $gait;
+
+    /** @var array<string, array<string, array{0: Vec3, 1: Quaternion}>> gait poses by stride step */
+    private array $stridePoses = [];
 
     /** @var (\Closure(float, float, float): ?float)|null */
     private ?\Closure $ground;
@@ -155,18 +162,21 @@ class HumanoidWalkSystem extends AbstractSystem
 
             $state = $this->state[$root] ??= new FigureFooting();
             $poses = [];
+            $sink = $entity->tryGet(SkinnedPartPoses::class);
+            // A skinned figure's stride is quantised, so figures in the same step share one pose and one palette.
+            $quantise = $sink instanceof SkinnedPartPoses && $haul === null;
+            $key = null;
+            $released = false;
             if ($moving) {
                 $root->rotation = Quaternion::fromEuler(0.0, atan2($vx, $vz), 0.0);
                 $walker->phase += $speed * $dt * ($this->gait->strideRate() ?? $walker->strideRate);
                 $walker->amplitude = min($speed / $walker->walkSpeed, 1.0);
-                $poses = $this->gait->pose($walker->phase, $walker->amplitude);
+                $poses = $this->stridePose($walker->phase, $walker->amplitude, $quantise, $key);
                 $state->pose = $poses;
             } elseif ($settling) {
                 // Stopped: the stride dies out instead of freezing mid-step, ending in the exact stand pose.
                 $walker->amplitude = $walker->settleSeconds > 0.0 ? max(0.0, $walker->amplitude - $dt / $walker->settleSeconds) : 0.0;
-                $poses = $walker->amplitude > 0.0
-                    ? $this->gait->pose($walker->phase, $walker->amplitude)
-                    : $this->gait->pose(0.0, 0.0);
+                $poses = $this->stridePose($walker->phase, $walker->amplitude, $quantise, $key);
                 $state->pose = $poses;
             }
 
@@ -184,9 +194,13 @@ class HumanoidWalkSystem extends AbstractSystem
                 $poses = $this->haul($world, $state, $root, $haul, $bob ?? 0.0, $poses);
             } elseif (isset($this->held[$root])) {
                 $poses = $this->letGo($state, $root, $poses);
+                $released = true;
             }
 
-            $this->apply($world, $state, $root, $poses, $entity->tryGet(SkinnedPartPoses::class));
+            if ($sink instanceof SkinnedPartPoses && $poses !== []) {
+                $sink->cacheKey = $haul === null && !$released ? $key : null;
+            }
+            $this->apply($world, $state, $root, $poses, $sink instanceof SkinnedPartPoses ? $sink : null);
         }
     }
 
@@ -372,6 +386,30 @@ class HumanoidWalkSystem extends AbstractSystem
         $state->gradient = [$p->x, $p->z, $gx, $gz];
 
         return [$gx, $gz];
+    }
+
+    /**
+     * The gait's limb poses. With `$quantise` the phase snaps to {@see PHASE_STEPS} steps per cycle and the amplitude to
+     * {@see AMPLITUDE_STEPS}, the poses are cached per step and `$key` names the step.
+     *
+     * @return array<string, array{0: Vec3, 1: Quaternion}>
+     */
+    private function stridePose(float $phase, float $amplitude, bool $quantise, ?string &$key): array
+    {
+        if (!$quantise) {
+            return $amplitude > 0.0 ? $this->gait->pose($phase, $amplitude) : $this->gait->pose(0.0, 0.0);
+        }
+        if ($amplitude <= 0.0) {
+            $key = 'rest';
+
+            return $this->stridePoses[$key] ??= $this->gait->pose(0.0, 0.0);
+        }
+        $step = 2.0 * M_PI / self::PHASE_STEPS;
+        $q = (((int) round($phase / $step)) % self::PHASE_STEPS + self::PHASE_STEPS) % self::PHASE_STEPS;
+        $a = (int) round($amplitude * self::AMPLITUDE_STEPS);
+        $key = "{$q}:{$a}";
+
+        return $this->stridePoses[$key] ??= $this->gait->pose($q * $step, $a / self::AMPLITUDE_STEPS);
     }
 
     /** @param array<string, array{0: Vec3, 1: Quaternion}> $poses */

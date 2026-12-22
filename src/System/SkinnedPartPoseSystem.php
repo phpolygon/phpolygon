@@ -22,6 +22,11 @@ class SkinnedPartPoseSystem extends AbstractSystem
 {
     private readonly PartPosePalette $palette;
 
+    /** @var array<string, string> palette bytes by {@see SkinnedPartPoses::$cacheKey} */
+    private array $cache = [];
+
+    private int $builds = 0;
+
     public function __construct(HumanoidSpec $spec, FigureSkin $skin, PoseRig $rig)
     {
         $this->palette = new PartPosePalette($spec, $skin, $rig);
@@ -34,8 +39,29 @@ class SkinnedPartPoseSystem extends AbstractSystem
             if (!$poses->dirty) {
                 continue;
             }
-            $entity->get(SkinnedMeshRenderer::class)->setPalette($this->palette->palette($poses->parts));
+            $key = $poses->cacheKey;
+            if ($key === null) {
+                ++$this->builds;
+                $palette = $this->palette->palette($poses->parts);
+            } else {
+                $palette = $this->cache[$key] ??= $this->build($poses->parts);
+            }
+            $entity->get(SkinnedMeshRenderer::class)->setPalette($palette);
             $poses->dirty = false;
         }
+    }
+
+    /** How many palettes were built (cache hits are not counted). */
+    public function builds(): int
+    {
+        return $this->builds;
+    }
+
+    /** @param array<string, array{0: \PHPolygon\Math\Vec3, 1: \PHPolygon\Math\Quaternion}> $parts */
+    private function build(array $parts): string
+    {
+        ++$this->builds;
+
+        return $this->palette->palette($parts);
     }
 }
