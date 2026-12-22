@@ -883,11 +883,58 @@ final class VisibilityService
         foreach ($this->index->alwaysVisibleHandles() as $handle) {
             $visible[$handle] = true;
         }
+        if ($this->occlusion !== null) {
+            $this->classifyCellsWithOcclusion($insideCells, $intersectedCells, $eye, $fogFar, $visible);
+            PerfProfiler::end();
+            $this->visibleSet = $visible;
+            return;
+        }
+
+        // No occluder: the same tests as isCulledByFogOrOcclusion() and containsSphere(), written out so that
+        // a handle costs its own arithmetic and no method call, and the fog test is skipped (or the cell
+        // dropped) for a cell that lies wholly inside (outside) the fog distance.
+        $entries = $this->index->entryMap();
         foreach ($insideCells as $cellKey => $_) {
-            foreach ($this->index->handlesInCell($cellKey) as $handle) {
-                if ($fogFar !== null || $this->occlusion !== null) {
-                    $entry = $this->index->entry($handle);
-                    if ($entry !== null && $this->isCulledByFogOrOcclusion($entry, $eye, $fogFar)) {
+            $members = $this->index->cellMembers($cellKey);
+            $fog = $fogFar === null ? self::FOG_NONE : $this->fogModeOfCell($cellKey, $eye, $fogFar);
+            if ($fog === self::FOG_NONE) {
+                $visible += $members;
+            } elseif ($fog === self::FOG_TEST) {
+                foreach ($members as $handle => $_m) {
+                    $e = $entries[$handle];
+                    $dx = $e['x'] - $eye->x;
+                    $dy = $e['y'] - $eye->y;
+                    $dz = $e['z'] - $eye->z;
+                    if (sqrt($dx * $dx + $dy * $dy + $dz * $dz) - $e['radius'] > $fogFar) {
+                        continue;
+                    }
+                    $visible[$handle] = true;
+                }
+            }
+        }
+        PerfProfiler::end();
+        PerfProfiler::begin('visibility.view.intersected');
+        foreach ($intersectedCells as $cellKey => $_) {
+            $fog = $fogFar === null ? self::FOG_NONE : $this->fogModeOfCell($cellKey, $eye, $fogFar);
+            if ($fog === self::FOG_ALL) {
+                continue;
+            }
+            foreach ($this->index->cellMembers($cellKey) as $handle => $_m) {
+                $e = $entries[$handle];
+                $x = $e['x'];
+                $y = $e['y'];
+                $z = $e['z'];
+                $r = $e['radius'];
+                foreach ($planes as $p) {
+                    if ($p[0] * $x + $p[1] * $y + $p[2] * $z + $p[3] < -$r) {
+                        continue 2;
+                    }
+                }
+                if ($fog === self::FOG_TEST) {
+                    $dx = $x - $eye->x;
+                    $dy = $y - $eye->y;
+                    $dz = $z - $eye->z;
+                    if (sqrt($dx * $dx + $dy * $dy + $dz * $dz) - $r > $fogFar) {
                         continue;
                     }
                 }
@@ -895,11 +942,64 @@ final class VisibilityService
             }
         }
         PerfProfiler::end();
-        PerfProfiler::begin('visibility.view.intersected');
+        $this->visibleSet = $visible;
+    }
+
+    private const int FOG_NONE = 0;
+    private const int FOG_TEST = 1;
+    private const int FOG_ALL = 2;
+
+    /**
+     * What the fog distance means for the members of a cell: none of them is beyond it
+     * ({@see FOG_NONE}: the farthest point of the cell's box is nearer), all of them are
+     * ({@see FOG_ALL}: the nearest point, less the largest radius, is farther), or each has to be
+     * tested. The margins keep a rounding difference from ever deciding for a cell what the
+     * test of a single handle would have decided otherwise.
+     */
+    private function fogModeOfCell(string $cellKey, Vec3 $eye, float $fogFar): int
+    {
+        $c = $this->index->cellExtent($cellKey);
+        if ($c === null) {
+            return self::FOG_TEST;
+        }
+        $nx = max($c['minX'] - $eye->x, 0.0, $eye->x - $c['maxX']);
+        $ny = max($c['loY'] - $eye->y, 0.0, $eye->y - $c['hiY']);
+        $nz = max($c['minZ'] - $eye->z, 0.0, $eye->z - $c['maxZ']);
+        if (sqrt($nx * $nx + $ny * $ny + $nz * $nz) - $c['maxRadius'] > $fogFar + 1e-3) {
+            return self::FOG_ALL;
+        }
+        $fx = max(abs($c['minX'] - $eye->x), abs($c['maxX'] - $eye->x));
+        $fy = max(abs($c['loY'] - $eye->y), abs($c['hiY'] - $eye->y));
+        $fz = max(abs($c['minZ'] - $eye->z), abs($c['maxZ'] - $eye->z));
+        if (sqrt($fx * $fx + $fy * $fy + $fz * $fz) < $fogFar - 1e-3) {
+            return self::FOG_NONE;
+        }
+        return self::FOG_TEST;
+    }
+
+    /**
+     * The cell loops of {@see classifyView()} for a view with an occluder: every handle goes through
+     * {@see isCulledByFogOrOcclusion()}.
+     *
+     * @param array<string, true> $insideCells
+     * @param array<string, true> $intersectedCells
+     * @param array<int, true> $visible
+     */
+    private function classifyCellsWithOcclusion(array $insideCells, array $intersectedCells, Vec3 $eye, ?float $fogFar, array &$visible): void
+    {
+        foreach ($insideCells as $cellKey => $_) {
+            foreach ($this->index->handlesInCell($cellKey) as $handle) {
+                $entry = $this->index->entry($handle);
+                if ($entry !== null && $this->isCulledByFogOrOcclusion($entry, $eye, $fogFar)) {
+                    continue;
+                }
+                $visible[$handle] = true;
+            }
+        }
         foreach ($intersectedCells as $cellKey => $_) {
             foreach ($this->index->handlesInCell($cellKey) as $handle) {
                 $entry = $this->index->entry($handle);
-                if ($entry === null || !$this->currentVolume->containsSphere($entry['x'], $entry['y'], $entry['z'], $entry['radius'])) {
+                if ($entry === null || $this->currentVolume === null || !$this->currentVolume->containsSphere($entry['x'], $entry['y'], $entry['z'], $entry['radius'])) {
                     continue;
                 }
                 if ($this->isCulledByFogOrOcclusion($entry, $eye, $fogFar)) {
@@ -908,8 +1008,6 @@ final class VisibilityService
                 $visible[$handle] = true;
             }
         }
-        PerfProfiler::end();
-        $this->visibleSet = $visible;
     }
 
     /**
@@ -963,41 +1061,47 @@ final class VisibilityService
         $this->casterPlanes = $planes;
 
         [$insideCells, $intersectedCells] = $this->index->classify($planes);
+        // Written out for the many handles of a cell: no method call per handle. A handle is a caster
+        // when it is not drawn in the main pass anyway (no extra shadow-only draw needed), is an entity or
+        // chunk that casts, reaches the minimum radius, is not dormant - and, in a cell the volume only
+        // cuts, reaches the volume.
+        $visibleSet = $this->visibleSet;
+        $entries = $this->index->entryMap();
+        $minRadius = $this->minShadowCasterRadius;
+        $world = $this->boundWorld;
+        $checkDormant = $world !== null && $world->hasDormantEntities();
         $casters = [];
-        foreach ($insideCells as $cellKey => $_) {
-            foreach ($this->index->handlesInCell($cellKey) as $handle) {
-                $this->collectCasterIfEligible($handle, $casters);
-            }
-        }
-        foreach ($intersectedCells as $cellKey => $_) {
-            foreach ($this->index->handlesInCell($cellKey) as $handle) {
-                $entry = $this->index->entry($handle);
-                if ($entry !== null
-                    && !Frustum::sphereOutside($planes, $entry['x'], $entry['y'], $entry['z'], $entry['radius'])
-                ) {
-                    $this->collectCasterIfEligible($handle, $casters);
+        foreach ([[$insideCells, false], [$intersectedCells, true]] as [$cells, $cut]) {
+            foreach ($cells as $cellKey => $_) {
+                foreach ($this->index->cellMembers($cellKey) as $handle => $_m) {
+                    if (isset($visibleSet[$handle])) {
+                        continue;
+                    }
+                    $e = $entries[$handle];
+                    if (!$e['castsShadow'] || ($e['kind'] !== EntryKind::Entity && $e['kind'] !== EntryKind::Chunk)) {
+                        continue;
+                    }
+                    if ($minRadius > 0.0 && !$e['unbounded'] && $e['radius'] < $minRadius) {
+                        continue;
+                    }
+                    if ($cut) {
+                        $x = $e['x'];
+                        $y = $e['y'];
+                        $z = $e['z'];
+                        $r = $e['radius'];
+                        foreach ($planes as $p) {
+                            if ($p[0] * $x + $p[1] * $y + $p[2] * $z + $p[3] < -$r) {
+                                continue 2;
+                            }
+                        }
+                    }
+                    if ($checkDormant && $world->isDormant($handle)) {
+                        continue;
+                    }
+                    $casters[$handle] = true;
                 }
             }
         }
         $this->shadowOnlySet = $casters;
-    }
-
-    /** @param array<int, true> $casters */
-    private function collectCasterIfEligible(int $handle, array &$casters): void
-    {
-        if (isset($this->visibleSet[$handle])) {
-            return; // already drawn in the main pass - no extra shadow-only draw needed
-        }
-        $entry = $this->index->entry($handle);
-        if ($entry === null || ($entry['kind'] !== EntryKind::Entity && $entry['kind'] !== EntryKind::Chunk) || !$entry['castsShadow']) {
-            return;
-        }
-        if (!$entry['unbounded'] && $this->minShadowCasterRadius > 0.0 && $entry['radius'] < $this->minShadowCasterRadius) {
-            return;
-        }
-        if ($this->boundWorld !== null && $this->boundWorld->isDormant($handle)) {
-            return;
-        }
-        $casters[$handle] = true;
     }
 }

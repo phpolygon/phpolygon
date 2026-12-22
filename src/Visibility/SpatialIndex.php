@@ -94,6 +94,15 @@ final class SpatialIndex
     private array $cellCoords = [];
 
     /**
+     * Padded test box [lx, hx, ly, hy, lz, hz] per occupied cell, derived from $cellCoords and $cellBounds
+     * the first time classify() needs it and dropped whenever those bounds change, so a frame pays for the
+     * cells that changed, not for every cell.
+     *
+     * @var array<string, array{0: float, 1: float, 2: float, 3: float, 4: float, 5: float}>
+     */
+    private array $cellBox = [];
+
+    /**
      * Handles whose world extent isn't known (registered with $unbounded -
      * typically a mesh id not yet in MeshRegistry). Excluded from $cells /
      * $cellBounds entirely so they can never inflate a cell's test bounds;
@@ -229,7 +238,7 @@ final class SpatialIndex
         }
         unset($this->cells[$cellKey][$handle]);
         if ($this->cells[$cellKey] === []) {
-            unset($this->cells[$cellKey], $this->cellBounds[$cellKey], $this->cellCoords[$cellKey]);
+            unset($this->cells[$cellKey], $this->cellBounds[$cellKey], $this->cellCoords[$cellKey], $this->cellBox[$cellKey]);
             return;
         }
         // The removed entry may have been the one defining the cell's Y
@@ -303,15 +312,7 @@ final class SpatialIndex
         $inside = [];
         $intersected = [];
         foreach ($this->cells as $cellKey => $_) {
-            [$cx, $cz] = $this->cellCoords[$cellKey];
-            $bounds = $this->cellBounds[$cellKey];
-            $pad = $bounds['maxRadius'];
-            $lx = $cx * self::CELL_SIZE - $pad;
-            $hx = ($cx + 1) * self::CELL_SIZE + $pad;
-            $lz = $cz * self::CELL_SIZE - $pad;
-            $hz = ($cz + 1) * self::CELL_SIZE + $pad;
-            $ly = $bounds['loY'];
-            $hy = $bounds['hiY'];
+            [$lx, $hx, $ly, $hy, $lz, $hz] = $this->cellBox[$cellKey] ??= $this->buildCellBox($cellKey);
 
             $allInside = true;
             $outside = false;
@@ -341,6 +342,72 @@ final class SpatialIndex
             }
         }
         return [$inside, $intersected];
+    }
+
+    /** @return array{0: float, 1: float, 2: float, 3: float, 4: float, 5: float} [lx, hx, ly, hy, lz, hz] */
+    private function buildCellBox(string $cellKey): array
+    {
+        [$cx, $cz] = $this->cellCoords[$cellKey];
+        $bounds = $this->cellBounds[$cellKey];
+        $pad = $bounds['maxRadius'];
+        return [
+            $cx * self::CELL_SIZE - $pad,
+            ($cx + 1) * self::CELL_SIZE + $pad,
+            $bounds['loY'],
+            $bounds['hiY'],
+            $cz * self::CELL_SIZE - $pad,
+            ($cz + 1) * self::CELL_SIZE + $pad,
+        ];
+    }
+
+    /**
+     * The members of one cell as the index keeps them (handle => true), without the copy of
+     * {@see handlesInCell()}: for a classification loop that visits every handle of a cell.
+     *
+     * @return array<int, true>
+     */
+    public function cellMembers(string $cellKey): array
+    {
+        return $this->cells[$cellKey] ?? [];
+    }
+
+    /**
+     * Every entry by handle, as the index keeps them (not a copy until written to): for a loop
+     * that reads many entries and would otherwise pay a method call for each.
+     *
+     * @return array<int, array{
+     *     kind: EntryKind, owner: ?int, cellKey: string,
+     *     x: float, y: float, z: float, radius: float,
+     *     unbounded: bool, alwaysVisible: bool, castsShadow: bool,
+     * }>
+     */
+    public function entryMap(): array
+    {
+        return $this->entries;
+    }
+
+    /**
+     * The extent a cell's members can have: its XZ square, and the Y range of its members' spheres
+     * (centres lie within the square and between the Y bounds). Null for a cell without members.
+     *
+     * @return array{minX: float, maxX: float, loY: float, hiY: float, minZ: float, maxZ: float, maxRadius: float}|null
+     */
+    public function cellExtent(string $cellKey): ?array
+    {
+        $coords = $this->cellCoords[$cellKey] ?? null;
+        if ($coords === null) {
+            return null;
+        }
+        $b = $this->cellBounds[$cellKey];
+        return [
+            'minX' => $coords[0] * self::CELL_SIZE,
+            'maxX' => ($coords[0] + 1) * self::CELL_SIZE,
+            'loY' => $b['loY'],
+            'hiY' => $b['hiY'],
+            'minZ' => $coords[1] * self::CELL_SIZE,
+            'maxZ' => ($coords[1] + 1) * self::CELL_SIZE,
+            'maxRadius' => $b['maxRadius'],
+        ];
     }
 
     /**
@@ -383,12 +450,16 @@ final class SpatialIndex
         $hi = $y + $radius;
         if (!isset($this->cellBounds[$cellKey])) {
             $this->cellBounds[$cellKey] = ['loY' => $lo, 'hiY' => $hi, 'maxRadius' => $radius];
+            unset($this->cellBox[$cellKey]);
             return;
         }
         $b = &$this->cellBounds[$cellKey];
-        if ($lo < $b['loY']) { $b['loY'] = $lo; }
-        if ($hi > $b['hiY']) { $b['hiY'] = $hi; }
-        if ($radius > $b['maxRadius']) { $b['maxRadius'] = $radius; }
+        if ($lo < $b['loY'] || $hi > $b['hiY'] || $radius > $b['maxRadius']) {
+            unset($this->cellBox[$cellKey]);
+            if ($lo < $b['loY']) { $b['loY'] = $lo; }
+            if ($hi > $b['hiY']) { $b['hiY'] = $hi; }
+            if ($radius > $b['maxRadius']) { $b['maxRadius'] = $radius; }
+        }
         unset($b);
     }
 
@@ -406,5 +477,6 @@ final class SpatialIndex
             if ($entry['radius'] > $maxRadius) { $maxRadius = $entry['radius']; }
         }
         $this->cellBounds[$cellKey] = ['loY' => $loY, 'hiY' => $hiY, 'maxRadius' => $maxRadius];
+        unset($this->cellBox[$cellKey]);
     }
 }
