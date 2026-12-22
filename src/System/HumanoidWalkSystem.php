@@ -13,6 +13,7 @@ use PHPolygon\Component\HumanoidHaul;
 use PHPolygon\Component\HumanoidWalker;
 use PHPolygon\Component\NameTag;
 use PHPolygon\Component\NavMeshAgent;
+use PHPolygon\Component\SkinnedPartPoses;
 use PHPolygon\Component\Transform3D;
 use PHPolygon\ECS\AbstractSystem;
 use PHPolygon\ECS\Entity;
@@ -34,6 +35,10 @@ use PHPolygon\Math\Vec3;
  *
  * A figure with a {@see HumanoidHaul} holds its grips instead of swinging the
  * arms (also while it stands) and leans its upper body; the legs are untouched.
+ *
+ * A figure with a {@see SkinnedPartPoses} (one skinned entity instead of part entities) gets the same part poses
+ * there; {@see SkinnedPartPoseSystem} builds its bone palette. Parts that exist as entities (a load, a hat) are
+ * posed as before.
  *
  * Run it after NavigationSystem and before Transform3DSystem.
  */
@@ -181,7 +186,7 @@ class HumanoidWalkSystem extends AbstractSystem
                 $poses = $this->letGo($state, $root, $poses);
             }
 
-            $this->apply($world, $state, $root, $poses);
+            $this->apply($world, $state, $root, $poses, $entity->tryGet(SkinnedPartPoses::class));
         }
     }
 
@@ -370,11 +375,13 @@ class HumanoidWalkSystem extends AbstractSystem
     }
 
     /** @param array<string, array{0: Vec3, 1: Quaternion}> $poses */
-    private function apply(World $world, FigureFooting $state, Transform3D $root, array $poses): void
+    private function apply(World $world, FigureFooting $state, Transform3D $root, array $poses, ?SkinnedPartPoses $sink): void
     {
         if ($poses === []) {
             return;
         }
+        // A skinned figure has no part entities for the limbs: its poses go to the sink the palette is built from.
+        $sink?->write($poses);
         $children = $this->children($world, $state, $root);
 
         foreach ($poses as $name => [$pos, $rot]) {
