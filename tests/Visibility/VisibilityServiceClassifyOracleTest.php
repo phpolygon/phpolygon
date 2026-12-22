@@ -10,6 +10,7 @@ use PHPolygon\Component\Transform3D;
 use PHPolygon\ECS\World;
 use PHPolygon\Geometry\BoxMesh;
 use PHPolygon\Rendering\MeshBounds;
+use PHPolygon\Rendering\SunCasterVolume;
 use PHPolygon\Geometry\MeshRegistry;
 use PHPolygon\Math\Mat4;
 use PHPolygon\Math\Vec3;
@@ -95,6 +96,52 @@ final class VisibilityServiceClassifyOracleTest extends TestCase
                 $got = $service->visibleEntities();
                 sort($got);
                 self::assertSame(self::oracle($world, $view, $projection, $fogFar), $got, 'fog ' . var_export($fogFar, true));
+            }
+        }
+    }
+
+    public function testShadowOnlySetMatchesBruteForce(): void
+    {
+        mt_srand(79);
+        [$world, $entities] = self::scene(900);
+        // Some entities do not cast, some are dormant.
+        foreach ($entities as $i => $e) {
+            if ($i % 7 === 0) {
+                $e->get(MeshRenderer::class)->castShadows = false;
+            }
+            if ($i % 11 === 0) {
+                $world->setEntityDormant($e->id, true);
+            }
+        }
+        $service = VisibilityService::forWorld($world);
+        $projection = Mat4::perspective(deg2rad(70.0), 1.6, 0.1, 400.0);
+        $light = new Vec3(-0.4, -1.0, -0.3);
+
+        foreach ([0.0, 3.0] as $minRadius) {
+            $service->setMinShadowCasterRadius($minRadius);
+            foreach ([[0.0, 6.0, 0.0, 1.0, 6.0, -1.0], [20.0, 12.0, 30.0, -30.0, 0.0, -40.0]] as [$ex, $ey, $ez, $tx, $ty, $tz]) {
+                $view = Mat4::lookAt(new Vec3($ex, $ey, $ez), new Vec3($tx, $ty, $tz), new Vec3(0.0, 1.0, 0.0));
+                $service->beginFrame($view, $projection, $light, 90.0);
+                $visible = array_flip($service->visibleEntities());
+                $planes = SunCasterVolume::planes($light, new Vec3($ex, $ey, $ez));
+                self::assertNotNull($planes);
+                $expected = [];
+                foreach ($entities as $e) {
+                    $m = $e->get(MeshRenderer::class);
+                    $s = MeshBounds::worldSphere($m->meshId, $e->get(Transform3D::class)->worldMatrix);
+                    self::assertNotNull($s);
+                    if (isset($visible[$e->id]) || !$m->castShadows || $world->isDormant($e->id) || $s['radius'] < $minRadius) {
+                        continue;
+                    }
+                    if (!Frustum::sphereOutside($planes, $s['cx'], $s['cy'], $s['cz'], $s['radius'])) {
+                        $expected[] = $e->id;
+                    }
+                }
+                sort($expected);
+                $got = $service->shadowOnlyEntities();
+                sort($got);
+                self::assertSame($expected, $got, "min radius $minRadius");
+                self::assertNotSame([], $expected);
             }
         }
     }
