@@ -1752,24 +1752,33 @@ class Engine
      *
      * What it does: every system's `render()` runs once (so the camera and the scene's own render systems produce
      * their commands), with the 2D renderer redirected into a private target ({@see warmRender()}) and the 3D system
-     * handing its list to {@see VioRenderer3D::warmScene()} instead of presenting it. Nothing reaches the screen,
-     * and the animation clock is put back. Systems whose `render()` has effects beyond drawing (spawning, counters)
-     * see one extra call, so a game that has such systems calls it before they matter or skips it.
+     * handing its list to {@see VioRenderer3D::warmScene()} instead of presenting it. Nothing reaches the screen
+     * (the dry-run frame is opened without a present), the animation clock is put back, and a {@see \PHPolygon\System\Camera3DSystem}
+     * keeps its cut detector, so the first real frame still reports the camera cut. Systems whose `render()` has effects
+     * beyond drawing (spawning, counters) see one extra call, so a game that has such systems calls it before they matter
+     * or skips it. Only the dry run's own frame is warmed: the colour path of the real window (offscreen scene target,
+     * post chain, temporal passes) is built by the first real frame as before.
      */
     public function warmFirstFrame(): bool
     {
         $renderer = $this->renderer3D;
-        if ($this->headless || !$renderer instanceof VioRenderer3D) {
+        if ($this->headless || !$renderer instanceof VioRenderer3D || $renderer->programRefreshDeferred()) {
             return false;
         }
         $systems = [];
+        $cameras = [];
         foreach ($this->world->getSystems() as $system) {
             if ($system instanceof \PHPolygon\System\Renderer3DSystem) {
                 $systems[] = $system;
+            } elseif ($system instanceof \PHPolygon\System\Camera3DSystem) {
+                $cameras[] = $system;
             }
         }
         if ($systems === []) {
             return false;
+        }
+        foreach ($cameras as $camera) {
+            $camera->beginDryRun();
         }
         foreach ($systems as $system) {
             $system->beginDryRun();
@@ -1787,6 +1796,9 @@ class Engine
         } finally {
             foreach ($systems as $system) {
                 $ran = $system->finishDryRun() || $ran;
+            }
+            foreach ($cameras as $camera) {
+                $camera->endDryRun();
             }
         }
 

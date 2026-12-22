@@ -166,6 +166,24 @@ final class VioSceneWarmTest extends TestCase
         self::assertSame($compiled, array_column($r->shaderCompileTimings(), 0));
     }
 
+    public function testTheDryRunPresentsNothingToTheSwapchain(): void
+    {
+        self::assertNotNull($this->ctx);
+        $r = $this->renderer();
+        // A presented frame the screen shows: solid red.
+        vio_clear($this->ctx, 1.0, 0.0, 0.0, 1.0);
+        vio_begin($this->ctx);
+        vio_clear($this->ctx, 1.0, 0.0, 0.0, 1.0);
+        vio_end($this->ctx);
+        $shown = vio_read_pixels($this->ctx);
+        self::assertIsString($shown);
+        self::assertSame(255, ord($shown[0]), 'the swapchain shows the red frame');
+
+        self::assertTrue($r->warmScene(self::list()));
+
+        self::assertSame(md5($shown), md5((string) vio_read_pixels($this->ctx)), 'the dry run put nothing on the screen');
+    }
+
     public function testADeferredProgramRefreshMakesTheDryRunReportThatItDidNothing(): void
     {
         $r = $this->renderer();
@@ -191,27 +209,4 @@ final class VioSceneWarmTest extends TestCase
         self::assertNotSame([], $r->shadowCascadeDrawStats()['draws'], 'the shadow pass of the scene ran');
     }
 
-    public function testTheSystemDryRunSubmitsNothingToARendererThatCannotWarm(): void
-    {
-        $spy = new class extends NullRenderer3D {
-            public int $renders = 0;
-
-            public function render(RenderCommandList $commands): void
-            {
-                $this->renders++;
-            }
-        };
-        $list = new RenderCommandList();
-        [$world, $sys] = self::sceneWorld($list, $spy);
-
-        $sys->beginDryRun();
-        $world->render();
-        self::assertFalse($sys->finishDryRun());
-        self::assertSame(0, $spy->renders, 'a dry run never submits a frame');
-        self::assertSame([], $list->getCommands());
-
-        // The next normal frame is the plain path again.
-        $world->render();
-        self::assertSame(1, $spy->renders);
-    }
 }

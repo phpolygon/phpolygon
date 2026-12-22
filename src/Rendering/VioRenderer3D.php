@@ -4310,6 +4310,12 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
 
     private bool $programRefreshDeferred = false;
 
+    /** Whether {@see deferProgramRefresh()} is set: frames draw no 3D meshes, so {@see warmScene()} refuses. */
+    public function programRefreshDeferred(): bool
+    {
+        return $this->programRefreshDeferred;
+    }
+
     /**
      * For frames that have to be real although the game deferred its programs (the
      * first-launch calibration times them): compiles what is missing, one program per
@@ -4567,7 +4573,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         $frameTime = $this->frameTimeMs;
         $frameStart = $this->lastFrameStart;
         try {
-            $this->drawListInto($rt, $commandList, $width, $height, new Color(0.0, 0.0, 0.0));
+            $this->drawListInto($rt, $commandList, $width, $height, new Color(0.0, 0.0, 0.0), false);
         } finally {
             $this->globalTime = $time;
             $this->frameTimeMs = $frameTime;
@@ -4577,8 +4583,12 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         return true;
     }
 
-    /** One frame of $commandList into $rt, the way {@see renderToImage()} runs it (see there for the call order). */
-    private function drawListInto(\VioRenderTarget $rt, RenderCommandList $commandList, int $width, int $height, ?Color $clear): void
+    /**
+     * One frame of $commandList into $rt, the way {@see renderToImage()} runs it (see there for the call order).
+     * With $present false nothing reaches the swapchain: vio_end would present the (cleared) back buffer of a
+     * window otherwise, a black frame over the loading screen.
+     */
+    private function drawListInto(\VioRenderTarget $rt, RenderCommandList $commandList, int $width, int $height, ?Color $clear, bool $present = true): void
     {
         // Clear colour must be set before vio_begin() opens the render pass.
         if ($clear !== null) {
@@ -4589,7 +4599,9 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         $this->externalSceneTarget = $rt;
         try {
             $this->beginFrame();
-            vio_begin($this->ctx);
+            // Explicit no-present where php-vio has it; else the legacy rule: a target still bound at vio_end skips the present.
+            $explicit = !$present && defined('VIO_FEATURE_EXPLICIT_PRESENT') && vio_supports_feature($this->ctx, (int) constant('VIO_FEATURE_EXPLICIT_PRESENT'));
+            $explicit ? vio_begin($this->ctx, ['present' => false]) : vio_begin($this->ctx);
             vio_bind_render_target($this->ctx, $rt);
             // Clear the bound target itself: in-frame vio_clear is eager on every
             // backend (the pre-begin call above only covered the swapchain).
@@ -4599,7 +4611,9 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             vio_viewport($this->ctx, 0, 0, $width, $height);
             $this->render($commandList);
             $this->endFrame();
-            vio_unbind_render_target($this->ctx);
+            if ($present || $explicit) {
+                vio_unbind_render_target($this->ctx);
+            }
             vio_end($this->ctx);
         } finally {
             $this->renderingToImage = false;

@@ -58,6 +58,27 @@ class Camera3DSystem extends AbstractSystem
         $this->cuts = new CameraCutDetector(self::SNAP_DIST_SQ);
     }
 
+    /**
+     * Start a dry run of the render phase ({@see \PHPolygon\Engine::warmFirstFrame()}): what the cut detector
+     * remembers is kept, so the first real frame of the scene still reports its camera cut (temporal passes drop
+     * their history on it). {@see endDryRun()} puts it back.
+     */
+    public function beginDryRun(): void
+    {
+        $this->dryRunCuts = $this->cuts->state();
+    }
+
+    public function endDryRun(): void
+    {
+        if ($this->dryRunCuts !== null) {
+            $this->cuts->restore($this->dryRunCuts);
+            $this->dryRunCuts = null;
+        }
+    }
+
+    /** @var array{0: ?int, 1: ?\PHPolygon\Math\Vec3}|null */
+    private ?array $dryRunCuts = null;
+
     public function setViewport(int $width, int $height): void
     {
         $this->viewportWidth = $width;

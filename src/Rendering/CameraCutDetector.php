@@ -44,6 +44,23 @@ final class CameraCutDetector
         return $dx * $dx + $dy * $dy + $dz * $dz > $this->jumpDistSq;
     }
 
+    /**
+     * What the detector remembers, for {@see restore()}: a dry run of the render phase observes a camera without
+     * the next real frame having been seen yet.
+     *
+     * @return array{0: ?int, 1: ?Vec3}
+     */
+    public function state(): array
+    {
+        return [$this->cameraId, $this->eye];
+    }
+
+    /** @param array{0: ?int, 1: ?Vec3} $state a value of {@see state()} */
+    public function restore(array $state): void
+    {
+        [$this->cameraId, $this->eye] = $state;
+    }
+
     public function reset(): void
     {
         $this->cameraId = null;
