@@ -24,6 +24,13 @@ final readonly class FigurePart
     public const string PUPIL = 'pupil';
     public const string GLINT = 'glint';
     public const string MOUTH = 'mouth';
+    /**
+     * Optional overrides of {@see SKIN} for the forearms (a sleeve) and the hands (a glove): a part named Forearm_* / Hand_* takes
+     * the material of this role when the caller gives one, else its skin material. The part's own `role` stays
+     * {@see SKIN}; see {@see HumanoidLayout::parts()}.
+     */
+    public const string FOREARM = 'forearm';
+    public const string HAND = 'hand';
     /** Optional: a figure wears the cap only when this role has a material. */
     public const string HAT = 'hat';
     /** The ground decal under a figure (contact shadow). */

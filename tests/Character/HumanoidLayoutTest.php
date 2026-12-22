@@ -70,6 +70,41 @@ final class HumanoidLayoutTest extends TestCase
         self::assertSame('mat_chest', $parts[0]->materialId);
     }
 
+    public function testForearmAndHandRolesOverrideTheSkinMaterialOnlyWhereGiven(): void
+    {
+        $materials = [];
+        foreach ([FigurePart::CHEST, FigurePart::SHIRT, FigurePart::PANTS, FigurePart::SKIN, FigurePart::HAIR, FigurePart::SHOE, FigurePart::EYE_WHITE, FigurePart::PUPIL, FigurePart::GLINT, FigurePart::MOUTH] as $role) {
+            $materials[$role] = "mat_{$role}";
+        }
+        $byName = static function (array $parts): array {
+            $out = [];
+            foreach ($parts as $p) {
+                $out[$p->name] = $p->materialId;
+            }
+
+            return $out;
+        };
+
+        // Without the two roles nothing changes: forearms and hands are skin.
+        $plain = $byName(self::layout()->parts($materials));
+        self::assertSame('mat_skin', $plain['Forearm_0']);
+        self::assertSame('mat_skin', $plain['Hand_1']);
+
+        // A sleeve and a glove: only forearms and hands change, the head and neck stay skin.
+        $dressed = $byName(self::layout()->parts($materials + [FigurePart::FOREARM => 'mat_sleeve', FigurePart::HAND => 'mat_glove']));
+        self::assertSame('mat_sleeve', $dressed['Forearm_0']);
+        self::assertSame('mat_sleeve', $dressed['Forearm_1']);
+        self::assertSame('mat_glove', $dressed['Hand_0']);
+        self::assertSame('mat_glove', $dressed['Hand_1']);
+        self::assertSame('mat_skin', $dressed['Head']);
+        self::assertSame('mat_skin', $dressed['Neck']);
+
+        // One of the two alone.
+        $glovesOnly = $byName(self::layout()->parts($materials + [FigurePart::HAND => 'mat_glove']));
+        self::assertSame('mat_skin', $glovesOnly['Forearm_0']);
+        self::assertSame('mat_glove', $glovesOnly['Hand_0']);
+    }
+
     public function testAnUnrotatedFlatStanceIsTheLayoutItself(): void
     {
         $layout = self::layout();
