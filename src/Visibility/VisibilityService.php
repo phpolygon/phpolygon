@@ -190,8 +190,10 @@ final class VisibilityService
     ): void {
         PerfProfiler::begin('visibility.begin_frame');
         try {
+            PerfProfiler::begin('visibility.sync');
             $this->syncFromWorld();
             $this->chunks?->refresh();
+            PerfProfiler::end();
             $indexVersion = $this->index->version();
             $noCull = getenv('PHPOLYGON_NO_CULL') === '1';
 
@@ -206,7 +208,9 @@ final class VisibilityService
                 $this->viewMemoHits++;
             } else {
                 $this->viewMemoMisses++;
+                PerfProfiler::begin('visibility.classify_view');
                 $this->classifyView($view, $projection, $noCull, $fogFar);
+                PerfProfiler::end();
                 $this->hasViewMemo = true;
                 $this->memoView = $view;
                 $this->memoProjection = $projection;
@@ -231,7 +235,9 @@ final class VisibilityService
                 $this->casterMemoHits++;
             } else {
                 $this->casterMemoMisses++;
+                PerfProfiler::begin('visibility.classify_casters');
                 $this->classifyCasters($lightDir, $casterOrthoSize, $casterResolution);
+                PerfProfiler::end();
                 $this->hasCasterMemo = true;
                 $this->memoLightX = $lightX;
                 $this->memoLightY = $lightY;
@@ -858,13 +864,18 @@ final class VisibilityService
             return;
         }
 
+        PerfProfiler::begin('visibility.view.planes');
         $planes = Frustum::planes($projection, $view);
         $eye = $view->inverse()->getTranslation();
         $this->currentVolume = new ViewVolume($view, $projection, $planes, $eye);
+        PerfProfiler::end();
 
+        PerfProfiler::begin('visibility.view.cells');
         [$insideCells, $intersectedCells] = $this->index->classify($planes);
         $this->visibleCellKeys = $insideCells + $intersectedCells;
+        PerfProfiler::end();
 
+        PerfProfiler::begin('visibility.view.inside');
         $visible = [];
         foreach ($this->index->unboundedHandles() as $handle) {
             $visible[$handle] = true;
@@ -883,6 +894,8 @@ final class VisibilityService
                 $visible[$handle] = true;
             }
         }
+        PerfProfiler::end();
+        PerfProfiler::begin('visibility.view.intersected');
         foreach ($intersectedCells as $cellKey => $_) {
             foreach ($this->index->handlesInCell($cellKey) as $handle) {
                 $entry = $this->index->entry($handle);
@@ -895,6 +908,7 @@ final class VisibilityService
                 $visible[$handle] = true;
             }
         }
+        PerfProfiler::end();
         $this->visibleSet = $visible;
     }
 
