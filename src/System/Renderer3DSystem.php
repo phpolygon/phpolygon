@@ -46,6 +46,7 @@ use PHPolygon\Rendering\Reflection\MirrorPlane;
 use PHPolygon\Rendering\StaticChunks;
 use PHPolygon\Rendering\TransparentDrawBatcher;
 use PHPolygon\Rendering\TransparentDrawSorter;
+use PHPolygon\Rendering\VioRenderer3D;
 use PHPolygon\Runtime\PerfProfiler;
 use PHPolygon\Visibility\VisibilityService;
 
@@ -372,6 +373,10 @@ class Renderer3DSystem extends AbstractSystem
         } finally {
             PerfProfiler::end();
         }
+        // A dry run (see beginDryRun()) keeps the built list for finishDryRun().
+        if ($this->dryRun) {
+            return;
+        }
         // ... then submit it to the GPU. Splitting these two spans separates
         // the CPU command-build cost from the per-draw submit/shadow-pass cost
         // (which previously hid inside 'build_commands' and masked the real
@@ -384,6 +389,35 @@ class Renderer3DSystem extends AbstractSystem
             PerfProfiler::end();
         }
     }
+
+    /**
+     * Start a dry run: until {@see finishDryRun()}, render() builds the frame's command list (and with it the
+     * visibility structure of the scene) but neither submits nor clears it. Meant for
+     * {@see \PHPolygon\Engine::warmFirstFrame()}: run the world's render phase once, then hand the list to the
+     * renderer's dry-run frame.
+     */
+    public function beginDryRun(): void
+    {
+        $this->dryRun = true;
+    }
+
+    /**
+     * End the dry run and let the renderer warm itself with the list the render phase built
+     * ({@see VioRenderer3D::warmScene()}: shadow pass, uploads). The list is cleared either way.
+     *
+     * @return bool whether a renderer took the frame (false: another renderer, nothing built, or the renderer had to refuse)
+     */
+    public function finishDryRun(): bool
+    {
+        $this->dryRun = false;
+        try {
+            return $this->renderer instanceof VioRenderer3D && $this->renderer->warmScene($this->commandList);
+        } finally {
+            $this->commandList->clear();
+        }
+    }
+
+    private bool $dryRun = false;
 
     private function renderCommands(World $world): void
     {

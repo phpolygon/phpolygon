@@ -4530,6 +4530,56 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             return '';
         }
 
+        $this->drawListInto($rt, $commandList, $width, $height, $clear);
+
+        // Read the OFFSCREEN target, not the swapchain: the scene was drawn into
+        // $rt. vio_read_render_target returns top-down RGBA8 on every backend.
+        $rgba = vio_read_render_target($rt);
+        return $rgba === false ? '' : $rgba;
+    }
+
+    /**
+     * Dry-run a scene's first frame into a private target nobody sees: its shadow pass (shadow map targets,
+     * caster mesh uploads, shadow pipelines), mesh and texture uploads and first-use state are built here,
+     * behind a loading screen, instead of in the first visible frame. Nothing is presented and no pixels are read back.
+     *
+     * Call it with no frame open (from the update step or a loading step, not from inside a render callback), after
+     * {@see warmMaterialPrograms()} and with the scene's commands, e.g. through {@see \PHPolygon\System\Renderer3DSystem::finishDryRun()}
+     * or {@see \PHPolygon\Engine::warmFirstFrame()}. The frame runs like {@see renderToImage()}'s: no temporal
+     * path (no TAA history, no motion vectors), and the animation clock and the frame timer are put back, so the
+     * next real frame is the one it would have been. Returns false when it did nothing: program refresh deferred
+     * ({@see deferProgramRefresh()}), no render target, or no command list to draw.
+     *
+     * $width/$height default to the renderer's current size.
+     */
+    public function warmScene(RenderCommandList $commandList, ?int $width = null, ?int $height = null): bool
+    {
+        if ($this->programRefreshDeferred || $commandList->getCommands() === []) {
+            return false;
+        }
+        $width = max(1, $width ?? $this->width);
+        $height = max(1, $height ?? $this->height);
+        $rt = vio_render_target($this->ctx, ['width' => $width, 'height' => $height]);
+        if ($rt === false) {
+            return false;
+        }
+        $time = $this->globalTime;
+        $frameTime = $this->frameTimeMs;
+        $frameStart = $this->lastFrameStart;
+        try {
+            $this->drawListInto($rt, $commandList, $width, $height, new Color(0.0, 0.0, 0.0));
+        } finally {
+            $this->globalTime = $time;
+            $this->frameTimeMs = $frameTime;
+            $this->lastFrameStart = $frameStart;
+        }
+
+        return true;
+    }
+
+    /** One frame of $commandList into $rt, the way {@see renderToImage()} runs it (see there for the call order). */
+    private function drawListInto(\VioRenderTarget $rt, RenderCommandList $commandList, int $width, int $height, ?Color $clear): void
+    {
         // Clear colour must be set before vio_begin() opens the render pass.
         if ($clear !== null) {
             vio_clear($this->ctx, $clear->r, $clear->g, $clear->b, $clear->a);
@@ -4555,11 +4605,6 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             $this->renderingToImage = false;
             $this->externalSceneTarget = null;
         }
-
-        // Read the OFFSCREEN target, not the swapchain: the scene was drawn into
-        // $rt. vio_read_render_target returns top-down RGBA8 on every backend.
-        $rgba = vio_read_render_target($rt);
-        return $rgba === false ? '' : $rgba;
     }
 
     /**

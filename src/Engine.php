@@ -1742,6 +1742,58 @@ class Engine
     }
 
     /**
+     * Run the first frame of the scene that is loaded now once, unseen, behind a loading screen: the visibility
+     * structure of the scene (index of every entity, first classification) and the Vio 3D renderer's shadow pass
+     * (shadow map targets, caster uploads, pipelines) are built here instead of inside the first visible frame.
+     * Call it after the scene is built and after {@see warmMaterialPrograms()}, from the update step or a
+     * loading step, never from inside a render callback (no frame may be open). A no-op that returns false
+     * headless, without the Vio 3D renderer, without a {@see \PHPolygon\System\Renderer3DSystem}, while
+     * {@see deferProgramRefresh()} is set, or when the renderer had nothing to draw; true when the frame ran.
+     *
+     * What it does: every system's `render()` runs once (so the camera and the scene's own render systems produce
+     * their commands), with the 2D renderer redirected into a private target ({@see warmRender()}) and the 3D system
+     * handing its list to {@see VioRenderer3D::warmScene()} instead of presenting it. Nothing reaches the screen,
+     * and the animation clock is put back. Systems whose `render()` has effects beyond drawing (spawning, counters)
+     * see one extra call, so a game that has such systems calls it before they matter or skips it.
+     */
+    public function warmFirstFrame(): bool
+    {
+        $renderer = $this->renderer3D;
+        if ($this->headless || !$renderer instanceof VioRenderer3D) {
+            return false;
+        }
+        $systems = [];
+        foreach ($this->world->getSystems() as $system) {
+            if ($system instanceof \PHPolygon\System\Renderer3DSystem) {
+                $systems[] = $system;
+            }
+        }
+        if ($systems === []) {
+            return false;
+        }
+        foreach ($systems as $system) {
+            $system->beginDryRun();
+        }
+        $ran = false;
+        try {
+            $this->warmRender(function (): void {
+                $this->renderer2D->beginFrame();
+                try {
+                    $this->world->render();
+                } finally {
+                    $this->renderer2D->endFrame();
+                }
+            });
+        } finally {
+            foreach ($systems as $system) {
+                $ran = $system->finishDryRun() || $ran;
+            }
+        }
+
+        return $ran;
+    }
+
+    /**
      * Frame option "no program refresh": while true, the 3D renderer's frames do not finish the pending material
      * program rebuild in beginFrame(), so a game can render boot-screen frames between the steps of
      * {@see warmMaterialPrograms()} without the first of them blocking for the whole rebuild. Set it back to false
