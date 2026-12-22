@@ -11,6 +11,7 @@ use PHPolygon\Component\Conversation;
 use PHPolygon\Component\IdleLook;
 use PHPolygon\Component\NameTag;
 use PHPolygon\Component\PosePlayer;
+use PHPolygon\Component\SkinnedPartPoses;
 use PHPolygon\Component\Transform3D;
 use PHPolygon\ECS\AbstractSystem;
 use PHPolygon\ECS\World;
@@ -111,6 +112,7 @@ class HumanoidSocialRigSystem extends AbstractSystem
             $state['handOn'] = false;
         }
         $this->apply($state['parts'], $poses);
+        $world->tryGetComponent($id, SkinnedPartPoses::class)?->write($poses);
         $this->figures[$id] = $state;
     }
 
@@ -123,6 +125,7 @@ class HumanoidSocialRigSystem extends AbstractSystem
         }
         $poses = ($state['headOn'] ? $this->rig->headRest() : []) + ($state['handOn'] ? $this->rig->handRest() : []);
         $this->apply($state['parts'], $poses);
+        $world->tryGetComponent($id, SkinnedPartPoses::class)?->write($poses);
     }
     /**
      * @param array<string, Transform3D> $parts
