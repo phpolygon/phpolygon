@@ -336,14 +336,18 @@ trait VioSkinnedDraws
         return true;
     }
 
-    /** The skinned programs of a shader variant (cut-out and snippet variants), compiled at first use. */
-    private function ensureSkinVariant(string $variant): bool
+    /**
+     * The skinned programs of a shader variant (cut-out and snippet variants), compiled at first use.
+     * $motion (null: the running frame's) says whether the motion twin is wanted, for the warm-up.
+     */
+    private function ensureSkinVariant(string $variant, ?bool $motion = null): bool
     {
         if ($variant === ProcModeShaderRegistry::BASE_VARIANT) {
             return true;
         }
+        $motion ??= $this->motionThisFrame;
         $id = 'default_skin@' . $variant;
-        if ($this->motionThisFrame ? isset($this->shaderCache['default_skin_mrt_mv@' . $variant]) : isset($this->shaderCache[$id])) {
+        if ($motion ? isset($this->shaderCache['default_skin_mrt_mv@' . $variant]) : isset($this->shaderCache[$id])) {
             return true;
         }
         try {
@@ -353,7 +357,7 @@ trait VioSkinnedDraws
             if ($this->mrtSupported()) {
                 $this->compileShader('default_skin_mrt@' . $variant, $vert, self::withMrtDefine($frag));
             }
-            if ($this->motionThisFrame) {
+            if ($motion) {
                 $this->compileShader(
                     'default_skin_mrt_mv@' . $variant,
                     self::withDefine($vert, 'PHPOLYGON_MOTION'),

@@ -6879,8 +6879,58 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
                 });
             }
         }
+        if ($this->skinWarmWanted()) {
+            // GPU skinning: the figure programs and the twins a frame base variant asks for.
+            $add('default_skin', function (): void {
+                $this->ensureSkinPrograms();
+            });
+            if ($this->mrtSupported() && $motion) {
+                $add('default_skin_mrt_mv', function (): void {
+                    if ($this->ensureSkinPrograms()) {
+                        $this->ensureSkinMotionShader();
+                    }
+                });
+            }
+            $skinBases = [];
+            if ($this->gridlessPossible()) {
+                $skinBases[] = ProcModeShaderRegistry::NOGRID_VARIANT;
+            }
+            if ($this->settings->shaderQuality === ShaderQuality::Lite && $this->activeShaderId() === 'default') {
+                $skinBases[] = ProcModeShaderRegistry::LITE_VARIANT;
+            }
+            foreach ($skinBases as $variant) {
+                $add('default_skin@' . $variant, function () use ($variant, $motion): void {
+                    if ($this->ensureSkinPrograms()) {
+                        $this->ensureSkinVariant($variant, $motion && $this->mrtSupported());
+                    }
+                });
+            }
+        }
         return $jobs;
     }
+
+    /**
+     * Whether the warm-up builds the GPU skinning programs: the backend can skin, and skinned meshes are
+     * registered (or {@see setWarmSkinnedPrograms()} asked for them).
+     */
+    private function skinWarmWanted(): bool
+    {
+        return $this->skinningAvailable() && ($this->warmSkinnedPrograms ?? SkinnedMeshRegistry::any());
+    }
+
+    /**
+     * Build the GPU skinning programs (`default_skin`, `default_skin_mrt`, `shadow_skin`, their grid-less and
+     * motion twins) in {@see warmMaterialPrograms()} so the first frame that draws a figure compiles nothing.
+     * null (default): only while skinned meshes are registered, which is the case when a game bakes its figures
+     * before the loading screen; true for a game that registers them later, false to keep them out. Takes effect
+     * with the next warm or frame.
+     */
+    public function setWarmSkinnedPrograms(?bool $on): void
+    {
+        $this->warmSkinnedPrograms = $on;
+    }
+
+    private ?bool $warmSkinnedPrograms = null;
 
     /**
      * The programs a frame with a running surface cut can draw base materials with, in the
