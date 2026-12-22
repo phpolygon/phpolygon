@@ -111,6 +111,7 @@ class GrassSystem extends AbstractSystem
      *     triangles: int,
      *     view: array<float>,
      *     complete: bool,
+     *     emitted: bool,
      *     jobs: array<string, GrassCellBuilder>,
      *     y0: float,
      *     y1: float
@@ -214,7 +215,7 @@ class GrassSystem extends AbstractSystem
             $this->state[$oid] = $st;
             PerfProfiler::end();
             // At rest: the very same camera, nothing changed, every cell built.
-            if (!$st['complete'] || $st['view'] !== $view || $st['signature'] === '') {
+            if (!$st['complete'] || $st['view'] !== $view || !$st['emitted']) {
                 PerfProfiler::begin('grass.plan');
                 $plans[$oid] = $this->planField($oid, $field, $detail, $eye->x, $eye->y, $eye->z, $queue);
                 PerfProfiler::end();
@@ -510,6 +511,7 @@ class GrassSystem extends AbstractSystem
         $moved = ($ex - $ax) ** 2 + ($ey - $ay) ** 2 + ($ez - $az) ** 2 > $this->rebuildDistance ** 2;
         $st['view'] = $view;
         $st['complete'] = $complete;
+        $st['emitted'] = true;
         if (!$moved && $signature === $st['signature']) {
             PerfProfiler::begin('grass.emit.resend');
             $this->send($st);
@@ -616,6 +618,7 @@ class GrassSystem extends AbstractSystem
      *     triangles: int,
      *     view: array<float>,
      *     complete: bool,
+     *     emitted: bool,
      *     jobs: array<string, GrassCellBuilder>,
      *     y0: float,
      *     y1: float
@@ -635,6 +638,7 @@ class GrassSystem extends AbstractSystem
             if ($st['material'] !== $material) {
                 $st['material'] = $material;
                 $st['signature'] = '';
+                $st['emitted'] = false;
                 $st['view'] = [];
             }
             return $st;
@@ -650,6 +654,7 @@ class GrassSystem extends AbstractSystem
             'triangles' => 0,
             'view' => [],
             'complete' => false,
+            'emitted' => false,
             'jobs' => [],
             'y0' => INF,
             'y1' => -INF,
