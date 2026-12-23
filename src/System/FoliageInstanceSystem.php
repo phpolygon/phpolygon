@@ -8,6 +8,7 @@ use PHPolygon\Component\FoliageInstances;
 use PHPolygon\ECS\AbstractSystem;
 use PHPolygon\ECS\World;
 use PHPolygon\Math\Mat4;
+use PHPolygon\Math\Vec3;
 use PHPolygon\Rendering\Color;
 use PHPolygon\Rendering\Command\DrawMeshInstanced;
 use PHPolygon\Rendering\Command\SetCamera;
@@ -66,10 +67,30 @@ class FoliageInstanceSystem extends AbstractSystem
      *     spheres: array<string, array{0: float, 1: float, 2: float, 3: float}>,
      *     signature: string,
      *     anchor: array{0: float, 1: float, 2: float},
-     *     commands: list<DrawMeshInstanced>
+     *     commands: list<DrawMeshInstanced>,
+     *     restView: ?Mat4,
+     *     restProjection: ?Mat4,
+     *     restCulled: bool,
+     *     restParams: list<mixed>
      * }>
      */
     private array $state = [];
+
+    /** The view whose eye {@see $eye} is, and that eye. */
+    private ?Mat4 $eyeView = null;
+    private ?Vec3 $eye = null;
+
+    /** This frame's camera: what a resting component compares with its last frame. */
+    private ?SetCamera $camera = null;
+
+    /**
+     * False builds every component's signature every frame, as before the rest check
+     * (for A/B comparisons and the oracle test).
+     */
+    public bool $rest = true;
+
+    /** Components that sent last frame's batches again without testing a cell. */
+    public int $lastRestCount = 0;
 
     /** Batches emitted last frame (for tests and profiling). */
     public int $lastDrawCount = 0;
@@ -90,13 +111,20 @@ class FoliageInstanceSystem extends AbstractSystem
     {
         $this->lastDrawCount = 0;
         $this->lastRebuildCount = 0;
+        $this->lastRestCount = 0;
         $camera = $this->findCamera();
         if ($camera === null) {
             return;
         }
         PerfProfiler::begin('ecs.system.foliage');
         $view = $camera->viewMatrix;
-        $eye = $view->inverse()->getTranslation();
+        // The same view instance is the same eye (Camera3DSystem hands a still camera's matrices out again).
+        if ($this->eyeView !== $view || $this->eye === null) {
+            $this->eye = $view->inverse()->getTranslation();
+            $this->eyeView = $view;
+        }
+        $eye = $this->eye;
+        $this->camera = $camera;
         // The one cull spot (Phase 3 of the visibility plan) - a cheap memo
         // hit when another consumer already classified this frame's camera.
         $visibility = VisibilityService::forWorld($world);
@@ -127,6 +155,30 @@ class FoliageInstanceSystem extends AbstractSystem
             $st = $this->prepare($f, $variant);
         }
 
+        // At rest: the very same camera (the view and projection instances are the ones of last frame, so the
+        // frustum and the eye are), the same component state and the same settings give the same cells, the same
+        // signature and no move - the stored batches go out again without testing a single cell.
+        $camera = $this->camera;
+        $params = [
+            $f->version, $f->lod1Distance, $f->lod2Distance, $f->impostorDistance, $f->maxDistance, $f->shadowDistance,
+            $f->castShadows, $f->glow, $this->frustumCulling, $this->cullMargin, $this->rebuildDistance, $this->cellSize,
+        ];
+        if ($this->rest
+            && $camera !== null
+            && ($st['restView']) === $camera->viewMatrix
+            && ($st['restProjection']) === $camera->projectionMatrix
+            && ($st['restCulled']) === ($visibility->frame() !== null)
+            && ($st['restParams']) === $params
+        ) {
+            foreach ($st['commands'] as $cmd) {
+                $this->commandList->add($cmd);
+            }
+            $this->lastDrawCount += count($st['commands']);
+            $this->lastRestCount++;
+            $this->state[$oid] = $st;
+            return;
+        }
+
         // Which cells are on screen, and where (quantised) the camera is.
         $visible = [];
         foreach ($st['spheres'] as $key => [$cx, $cy, $cz, $r]) {
@@ -147,6 +199,10 @@ class FoliageInstanceSystem extends AbstractSystem
                 $this->commandList->add($cmd);
             }
             $this->lastDrawCount += count($st['commands']);
+            $st['restView'] = $camera?->viewMatrix;
+            $st['restProjection'] = $camera?->projectionMatrix;
+            $st['restCulled'] = $visibility->frame() !== null;
+            $st['restParams'] = $params;
             $this->state[$oid] = $st;
             return;
         }
@@ -259,6 +315,10 @@ class FoliageInstanceSystem extends AbstractSystem
         $st['signature'] = $signature;
         $st['anchor'] = [$ex, $ey, $ez];
         $st['commands'] = $commands;
+        $st['restView'] = $camera?->viewMatrix;
+        $st['restProjection'] = $camera?->projectionMatrix;
+        $st['restCulled'] = $visibility->frame() !== null;
+        $st['restParams'] = $params;
         $this->state[$oid] = $st;
         foreach ($commands as $cmd) {
             $this->commandList->add($cmd);
@@ -283,7 +343,11 @@ class FoliageInstanceSystem extends AbstractSystem
      *     spheres: array<string, array{0: float, 1: float, 2: float, 3: float}>,
      *     signature: string,
      *     anchor: array{0: float, 1: float, 2: float},
-     *     commands: list<DrawMeshInstanced>
+     *     commands: list<DrawMeshInstanced>,
+     *     restView: ?Mat4,
+     *     restProjection: ?Mat4,
+     *     restCulled: bool,
+     *     restParams: list<mixed>
      * }
      */
     private function prepare(FoliageInstances $f, PlantVariant $variant): array
@@ -363,6 +427,10 @@ class FoliageInstanceSystem extends AbstractSystem
             'signature' => '',
             'anchor' => [INF, INF, INF],
             'commands' => [],
+            'restView' => null,
+            'restProjection' => null,
+            'restCulled' => false,
+            'restParams' => [],
         ];
     }
 

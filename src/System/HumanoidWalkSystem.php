@@ -91,6 +91,9 @@ class HumanoidWalkSystem extends AbstractSystem
 
     private readonly HaulRig $rig;
 
+    /** False puts every standing figure through the whole step again (A/B and oracle test). */
+    public bool $rest = true;
+
     /**
      * @param (\Closure(float, float, float): ?float)|null $ground world-space floor height
      *        under (x, z) no higher than maxY, null where there is none. Without it the root
@@ -161,6 +164,18 @@ class HumanoidWalkSystem extends AbstractSystem
             }
 
             $state = $this->state[$root] ??= new FigureFooting();
+            // A figure that stands where it stood, with the floor already sampled under it, would be put on the floor with
+            // the same numbers again: nothing is recomputed or written (the record is made at the end of the step).
+            $rest = $state->rest;
+            $state->rest = null;
+            if ($this->rest && $rest !== null && !$moving && !$settling && $haul === null && !isset($this->held[$root])
+                && $rest[0] === $root->position->x && $rest[1] === $root->position->y && $rest[2] === $root->position->z
+                && $rest[3] === $root->rotation->x && $rest[4] === $root->rotation->y && $rest[5] === $root->rotation->z
+                && $rest[6] === $root->rotation->w
+            ) {
+                $state->rest = $rest;
+                continue;
+            }
             $poses = [];
             $sink = $entity->tryGet(SkinnedPartPoses::class);
             // A skinned figure's stride is quantised, so figures in the same step share one pose and one palette.
@@ -201,6 +216,10 @@ class HumanoidWalkSystem extends AbstractSystem
                 $sink->cacheKey = $haul === null && !$released ? $key : null;
             }
             $this->apply($world, $state, $root, $poses, $sink instanceof SkinnedPartPoses ? $sink : null);
+            // Both feet need a sample: a foot without one is probed again every step and may find a floor later.
+            if (!$moving && !$settling && $haul === null && !$released && $bob !== null && isset($state->feet[0], $state->feet[1])) {
+                $state->rest = [$root->position->x, $root->position->y, $root->position->z, $root->rotation->x, $root->rotation->y, $root->rotation->z, $root->rotation->w];
+            }
         }
     }
 

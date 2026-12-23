@@ -104,12 +104,11 @@ final class VisibilityServiceDormancyMemoTest extends TestCase
         self::assertSame([$caster->id], $service->shadowOnlyEntities(), 'woken - casts again once the memo is invalidated');
     }
 
-    public function testWithoutInvalidateAWokenCasterStaysMissingUntilSomethingElseChanges(): void
+    public function testAWokenCasterCastsAgainWithoutInvalidateOnceTheCameraStandsStill(): void
     {
-        // Documents the limitation invalidate() exists to close: a camera
-        // held still and nothing else changing in the index means the memo
-        // alone will NOT pick up a wake. Whoever toggles dormancy (ActivitySystem)
-        // must call invalidate() itself - see that class.
+        // A still camera keeps its matrices from one frame to the next (Camera3DSystem), so the memo now lives
+        // across frames: it has to notice a wake by itself, through World::dormancyVersion(). Before, a camera
+        // that never held still hid the gap by missing every frame.
         $world = new World();
         $service = VisibilityService::forWorld($world);
         $world->createEntity()->attach(new DirectionalLight(
@@ -129,6 +128,6 @@ final class VisibilityServiceDormancyMemoTest extends TestCase
         // No invalidate() this time.
         $service->beginFrame($camera->viewMatrix, $camera->projectionMatrix, new Vec3(0.0, -1.0, 0.0));
 
-        self::assertSame([], $service->shadowOnlyEntities(), 'without invalidate(), a held-still camera serves the stale memo - the documented limitation');
+        self::assertSame([$caster->id], $service->shadowOnlyEntities(), 'the wake is noticed without invalidate()');
     }
 }

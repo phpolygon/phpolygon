@@ -1499,6 +1499,49 @@ Three changes, none changes a result:
   already turned (a margin would have to be culled in, which costs what is saved). `sync` reads the `World` and
   `Transform3DSystem`, which a worker cannot.
 
+**Resting systems (2026-12-23, branch `perf/resting-systems`).** A render or update system that did its full work every
+frame although nothing it reads changed now rests, with a cheap signature and an A/B switch; the frame on which an input
+changes does what it did before (each one has an oracle test that runs a seeded sequence through a resting and an
+always-run instance and compares everything they emit or write). All of these rest only on a BIT-IDENTICAL input: a
+camera that looks around, or a figure that walks, does not rest. Headless microbenchmarks (a script outside the repo:
+median of 7 interleaved runs, rest on / off, per frame; php 8.5, no GPU):
+- `Camera3DSystem` keeps the previous frame's view and projection `Mat4` while the new ones have the same 16 values
+  (`Mat4::equals()`); the visibility memo compares matrices by instance identity, so a still camera used to
+  reclassify the whole scene every frame. 3000 static meshes, `Transform3DSystem` + `update()` + `render()`: 0.159 /
+  0.691 ms. The memo still misses on every change of `SpatialIndex::version()` (an entity that moves, appears or hides):
+  with 14 movers the same scene costs 0.679 / 0.680 ms, with 200 movers 2.759 / 2.521 ms (no gain, within noise). So a
+  scene with moving entities gains nothing from this; classifying only the entries that changed would be the next step.
+  Because the memo now lives across frames, `VisibilityService` also keys the shadow-caster pass on
+  `World::dormancyVersion()` (a woken caster used to stay missing until something else moved), invalidates in
+  `setMinShadowCasterRadius()` / `setOcclusionSource()`, and `allowsStillMatrices()` is false while an occluder is set (its
+  verdict can change under a still camera), so the camera then builds new matrices every frame as before.
+  `PHPOLYGON_CAMERA_REST=0` builds new matrices every frame. `Camera3DSystemRestTest`, `VisibilityServiceDormancyMemoTest`.
+- `FoliageInstanceSystem`: a component whose `SetCamera` view and projection instances, settings (`version`, the five
+  distances, `castShadows`, `glow`, `cullMargin`, `rebuildDistance`, `cellSize`, `frustumCulling`) and cull state equal
+  last frame's re-sends its stored batches without testing a cell or building a signature; the eye is inverted once per
+  view instance. `lastRestCount` counts them; `$rest = false` switches it off. 4 x 1500 plants, still camera: 0.019 /
+  1.596 ms. Needs the still-camera instances above: while the camera moves it does what it did before.
+  `FoliageInstanceSystemRestTest`.
+- `ParticleSystem`: an emitter with rate 0 and less than one particle owed no longer reads its world position or tests
+  `activeDistance` in `update()` (`spawnRows()` returned nothing for it); the camera eye is inverted once per view
+  instance. GPU tier on a SOFTWARE adapter (d3d12, "Microsoft Basic Render Driver", headless, one `update()` + one
+  `render()` per frame without a frame begin/end; a real GPU differs), before / after: 40 idle emitters `update()` 0.085 /
+  0.053 ms, 120 idle 0.247 / 0.152 ms; `render()` is unchanged (0.18 ms for 40 idle, 0.50 ms for 120). Eight live GPU
+  emitters cost 2.3 ms in `render()` (about 0.29 ms each there: two compute dispatches and the spawn inject), unchanged: a
+  frame with live emitters is paid for by the live emitters. Not skipped on purpose: an idle GPU emitter's `render()` work,
+  because the off-screen pause, the ledger clock and its `paused` flag depend on every frame. `ParticleSystemRestTest`
+  (checksum recorded with the code before the change).
+- `HumanoidWalkSystem`: a figure that stands where `stand()` last put it (root position and rotation equal; not moving,
+  settling, hauling or just released; a floor sample for both feet) skips the whole step: no floor probes, no part
+  writes, no dirty marks. `FigureFooting::$rest` holds the record; `$rest = false` switches it off. 150 standing figures:
+  0.263 / 1.983 ms. The contact-shadow part is owned by this system (a foreign write to it is no longer undone every
+  frame). A game that moves a standing figure's root every tick (a path that rewrites its height) does not rest.
+  `HumanoidWalkSystemRestTest` (includes a floor that streams in under one foot).
+- `SignalMotionSystem`: a free-running `SignalSpin` that is off, fully ramped down, seated and in range returns before the
+  view test and the ramp step. 200 stopped spins: 0.151 / 0.312 ms. `SignalMotionSystemRestTest`. Tracks are not
+  rested: their `frozen` flag, spawn pulses and `fullChannel` are written every step.
+Not changed on purpose: `Transform3DSystem` (already queue-driven; its cost is the movers), `RouteFollowerSystem` /
+`StagedSceneSystem` (real motion), the visibility classification itself.
 Shadow casters: `shadowOnlyEntities()` - entities outside `visibleEntities()` (dormant excluded, same as
 the visible set) that still cast a shadow. Classified the same way as the camera - `SpatialIndex::classify()`
 against four side planes of a prism along the sun's direction, no near/far ("a tall caster toward the sun

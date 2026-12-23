@@ -27,4 +27,12 @@ final class FigureFooting
 
     /** @var array<int, array{0: float, 1: float, 2: float}> foot index => sample x, z, floor y */
     public array $feet = [];
+
+    /**
+     * Root position and rotation (x, y, z, then x, y, z, w) a standing figure was put on the floor at; null while it
+     * moves, settles, hauls or has no floor. The same pose again needs no work.
+     *
+     * @var array{0: float, 1: float, 2: float, 3: float, 4: float, 5: float, 6: float}|null
+     */
+    public ?array $rest = null;
 }
