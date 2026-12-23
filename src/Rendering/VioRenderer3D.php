@@ -4741,13 +4741,18 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         $this->warmShaders();
         $this->frameInstanceData = new \WeakMap();
         $this->sweepUnregisteredMeshes();
+        PerfProfiler::end();
+        PerfProfiler::begin('render3d.submit.frame_begin');
         $this->beginSubmitFrame();
+        PerfProfiler::end();
 
         // Instanced shadow proxies (DrawMeshInstanced::$shadowOnly) exist for the
         // shadow passes alone: collectShadowDraws() reads $commandList itself, every
-        // other pass below reads this list.
-        $commands = self::withoutInstancedShadowOnly($commandList->getCommands());
-        PerfProfiler::end();
+        // other pass below reads the list without them (filtered after the state walk,
+        // which sees whether there are any).
+        $commands = $commandList->getCommands();
+        $shadowOnlyInstanced = false;
+        $shadowOnlyMeshes = false;
 
         if (getenv('VIO_DEBUG') === '1') {
             $cmdTypes = [];
@@ -4790,8 +4795,14 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         $this->physicalLightFalloff = false;
         $this->grimeAmount = 0.0;
         foreach ($commands as $cmd) {
-            // Draws are most of a frame's commands and none of the state below: two tests instead of the whole ladder.
-            if ($cmd instanceof DrawMesh || $cmd instanceof DrawMeshInstanced) {
+            // Draws are most of a frame's commands and none of the state below: a test or two instead of the whole
+            // ladder. The shadow-only flags tell the later passes whether their filter has anything to drop.
+            if ($cmd instanceof DrawMesh) {
+                $shadowOnlyMeshes = $shadowOnlyMeshes || $cmd->shadowOnly;
+                continue;
+            }
+            if ($cmd instanceof DrawMeshInstanced) {
+                $shadowOnlyInstanced = $shadowOnlyInstanced || $cmd->shadowOnly;
                 continue;
             }
             if ($cmd instanceof Command\SetGrime) {
@@ -4892,6 +4903,9 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             } elseif ($cmd instanceof Command\SetFieldtracingProbes) {
                 $this->ingestProbeField($cmd);
             }
+        }
+        if ($shadowOnlyInstanced) {
+            $commands = self::withoutInstancedShadowOnly($commands);
         }
         PerfProfiler::end();
 
@@ -5071,7 +5085,9 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         // $viewCommands. The passes that intentionally keep the full list
         // anyway (minimap, planar reflection, ray-traced scene) are
         // unaffected: they read $commands too.
-        $viewCommands = self::withoutShadowOnlyDraws($viewCommands);
+        if ($shadowOnlyMeshes) {
+            $viewCommands = self::withoutShadowOnlyDraws($viewCommands);
+        }
         PerfProfiler::end();
         if (getenv('PHPOLYGON_DRAW_DEBUG') === '1' && $this->batchCullDebugFrame++ % 60 === 0) {
             $stats = $this->batchCuller->stats();
@@ -5157,12 +5173,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         // a reactive opaque material opens the reactive attachment for the pass.
         PerfProfiler::begin('render3d.submit.opaque_sort');
         if ($this->perfOrderCache) {
-            $orderHitsBefore = $this->opaqueOrderCache->stats()['hits'];
             $opaque = $this->opaqueOrderCache->sort($viewCommands, $this->motionThisFrame, $this->reactiveOpaqueThisFrame);
-            if ($this->profiling) {
-                // A count, not a time: 1 ms = the stored order was taken this frame.
-                PerfProfiler::record('render3d.count.opaque.order_cache_hit', ($this->opaqueOrderCache->stats()['hits'] - $orderHitsBefore) * 1_000_000);
-            }
         } else {
             $opaque = OpaqueDrawOrder::sort($viewCommands, $this->motionThisFrame, $this->reactiveOpaqueThisFrame);
         }
@@ -7657,7 +7668,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
     private bool $perfVariantMemo = true;
     /** PHPOLYGON_PERF_NORMAL_MATRIX: the normal matrix of a single draw without the whole inverse Mat4 (same bits). */
     private bool $perfNormalMatrix = true;
-    /** The opaque order of the frame before is reused when the draws list the same keys ({@see OpaqueDrawOrderCache}). */
+    /** The per-material answers of the opaque sort are kept between frames ({@see OpaqueDrawOrderCache}). */
     private bool $perfOrderCache = true;
     private OpaqueDrawOrderCache $opaqueOrderCache;
     /** PHPOLYGON_PERF_SHADOW_MEMO: the shadow collectors read each material once per frame. */

@@ -19,8 +19,8 @@ use PHPolygon\Rendering\ShaderProfiles;
 use PHPUnit\Framework\TestCase;
 
 /**
- * The cached opaque order is OpaqueDrawOrder::sort() over any run of frames: same tuples in the same order holding
- * THIS frame's command objects, same reactive flag, whatever changed between the frames.
+ * The opaque order with the per-material memo is OpaqueDrawOrder::sort() over any run of frames: same tuples in the same
+ * order holding THIS frame's command objects, same reactive flag, whatever changed between the frames.
  */
 final class OpaqueDrawOrderCacheTest extends TestCase
 {
@@ -97,7 +97,7 @@ final class OpaqueDrawOrderCacheTest extends TestCase
             $cache = new OpaqueDrawOrderCache();
             $spec = self::randomSpec(120);
             for ($f = 0; $f < 30; $f++) {
-                // Most frames repeat the key sequence with fresh command objects; some change a few draws, some drop or add.
+                // Most frames repeat the draws with fresh command objects; some change a few, some drop or add.
                 $roll = mt_rand(0, 5);
                 if ($roll === 0) {
                     $spec[mt_rand(0, count($spec) - 1)] = self::randomSpec(1)[0];
@@ -121,25 +121,6 @@ final class OpaqueDrawOrderCacheTest extends TestCase
             }
             $this->assertSameAsReference($cache, $commands, false, "numeric frame {$f}");
         }
-    }
-
-    public function testAnUnchangedKeySequenceIsAHitAndAChangedOneIsAMiss(): void
-    {
-        $cache = new OpaqueDrawOrderCache();
-        $spec = [['oc_b', 'box', false, false], ['oc_a', 'box', false, false], ['oc_a', 'cyl', true, false], ['oc_glass', 'box', false, false]];
-
-        $cache->sort(self::frame($spec), false);
-        self::assertSame(['hits' => 0, 'misses' => 1], $cache->stats());
-        $cache->sort(self::frame($spec), false);
-        $cache->sort(self::frame($spec), false);
-        self::assertSame(['hits' => 2, 'misses' => 1], $cache->stats(), 'fresh command objects, same keys');
-
-        $spec[1][1] = 'cyl';
-        $cache->sort(self::frame($spec), false);
-        self::assertSame(['hits' => 2, 'misses' => 2], $cache->stats(), 'a mesh changed');
-
-        $cache->sort(self::frame($spec), true);
-        self::assertSame(['hits' => 2, 'misses' => 3], $cache->stats(), 'motion changes what "moved" means');
     }
 
     public function testAMaterialReplacedBetweenFramesIsSeen(): void
@@ -190,7 +171,7 @@ final class OpaqueDrawOrderCacheTest extends TestCase
         $second = self::frame($spec);
         $order = $cache->sort($second, false);
 
-        self::assertSame(1, $cache->stats()['hits']);
+        self::assertCount(2, $order);
         foreach ($order as $tuple) {
             self::assertContains($tuple[2], $second);
             self::assertNotContains($tuple[2], $first);

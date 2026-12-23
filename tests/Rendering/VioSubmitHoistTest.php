@@ -258,24 +258,6 @@ final class VioSubmitHoistTest extends TestCase
         self::assertGreaterThan(0, $count($snap, 'mesh_lean'));
     }
 
-    public function testTheSortedOrderOfAnUnchangedKeySequenceIsTakenFromTheCache(): void
-    {
-        putenv('PHPOLYGON_PROFILE=1');
-        $hits = static function (array $snap): int {
-            return (int) round(($snap['render3d.count.opaque.order_cache_hit']['totalNs'] ?? 0) / 1_000_000);
-        };
-        PerfProfiler::reset();
-        $this->render($this->scene());
-        self::assertSame(0, $hits(PerfProfiler::snapshot()), 'the first frame sorts');
-        PerfProfiler::reset();
-        $this->render($this->scene(-3.0));
-        self::assertSame(1, $hits(PerfProfiler::snapshot()), 'the second frame lists the same keys (a slab moved)');
-
-        PerfProfiler::reset();
-        $this->render($this->scene(), ['PHPOLYGON_PERF_ORDER_CACHE' => '0']);
-        self::assertSame(0, $hits(PerfProfiler::snapshot()), 'the switch at 0 sorts every frame');
-    }
-
     public function testASecondIdenticalFrameTakesTheTokensOfThePointLightsFromTheCache(): void
     {
         putenv('PHPOLYGON_PROFILE=1');
