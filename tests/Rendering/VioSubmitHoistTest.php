@@ -229,6 +229,23 @@ final class VioSubmitHoistTest extends TestCase
         self::assertGreaterThan($count($on, 'mesh_full'), $count($off, 'mesh_full'), 'without the hoist every single draw takes the full path');
     }
 
+    public function testTheCasterCollectionReportsItsThreeStepsAsSubSections(): void
+    {
+        putenv('PHPOLYGON_PROFILE=1');
+        PerfProfiler::reset();
+        $this->render($this->scene());
+        $snap = PerfProfiler::snapshot();
+
+        foreach (['classify', 'group', 'resolve'] as $step) {
+            self::assertArrayHasKey("render3d.shadow.collect.sun.{$step}", $snap);
+        }
+        $steps = 0;
+        foreach (['classify', 'group', 'resolve'] as $step) {
+            $steps += $snap["render3d.shadow.collect.sun.{$step}"]['totalNs'];
+        }
+        self::assertLessThanOrEqual($snap['render3d.shadow.collect.sun']['totalNs'], $steps, 'the steps lie inside the section');
+    }
+
     public function testASecondIdenticalFrameTakesTheTokensOfThePointLightsFromTheCache(): void
     {
         putenv('PHPOLYGON_PROFILE=1');

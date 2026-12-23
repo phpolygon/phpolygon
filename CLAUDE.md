@@ -7803,6 +7803,20 @@ meant to be identical either way - an A/B capture is the check.
 - The old section `render3d.shadow.collect` is split into `render3d.shadow.collect.sun`, `.local` (spot light and the
   single point cube) and `.point` (the multi-cube casters, `collectPointCasters()`); `benchmarks/entity-cost.php` reads
   the three names.
+- The sun and local collections split into `render3d.shadow.collect.sun.classify` (per-command filter, material memo,
+  distance and cascade-mask tests), `.group` (`groupedCasterDraws`: DrawMesh casters packed per mesh) and `.resolve`
+  (instanced batches' instance data). `.local.*` exists the same way when a spot light casts.
+- **Why the sun collection is NOT on a worker (measured 2026-12-23, headless D3D12/WARP 320x180, 6000 entities, 30 frames,
+  `benchmarks/entity-cost.php`, not Code Rescue)**: `plain` (3799 DrawMesh casters, camera turning): collect.sun 6.2 ms =
+  classify 1.4 + group 4.7. With the camera still `.group` falls to 0.6 ms: the packed-matrix reuse in `groupedCasterDraws`
+  is all-or-nothing (one caster entering or leaving the visible set repacks every group). `batchable`: collect.sun 2.6 ms is
+  almost all `.resolve`, but that is `resolveInstanceData`'s per-frame memo: with shadows off `render3d.submit.opaque` rises
+  0.62 -> 3.34 ms, so the cost only moves to the colour pass. The pure-math part a worker could take (cascade masks from
+  cached sphere bounds) is 0.2 ms. Sending the matrices to a worker costs what packing them costs: 3800 `Mat4::toArray()`
+  arrays, 20 groups, `AsyncJobPool` 1 worker, submit + collect on the main thread 1.5-1.9 ms against 2.1 ms packing inline
+  (8 runs). A worker only wins when the payload is held in `WorkerCache` and sent incrementally, and the thing to hold is
+  the per-caster pack, which the main thread can cache itself. The lever is an incremental repack (per group or per chunk
+  cache keyed by Mat4 identity), not a thread.
 - Tests: `NormalMatrixTest`, `OpaqueRunsTest`, `ShadowMaterialMemoTest`, `PointShadowTokenCacheTest` (a light moving, a
   caster moving, a material look change, a mesh version bump or clear, an unkeyable frame), `PointShadowReachKeyedTest` (pure PHP); `VioSubmitHoistTest` (GPU: the same
   six frames with every switch at 0 and with all on give the same bytes, counters show the short bodies, the token cache
