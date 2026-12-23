@@ -590,6 +590,15 @@ final class ProcModeShaderRegistry
             self::$modeVariant[$mode] = $name;
         }
         self::$variants[$name] = ['modes' => $modes, 'omit' => $omit, 'lazy' => $lazy, 'keepOrder' => $keepOrder];
+        self::$variantsVersion++;
+    }
+
+    /** Bumped when the variants (and with them the program a mode draws with) change; {@see OpaqueDrawOrderCache} keys on it. */
+    private static int $variantsVersion = 0;
+
+    public static function variantsVersion(): int
+    {
+        return self::$variantsVersion;
     }
 
     /**
@@ -1016,6 +1025,7 @@ final class ProcModeShaderRegistry
         self::$order = [];
         self::$variants = [];
         self::$modeVariant = [];
+        self::$variantsVersion++;
         self::$baseOmissions = [];
         self::$uniforms = [];
         self::$samplers = [];

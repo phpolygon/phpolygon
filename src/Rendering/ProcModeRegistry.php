@@ -32,11 +32,20 @@ final class ProcModeRegistry
     /** @var array<string, int> per-material-id result cache */
     private static array $cache = [];
 
+    /** Bumped on every change of the mapping: what was derived from a material's mode (the opaque order) is stale then. */
+    private static int $version = 0;
+
+    public static function version(): int
+    {
+        return self::$version;
+    }
+
     /** Map a material-id PREFIX to a proc_mode int. */
     public static function map(string $prefix, int $mode): void
     {
         self::$prefixToMode[$prefix] = $mode;
         self::$cache = []; // registrations happen at boot, before the first draw
+        self::$version++;
     }
 
     /**
@@ -84,5 +93,6 @@ final class ProcModeRegistry
     {
         self::$prefixToMode = [];
         self::$cache = [];
+        self::$version++;
     }
 }
