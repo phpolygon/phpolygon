@@ -41,6 +41,13 @@ final class PerfProfiler
 
     private static ?\ExcimerProfiler $excimer = null;
 
+    /**
+     * Frame timeline ({@see startTimeline()}): every begin()/end() pair with its start, end and depth, grouped by frame.
+     *
+     * @var array{limit:int, skip:int, seen:int, base:int, open:bool, done:bool, frames:list<array{start:int, end:int}>, events:list<array{frame:int, name:string, start:int, end:int, depth:int}>}|null
+     */
+    private static ?array $timeline = null;
+
     /** @var array{0:int,1:int}|null Last GC snapshot: [runs, collected] */
     private static ?array $gcBaseline = null;
 
@@ -70,7 +77,17 @@ final class PerfProfiler
 
         $frame = \array_pop(self::$stack);
         $name = $frame['name'];
-        $elapsed = (int) hrtime(true) - $frame['start'];
+        $now = (int) hrtime(true);
+        $elapsed = $now - $frame['start'];
+        if (self::$timeline !== null && self::$timeline['open']) {
+            self::$timeline['events'][] = [
+                'frame' => \count(self::$timeline['frames']) - 1,
+                'name' => $name,
+                'start' => $frame['start'] - self::$timeline['base'],
+                'end' => $now - self::$timeline['base'],
+                'depth' => \count(self::$stack),
+            ];
+        }
 
         if (!isset(self::$sections[$name])) {
             self::$sections[$name] = [0, 0];
@@ -81,6 +98,78 @@ final class PerfProfiler
         if (self::$backend === self::BACKEND_SPX && \function_exists('spx_report_user_event')) {
             \spx_report_user_event($name . '.end');
         }
+    }
+
+    /**
+     * Starts recording a frame timeline: every section with its start and end time, in order, per frame, so that the
+     * time no section covers shows up ({@see PerfTimeline::analyse()}). Frames are delimited by {@see frameMark()}.
+     * Turns the native backend on when no profiling backend is active.
+     *
+     * @param int $frames how many frames to record
+     * @param int $skip frame marks to ignore first (loading, warm-up)
+     */
+    public static function startTimeline(int $frames = 120, int $skip = 120): void
+    {
+        if (self::backend() === self::BACKEND_NONE) {
+            self::$backend = self::BACKEND_NATIVE;
+        }
+        self::$timeline = [
+            'limit' => $frames, 'skip' => $skip, 'seen' => 0, 'base' => (int) hrtime(true),
+            'open' => false, 'done' => false, 'frames' => [], 'events' => [],
+        ];
+    }
+
+    /** Marks the start of a frame (and the end of the one before). A no-op unless a timeline is recording. */
+    public static function frameMark(): void
+    {
+        $t = self::$timeline;
+        if ($t === null || $t['done']) {
+            return;
+        }
+        $now = (int) hrtime(true) - $t['base'];
+        if ($t['open']) {
+            $last = \count($t['frames']) - 1;
+            $t['frames'][$last] = ['start' => $t['frames'][$last]['start'], 'end' => $now];
+            $t['open'] = false;
+            if (\count($t['frames']) >= $t['limit']) {
+                $t['done'] = true;
+                self::$timeline = $t;
+
+                return;
+            }
+        }
+        if ($t['seen']++ >= $t['skip']) {
+            $t['frames'][] = ['start' => $now, 'end' => $now];
+            $t['open'] = true;
+        }
+        self::$timeline = $t;
+    }
+
+    /** True while the timeline still wants frames. */
+    public static function isRecordingTimeline(): bool
+    {
+        return self::$timeline !== null && !self::$timeline['done'];
+    }
+
+    /**
+     * Stops the timeline and returns it: times in nanoseconds from the moment it started. A frame still open is dropped.
+     *
+     * @return array{frames: list<array{start:int, end:int}>, events: list<array{frame:int, name:string, start:int, end:int, depth:int}>}
+     */
+    public static function stopTimeline(): array
+    {
+        $t = self::$timeline;
+        self::$timeline = null;
+        if ($t === null) {
+            return ['frames' => [], 'events' => []];
+        }
+        if ($t['open']) {
+            $last = \count($t['frames']) - 1;
+            \array_pop($t['frames']);
+            $t['events'] = \array_values(\array_filter($t['events'], static fn (array $e): bool => $e['frame'] !== $last));
+        }
+
+        return ['frames' => $t['frames'], 'events' => $t['events']];
     }
 
     /**
@@ -176,6 +265,7 @@ final class PerfProfiler
     {
         self::$sections = [];
         self::$stack = [];
+        self::$timeline = null;
         self::$gcBaseline = null;
         self::$backend = -1;
     }

@@ -19,6 +19,7 @@ use PHPolygon\Rendering\GraphicsSettings;
 use PHPolygon\Rendering\MaterialRegistry;
 use PHPolygon\Rendering\Quality\GrassQuality;
 use PHPolygon\Rendering\RenderCommandList;
+use PHPolygon\Runtime\PerfProfiler;
 use PHPolygon\System\GrassSystem;
 use PHPolygon\Vegetation\GrassDetail;
 use PHPolygon\Vegetation\GrassMask;
@@ -95,6 +96,33 @@ final class GrassSystemTest extends TestCase
     {
         $s = new GrassSystem($this->list, $q);
         return $s;
+    }
+
+    public function testAFieldWithNothingInSightIsAtRestWithTheCamera(): void
+    {
+        // Every cell is built and empty (no tufts at all): the visible set is empty, so is the signature.
+        $field = $this->field();
+        $field->density = 0.0;
+        $system = $this->system();
+        $system->prewarm($this->world, 0.0, 0.0);
+        PerfProfiler::reset();
+        PerfProfiler::startTimeline(100, 0);
+        try {
+            foreach (range(1, 5) as $_) {
+                $this->camera();
+                PerfProfiler::frameMark();
+                $system->render($this->world);
+            }
+            PerfProfiler::frameMark();
+            $plans = PerfProfiler::snapshot()['grass.plan']['calls'] ?? 0;
+        } finally {
+            PerfProfiler::stopTimeline();
+            PerfProfiler::reset();
+        }
+
+        self::assertSame([], $this->draws());
+        // The first frame plans (nothing was emitted yet), the same camera after it re-sends.
+        self::assertLessThanOrEqual(2, $plans, 'a field that shows nothing is re-planned every frame');
     }
 
     public function testEmitsOneShadowlessDrawPerVariantAndLodPlusTheFrameState(): void

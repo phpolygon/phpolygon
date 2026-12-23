@@ -166,6 +166,25 @@ final class GrassGroundRaster
         $iz = (int) floor($gz);
         $fx = $gx - $ix;
         $fz = $gz - $iz;
+        // Nearly every point has its four corners in one measured block: one lookup instead of four.
+        $lx = $ix & self::BLOCK_MASK;
+        $lz = $iz & self::BLOCK_MASK;
+        if ($lx !== self::BLOCK_MASK && $lz !== self::BLOCK_MASK) {
+            $block = $this->kinds[($ix >> self::BLOCK_BITS) << self::KEY_SHIFT | (($iz >> self::BLOCK_BITS) & self::KEY_MASK)] ?? null;
+            if ($block !== null) {
+                $i = ($lz << self::BLOCK_BITS) | $lx;
+                $k00 = $block[$i];
+                $k10 = $block[$i + 1];
+                $k01 = $block[$i + self::BLOCK_ROW];
+                $k11 = $block[$i + self::BLOCK_ROW + 1];
+                if ($k00 !== self::UNMEASURED && $k10 !== self::UNMEASURED && $k01 !== self::UNMEASURED && $k11 !== self::UNMEASURED) {
+                    return (1.0 - $fx) * (1.0 - $fz) * ($k00 === $kind ? 1.0 : 0.0)
+                        + $fx * (1.0 - $fz) * ($k10 === $kind ? 1.0 : 0.0)
+                        + (1.0 - $fx) * $fz * ($k01 === $kind ? 1.0 : 0.0)
+                        + $fx * $fz * ($k11 === $kind ? 1.0 : 0.0);
+                }
+            }
+        }
         return (1.0 - $fx) * (1.0 - $fz) * ($this->kind($ix, $iz) === $kind ? 1.0 : 0.0)
             + $fx * (1.0 - $fz) * ($this->kind($ix + 1, $iz) === $kind ? 1.0 : 0.0)
             + (1.0 - $fx) * $fz * ($this->kind($ix, $iz + 1) === $kind ? 1.0 : 0.0)
@@ -188,6 +207,24 @@ final class GrassGroundRaster
         $iz = (int) floor($gz);
         $fx = $gx - $ix;
         $fz = $gz - $iz;
+        $lx = $ix & self::BLOCK_MASK;
+        $lz = $iz & self::BLOCK_MASK;
+        if ($lx !== self::BLOCK_MASK && $lz !== self::BLOCK_MASK) {
+            $block = $this->kinds[($ix >> self::BLOCK_BITS) << self::KEY_SHIFT | (($iz >> self::BLOCK_BITS) & self::KEY_MASK)] ?? null;
+            if ($block !== null) {
+                $i = ($lz << self::BLOCK_BITS) | $lx;
+                $k00 = $block[$i];
+                $k10 = $block[$i + 1];
+                $k01 = $block[$i + self::BLOCK_ROW];
+                $k11 = $block[$i + self::BLOCK_ROW + 1];
+                if ($k00 !== self::UNMEASURED && $k10 !== self::UNMEASURED && $k01 !== self::UNMEASURED && $k11 !== self::UNMEASURED) {
+                    return (1.0 - $fx) * (1.0 - $fz) * ($k00 > 0 ? 1.0 : 0.0)
+                        + $fx * (1.0 - $fz) * ($k10 > 0 ? 1.0 : 0.0)
+                        + (1.0 - $fx) * $fz * ($k01 > 0 ? 1.0 : 0.0)
+                        + $fx * $fz * ($k11 > 0 ? 1.0 : 0.0);
+                }
+            }
+        }
         return (1.0 - $fx) * (1.0 - $fz) * ($this->kind($ix, $iz) > 0 ? 1.0 : 0.0)
             + $fx * (1.0 - $fz) * ($this->kind($ix + 1, $iz) > 0 ? 1.0 : 0.0)
             + (1.0 - $fx) * $fz * ($this->kind($ix, $iz + 1) > 0 ? 1.0 : 0.0)
