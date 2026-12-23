@@ -5,17 +5,23 @@ declare(strict_types=1);
 namespace PHPolygon\Tests\System;
 
 use PHPolygon\Component\Camera3DComponent;
+use PHPolygon\Component\DirectionalLight;
 use PHPolygon\Component\MeshRenderer;
 use PHPolygon\Component\Transform3D;
 use PHPolygon\ECS\Entity;
 use PHPolygon\ECS\World;
 use PHPolygon\Engine;
 use PHPolygon\EngineConfig;
+use PHPolygon\Geometry\BoxMesh;
+use PHPolygon\Geometry\MeshRegistry;
 use PHPolygon\Math\Quaternion;
 use PHPolygon\Math\Vec3;
+use PHPolygon\Rendering\Color;
 use PHPolygon\Rendering\Command\SetCamera;
 use PHPolygon\Rendering\RenderCommandList;
 use PHPolygon\System\Camera3DSystem;
+use PHPolygon\System\Transform3DSystem;
+use PHPolygon\Visibility\OcclusionSource;
 use PHPolygon\Visibility\VisibilityService;
 use PHPUnit\Framework\TestCase;
 
@@ -145,30 +151,80 @@ final class Camera3DSystemRestTest extends TestCase
         self::assertNotEquals($c->viewMatrix->toArray(), $d->viewMatrix->toArray());
     }
 
-    public function testEntityMovingUnderAStillCameraIsNotStale(): void
+    public function testAnEntityMovingIntoViewUnderAStillCameraIsSeen(): void
     {
-        // The index version moves with the entity, so the memo must miss.
+        // Through the real path: Transform3DSystem drains the move, the index version moves, the memo misses.
+        MeshRegistry::clear();
+        MeshRegistry::register('box', BoxMesh::generate(1.0, 1.0, 1.0));
+        $engine = new Engine(new EngineConfig(headless: true));
+        $world = new World();
+        $list = new RenderCommandList();
+        $t3 = new Transform3DSystem();
+        $world->addSystem($t3);
+        $sys = new Camera3DSystem($list, 800, 600, null, $engine);
+        $this->camera($world, new Vec3(0.0, 2.0, 0.0));
+        $mesh = $world->createEntity();
+        $mesh->attach(new Transform3D(position: new Vec3(0.0, 2.0, 500.0))); // behind the camera
+        $mesh->attach(new MeshRenderer('box', 'm'));
+        $vis = VisibilityService::forWorld($world);
+
+        $t3->update($world, 1 / 60);
+        $this->frame($sys, $world, $list, $engine);
+        $this->frame($sys, $world, $list, $engine);
+        self::assertFalse($vis->isVisible($mesh->id));
+        self::assertSame(1, $vis->memoStats()['viewMisses']);
+
+        $mesh->get(Transform3D::class)->position = new Vec3(0.0, 2.0, -5.0);
+        $t3->update($world, 1 / 60);
+        $this->frame($sys, $world, $list, $engine);
+        self::assertTrue($vis->isVisible($mesh->id), 'the entity that moved in front of a still camera is seen at once');
+    }
+
+    public function testAWokenShadowCasterIsSeenUnderAStillCameraWithoutInvalidate(): void
+    {
+        MeshRegistry::clear();
+        MeshRegistry::register('box', BoxMesh::generate(1.0, 1.0, 1.0));
         $engine = new Engine(new EngineConfig(headless: true));
         $world = new World();
         $list = new RenderCommandList();
         $sys = new Camera3DSystem($list, 800, 600, null, $engine);
         $this->camera($world, new Vec3(0.0, 2.0, 0.0));
-
-        $mesh = $world->createEntity();
-        $mesh->attach(new Transform3D(position: new Vec3(0.0, 0.0, 500.0)));
-        $mesh->attach(new MeshRenderer(meshId: 'box', materialId: 'm'));
-
-        $this->frame($sys, $world, $list, $engine);
+        $world->createEntity()->attach(new DirectionalLight(direction: new Vec3(0.0, -1.0, 0.0), color: new Color(1.0, 1.0, 1.0), intensity: 1.0));
+        $caster = $world->createEntity();
+        $caster->attach(new Transform3D(position: new Vec3(0.0, 2.0, 10.0))); // behind the camera
+        $caster->attach(new MeshRenderer('box', 'm'));
+        $world->setEntityDormant($caster->id, true);
         $vis = VisibilityService::forWorld($world);
-        $before = $vis->memoStats()['viewMisses'];
-        $this->move($mesh, new Vec3(0.0, 0.0, -5.0));
-        $mesh->get(MeshRenderer::class)->visible = true;
-        $vis->index()->update($mesh->id, 0.0, 0.0, -5.0);
-        $this->frame($sys, $world, $list, $engine);
 
-        self::assertSame($before + 1, $vis->memoStats()['viewMisses']);
+        $this->frame($sys, $world, $list, $engine);
+        $this->frame($sys, $world, $list, $engine);
+        self::assertSame([], $vis->shadowOnlyEntities());
+
+        $world->setEntityDormant($caster->id, false);
+        $this->frame($sys, $world, $list, $engine);
+        self::assertSame([$caster->id], $vis->shadowOnlyEntities());
     }
 
+    public function testAnOccluderKeepsFreshMatricesEveryFrame(): void
+    {
+        $engine = new Engine(new EngineConfig(headless: true));
+        $world = new World();
+        $list = new RenderCommandList();
+        $sys = new Camera3DSystem($list, 800, 600, null, $engine);
+        $this->camera($world, new Vec3(1.0, 2.0, 3.0));
+        VisibilityService::forWorld($world)->setOcclusionSource(new class implements OcclusionSource {
+            public function occludes(float $x, float $y, float $z, float $radius): bool
+            {
+                return false;
+            }
+        });
+
+        $a = $this->frame($sys, $world, $list, $engine);
+        $b = $this->frame($sys, $world, $list, $engine);
+
+        self::assertNotSame($a->viewMatrix, $b->viewMatrix);
+        self::assertSame($a->viewMatrix->toArray(), $b->viewMatrix->toArray());
+    }
     public function testRestCanBeSwitchedOff(): void
     {
         putenv('PHPOLYGON_CAMERA_REST=0');

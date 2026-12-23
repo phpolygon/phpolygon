@@ -26,9 +26,15 @@ final class HumanoidWalkSystemRestTest extends TestCase
 {
     private const FIGURES = 6;
 
-    /** A floor with a slope and a kerb, a pure function of the position. */
+    /** False until a region streams in: there is no floor for x < -2 before. */
+    private static bool $floorAppears = false;
+
+    /** A floor with a slope and a kerb, a pure function of the position (and of $floorAppears). */
     private static function floor(float $x, float $z, float $maxY): ?float
     {
+        if (!self::$floorAppears && $x < -2.0) {
+            return null;
+        }
         $y = 0.05 * $x + ($z > 3.0 ? 0.12 : 0.0);
 
         return $y <= $maxY ? $y : null;
@@ -84,7 +90,9 @@ final class HumanoidWalkSystemRestTest extends TestCase
 
         mt_srand(77);
         $restFrames = 0;
+        self::$floorAppears = false;
         for ($frame = 0; $frame < 400; $frame++) {
+            self::$floorAppears = $frame >= 200;
             foreach ([[$wa, $rootsA], [$wb, $rootsB]] as $k => [$world, $roots]) {
                 mt_srand(1000 + $frame); // the same draws for both worlds
                 foreach ($roots as $i => $id) {
@@ -133,6 +141,37 @@ final class HumanoidWalkSystemRestTest extends TestCase
             $restFrames += $this->countResting($a);
         }
         self::assertGreaterThan(300, $restFrames, 'the sequence stands still often enough to test the rest');
+    }
+
+    public function testAFootWithoutAFloorIsProbedAgainAndFindsItWhenItAppears(): void
+    {
+        // One foot stands over a region without a floor; it appears later. A figure that rested on the other
+        // foot's sample alone would never react.
+        $available = false;
+        $ground = static function (float $x, float $z, float $maxY) use (&$available): ?float {
+            // The region that streams in lies higher than the rest.
+            return $x > 0.02 ? ($available ? 0.3 : null) : 0.1;
+        };
+        $worlds = [];
+        $systems = [];
+        $roots = [];
+        foreach ([true, false] as $rest) {
+            [$world, $ids] = $this->scene();
+            $system = new HumanoidWalkSystem(ground: $ground, groundPartLift: 0.02);
+            $system->rest = $rest;
+            $worlds[] = $world;
+            $systems[] = $system;
+            $roots[] = $ids[0];
+        }
+        for ($frame = 0; $frame < 60; $frame++) {
+            $available = $frame >= 30;
+            foreach ($worlds as $k => $world) {
+                $systems[$k]->update($world, 0.016);
+            }
+            $a = $worlds[0]->getComponent($roots[0], Transform3D::class)->position;
+            $b = $worlds[1]->getComponent($roots[1], Transform3D::class)->position;
+            self::assertSame($b->toArray(), $a->toArray(), "root position, frame $frame");
+        }
     }
 
     private function countResting(HumanoidWalkSystem $system): int

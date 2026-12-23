@@ -216,7 +216,8 @@ class HumanoidWalkSystem extends AbstractSystem
                 $sink->cacheKey = $haul === null && !$released ? $key : null;
             }
             $this->apply($world, $state, $root, $poses, $sink instanceof SkinnedPartPoses ? $sink : null);
-            if (!$moving && !$settling && $haul === null && !$released && $bob !== null) {
+            // Both feet need a sample: a foot without one is probed again every step and may find a floor later.
+            if (!$moving && !$settling && $haul === null && !$released && $bob !== null && isset($state->feet[0], $state->feet[1])) {
                 $state->rest = [$root->position->x, $root->position->y, $root->position->z, $root->rotation->x, $root->rotation->y, $root->rotation->z, $root->rotation->w];
             }
         }

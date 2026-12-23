@@ -151,6 +151,7 @@ final class VisibilityService
     private float $memoCasterOrthoSize = 0.0;
     private int $memoCasterResolution = 0;
     private int $memoCasterIndexVersion = -1;
+    private int $memoDormancyVersion = -1;
     private int $casterMemoHits = 0;
     private int $casterMemoMisses = 0;
 
@@ -222,8 +223,12 @@ final class VisibilityService
             $lightX = $lightDir?->x;
             $lightY = $lightDir?->y;
             $lightZ = $lightDir?->z;
+            // classifyCasters() leaves a dormant entity out and a wake fires no event, so the memo has to see the
+            // dormancy version itself (the visible set is filtered at read time and needs none).
+            $dormancyVersion = $this->boundWorld?->dormancyVersion() ?? -1;
             $casterUnchanged = $viewUnchanged
                 && $this->hasCasterMemo
+                && $this->memoDormancyVersion === $dormancyVersion
                 && $this->memoLightX === $lightX
                 && $this->memoLightY === $lightY
                 && $this->memoLightZ === $lightZ
@@ -245,6 +250,7 @@ final class VisibilityService
                 $this->memoCasterOrthoSize = $casterOrthoSize;
                 $this->memoCasterResolution = $casterResolution;
                 $this->memoCasterIndexVersion = $indexVersion;
+                $this->memoDormancyVersion = $dormancyVersion;
             }
         } finally {
             PerfProfiler::end();
@@ -316,12 +322,25 @@ final class VisibilityService
     public function setMinShadowCasterRadius(float $metres): void
     {
         $this->minShadowCasterRadius = max(0.0, $metres);
+        // The memo does not key on it: a still camera would keep the sets of the old threshold.
+        $this->invalidate();
     }
 
     /** Plugs in an optional occluder - see {@see OcclusionSource}. Null (default) occludes nothing. */
     public function setOcclusionSource(?OcclusionSource $source): void
     {
         $this->occlusion = $source;
+        $this->invalidate();
+    }
+
+    /**
+     * Whether a camera that did not move may be handed the same matrix instances again (see
+     * {@see \PHPolygon\System\Camera3DSystem}). Not with an occluder: what it hides can change while the camera
+     * stands still, and the memo cannot see that.
+     */
+    public function allowsStillMatrices(): bool
+    {
+        return $this->occlusion === null;
     }
 
     /**

@@ -211,7 +211,9 @@ class Camera3DSystem extends AbstractSystem
             // A camera that did not move keeps its matrix instances: the visibility
             // service memoizes the view by identity, so equal-but-new matrices
             // made it classify the whole scene again every frame.
-            if ($this->restEnabled) {
+            // (Not with an occluder set on the service: what it hides can change under a still camera.)
+            $visibility = VisibilityService::forWorld($world);
+            if ($this->restEnabled && $visibility->allowsStillMatrices()) {
                 if ($this->lastView !== null && $this->lastView->equals($viewMatrix)) {
                     $viewMatrix = $this->lastView;
                 }
@@ -232,7 +234,7 @@ class Camera3DSystem extends AbstractSystem
             // frame's visibility ready when IT renders - registration order
             // then stops mattering (each of them calls beginFrameFrom() too,
             // which is a cheap memo hit when nothing changed since).
-            VisibilityService::forWorld($world)->beginFrameFrom($world, $this->commandList);
+            $visibility->beginFrameFrom($world, $this->commandList);
             break; // Only one active camera per frame
         }
     }
