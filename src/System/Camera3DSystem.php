@@ -41,6 +41,13 @@ class Camera3DSystem extends AbstractSystem
      */
     private array $interp = [];
 
+    /** The matrices of the last frame, handed out again while the camera stands still. */
+    private ?Mat4 $lastView = null;
+    private ?Mat4 $lastProjection = null;
+
+    /** False (`PHPOLYGON_CAMERA_REST=0`) builds new matrices every frame, as before. */
+    private readonly bool $restEnabled;
+
     /** Flags SetCamera::$cut on teleports, camera switches and the first frame. */
     private readonly CameraCutDetector $cuts;
 
@@ -56,6 +63,7 @@ class Camera3DSystem extends AbstractSystem
         $this->interpolate = $engine !== null
             && getenv('PHPOLYGON_NO_CAMERA_INTERP') !== '1';
         $this->cuts = new CameraCutDetector(self::SNAP_DIST_SQ);
+        $this->restEnabled = getenv('PHPOLYGON_CAMERA_REST') !== '0';
     }
 
     /**
@@ -93,6 +101,8 @@ class Camera3DSystem extends AbstractSystem
     public function onWorldClear(World $world): void
     {
         $this->interp = [];
+        $this->lastView = null;
+        $this->lastProjection = null;
         $this->cuts->reset();
     }
 
@@ -198,6 +208,20 @@ class Camera3DSystem extends AbstractSystem
 
             // A snapped teleport shows up as an eye jump between two rendered
             // frames, interpolated or not; it is reported on the first frame only.
+            // A camera that did not move keeps its matrix instances: the visibility
+            // service memoizes the view by identity, so equal-but-new matrices
+            // made it classify the whole scene again every frame.
+            if ($this->restEnabled) {
+                if ($this->lastView !== null && $this->lastView->equals($viewMatrix)) {
+                    $viewMatrix = $this->lastView;
+                }
+                if ($this->lastProjection !== null && $this->lastProjection->equals($projectionMatrix)) {
+                    $projectionMatrix = $this->lastProjection;
+                }
+                $this->lastView = $viewMatrix;
+                $this->lastProjection = $projectionMatrix;
+            }
+
             $cut = $this->cuts->observe($entity->id, $worldPos);
             $this->commandList->add(new SetCamera($viewMatrix, $projectionMatrix, $cut));
 

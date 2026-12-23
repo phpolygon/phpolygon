@@ -279,6 +279,12 @@ class Mat4
         return new Vec3($this->m[12], $this->m[13], $this->m[14]);
     }
 
+    /** Same 16 values (`-0.0` equals `0.0`, a NaN equals nothing). */
+    public function equals(self $other): bool
+    {
+        return $this->m === $other->m;
+    }
+
     /** @return float[] */
     public function toArray(): array
     {

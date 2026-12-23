@@ -1492,6 +1492,41 @@ Three changes, none changes a result:
   already turned (a margin would have to be culled in, which costs what is saved). `sync` reads the `World` and
   `Transform3DSystem`, which a worker cannot.
 
+**Resting systems (2026-12-23, branch `perf/resting-systems`).** A render or update system that did its full work every
+frame although nothing it reads changed now rests, with a cheap signature and an A/B switch; the frame on which an input
+changes does what it did before (each one has an oracle test that runs a seeded sequence through a resting and an
+always-run instance and compares everything they emit or write). Headless microbenchmarks, median of 7 interleaved
+runs (`E:\ClaudeTemp\phpolygon\resting-bench\bench_rest.php`, not in the repo), per frame, rest on / off:
+- `Camera3DSystem` keeps the previous frame's view and projection `Mat4` while the new ones have the same 16 values
+  (`Mat4::equals()`); the visibility memo compares matrices by instance identity, so a still camera used to
+  reclassify the whole scene every frame. A still camera with 3000 static meshes: `update()+render()` 0.024 / 0.448 ms.
+  Any change to the index (an entity that moves, appears or hides bumps `SpatialIndex::version()`) still misses, as
+  before. `PHPOLYGON_CAMERA_REST=0` builds new matrices every frame. `Camera3DSystemRestTest`.
+- `FoliageInstanceSystem`: a component whose `SetCamera` view and projection instances, settings (`version`, the five
+  distances, `castShadows`, `glow`, `cullMargin`, `rebuildDistance`, `cellSize`, `frustumCulling`) and cull state equal
+  last frame's re-sends its stored batches without testing a cell or building a signature; the eye is inverted once per
+  view instance. `lastRestCount` counts them; `$rest = false` switches it off. 4 x 1500 plants, still camera: 0.019 /
+  1.596 ms. `FoliageInstanceSystemRestTest`.
+- `ParticleSystem`: an emitter with rate 0 and less than one particle owed no longer reads its world position or
+  tests `activeDistance` in `update()` (`spawnRows()` returned nothing for it); the camera eye is inverted once per view
+  instance. Everything else stays: the off-screen pause, the ledger clock and `paused` flag depend on every frame, so
+  an idle GPU emitter is not skipped. Measured on the GPU tier on a SOFTWARE adapter (d3d12, "Microsoft Basic Render
+  Driver", headless; real GPUs will differ): 40 idle emitters cost 0.086 ms `update()` + 0.184 ms `render()`, eight live
+  GPU emitters 2.8 ms `render()` (about 0.33 ms each: two compute dispatches and the spawn inject) - the cost of a frame
+  with particles is the live emitters, not the idle ones. `ParticleSystemRestTest`
+  (checksum recorded with the code before the change).
+- `HumanoidWalkSystem`: a figure that stands where `stand()` last put it (root position and rotation equal, not moving,
+  settling, hauling or released, floor found) skips the whole step: no floor probes, no part writes, no dirty marks.
+  `FigureFooting::$rest` holds the record; `$rest = false` switches it off. 150 standing figures: 0.263 / 1.983 ms.
+  The contact-shadow part is owned by this system (a foreign write to it is no longer undone every frame).
+  `HumanoidWalkSystemRestTest`.
+- `SignalMotionSystem`: a free-running `SignalSpin` that is off, fully ramped down, seated and in range returns before the
+  view test and the ramp step. 200 stopped spins: 0.151 / 0.312 ms. `SignalMotionSystemRestTest`. Tracks are not
+  rested: their `frozen` flag, spawn pulses and `fullChannel` are written every step.
+Not changed on purpose: `Transform3DSystem` (already queue-driven; its cost is the movers), `RouteFollowerSystem` /
+`StagedSceneSystem` (real motion), the visibility classification itself (an index that changes every frame - moving
+entities - defeats the memo; incremental per-cell classification would be the next step).
+
 Shadow casters: `shadowOnlyEntities()` - entities outside `visibleEntities()` (dormant excluded, same as
 the visible set) that still cast a shadow. Classified the same way as the camera - `SpatialIndex::classify()`
 against four side planes of a prism along the sun's direction, no near/far ("a tall caster toward the sun
