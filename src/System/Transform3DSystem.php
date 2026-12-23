@@ -46,7 +46,7 @@ use PHPolygon\ECS\World;
  * happens not to have changed this tick still keeps its matrix instance.
  *
  * Safety net: Vec3/Quaternion are mutable, so `$t->position->x = …` never
- * runs a hook. Every tick, a 1/32 slice of the RESTING set (entities not
+ * runs a hook. Every tick, a 1/N slice (N = safetyNetDivisor, default 32) of the RESTING set (entities not
  * currently being processed) is checked the old brute-force way. An entity
  * caught this way is logged once (see logSafetyNetCatch()) and moved into
  * $permanentlyActive: it never rests again and is reprocessed (still gated
@@ -73,8 +73,8 @@ use PHPolygon\ECS\World;
  */
 class Transform3DSystem extends AbstractSystem
 {
-    /** Width of the safety-net sample: 1/N of the resting set is re-verified every tick. */
-    private const SAFETY_NET_SAMPLE_DIVISOR = 32;
+    /** Default width of the safety-net sample: 1/N of the resting set is re-verified every tick. */
+    public const DEFAULT_SAFETY_NET_DIVISOR = 32;
 
     /** Fewest ticks between two scans of the parked set for woken entities (a design value). */
     private const PARKED_RESCAN_TICKS = 8;
@@ -183,10 +183,37 @@ class Transform3DSystem extends AbstractSystem
     /** @var array<string, int> sums over every update() call since construction / {@see resetTickTotals()} */
     private array $tickTotals = ['ticks' => 0];
 
-    public function __construct()
+    /** 1/N of the resting set is re-verified per tick; see {@see setSafetyNetDivisor()}. */
+    private int $safetyNetDivisor;
+
+    /**
+     * @param int $safetyNetDivisor 1/N of the resting set is brute-force compared every tick to catch in-place
+     *        Vec3/Quaternion writes made without touch(). A bigger N is cheaper per tick and detects such a write
+     *        up to N ticks late; code that calls touch() after every in-place write is unaffected by N.
+     */
+    public function __construct(int $safetyNetDivisor = self::DEFAULT_SAFETY_NET_DIVISOR)
     {
+        $this->setSafetyNetDivisor($safetyNetDivisor);
         $this->dirtyQueue = new TransformDirtyQueue();
         $this->parkDormant = getenv('PHPOLYGON_PERF_DORMANT_SAMPLING') !== '0';
+    }
+
+    /**
+     * Sets the safety-net divisor (default 32, must be >= 1). Takes effect from the next tick. Raise it (e.g.
+     * 128) in a game that calls touch() after every in-place write; the detection latency of a missed write
+     * grows to that many ticks.
+     */
+    public function setSafetyNetDivisor(int $divisor): void
+    {
+        if ($divisor < 1) {
+            throw new \InvalidArgumentException("Transform3DSystem safety-net divisor must be >= 1, got {$divisor}.");
+        }
+        $this->safetyNetDivisor = $divisor;
+    }
+
+    public function safetyNetDivisor(): int
+    {
+        return $this->safetyNetDivisor;
     }
 
     public function register(World $world): void
@@ -217,7 +244,7 @@ class Transform3DSystem extends AbstractSystem
             $dirty[$id] = true;
             $this->tick['woken']++;
         }
-        // 1/32 of the resting set, brute-force compared - catches in-place
+        // 1/N of the resting set, brute-force compared - catches in-place
         // Vec3/Quaternion writes the hooks above never saw.
         foreach ($this->sampleSafetyNet($world, $dirty) as $id) {
             $dirty[$id] = true;
@@ -467,7 +494,7 @@ class Transform3DSystem extends AbstractSystem
     }
 
     /**
-     * Brute-force compares a round-robin slice (1/{@see SAFETY_NET_SAMPLE_DIVISOR})
+     * Brute-force compares a round-robin slice (1/{@see $safetyNetDivisor})
      * of the resting set against its cached snapshot, catching in-place
      * Vec3/Quaternion writes that never ran a hook. Returns the ids actually
      * found changed (moved into $permanentlyActive and logged here); ids
@@ -484,7 +511,7 @@ class Transform3DSystem extends AbstractSystem
         if ($count === 0) {
             return [];
         }
-        $budget = (int) max(1, (int) ceil($count / self::SAFETY_NET_SAMPLE_DIVISOR));
+        $budget = (int) max(1, (int) ceil($count / $this->safetyNetDivisor));
         $caught = [];
         for ($i = 0; $i < $budget; $i++) {
             $size = count($this->restingList);
@@ -593,7 +620,7 @@ class Transform3DSystem extends AbstractSystem
             . 'up to %d ticks late and now updated every tick instead of resting. Call '
             . '$transform->touch() right after the in-place write to avoid the delay.',
             $label,
-            self::SAFETY_NET_SAMPLE_DIVISOR,
+            $this->safetyNetDivisor,
         ));
     }
 

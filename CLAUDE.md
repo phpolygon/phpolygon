@@ -1371,10 +1371,17 @@ the system discovering changes by comparing floats on every entity every tick. E
 only the drained dirty queue, entities woken from dormancy, and a 1/32 round-robin sample of the
 "resting" (untouched) set - the safety net that catches in-place `Vec3`/`Quaternion` writes, which
 never run a hook (`$t->position->x = …` - call `Transform3D::touch()` right after one, or accept up to
-~32 ticks of detection latency before the safety net catches it and the entity is reprocessed every
+N ticks of detection latency (N = the safety-net divisor, default 32) before the safety net catches it and the entity is reprocessed every
 tick from then on; one dev-log line per entity, `PHPOLYGON_DEV_WARNINGS=0` silences it). A resting
 entity's `worldMatrix` instance never changes - the identity trick other code relies on (see
 `Renderer3DSystem`'s `$entityBinMatrix`/`prevModelMatrix` above) still holds.
+
+The divisor N is configurable: `new Transform3DSystem(128)` or `setSafetyNetDivisor(128)` (must be >= 1; read back with
+`safetyNetDivisor()`; `Transform3DSystem::DEFAULT_SAFETY_NET_DIVISOR` = 32, the default, so behaviour is unchanged unless
+a game opts in; `Transform3DSystemSafetyNetDivisorTest`). Per-tick scan cost is proportional to 1/N: a game that calls
+`touch()` after every in-place write should raise it to 128 (headless, 30,000 resting entities, PHP 8.5.12, 2026-12-23,
+alternating runs: 1.2-3.1 ms -> 0.3-0.5 ms per tick; noisy, an estimate of the order, not a benchmark). The catch warning
+and its "up to N ticks late" text name the configured value.
 
 Dormant entities are not sampled (`Transform3DSystemDormantSamplingTest`): a sleeper the safety net meets is
 parked; after `World::dormancyVersion()` changes it rejoins and is compared at once. The parked set is scanned
@@ -1492,6 +1499,49 @@ Three changes, none changes a result:
   already turned (a margin would have to be culled in, which costs what is saved). `sync` reads the `World` and
   `Transform3DSystem`, which a worker cannot.
 
+**Resting systems (2026-12-23, branch `perf/resting-systems`).** A render or update system that did its full work every
+frame although nothing it reads changed now rests, with a cheap signature and an A/B switch; the frame on which an input
+changes does what it did before (each one has an oracle test that runs a seeded sequence through a resting and an
+always-run instance and compares everything they emit or write). All of these rest only on a BIT-IDENTICAL input: a
+camera that looks around, or a figure that walks, does not rest. Headless microbenchmarks (a script outside the repo:
+median of 7 interleaved runs, rest on / off, per frame; php 8.5, no GPU):
+- `Camera3DSystem` keeps the previous frame's view and projection `Mat4` while the new ones have the same 16 values
+  (`Mat4::equals()`); the visibility memo compares matrices by instance identity, so a still camera used to
+  reclassify the whole scene every frame. 3000 static meshes, `Transform3DSystem` + `update()` + `render()`: 0.159 /
+  0.691 ms. The memo still misses on every change of `SpatialIndex::version()` (an entity that moves, appears or hides):
+  with 14 movers the same scene costs 0.679 / 0.680 ms, with 200 movers 2.759 / 2.521 ms (no gain, within noise). So a
+  scene with moving entities gains nothing from this; classifying only the entries that changed would be the next step.
+  Because the memo now lives across frames, `VisibilityService` also keys the shadow-caster pass on
+  `World::dormancyVersion()` (a woken caster used to stay missing until something else moved), invalidates in
+  `setMinShadowCasterRadius()` / `setOcclusionSource()`, and `allowsStillMatrices()` is false while an occluder is set (its
+  verdict can change under a still camera), so the camera then builds new matrices every frame as before.
+  `PHPOLYGON_CAMERA_REST=0` builds new matrices every frame. `Camera3DSystemRestTest`, `VisibilityServiceDormancyMemoTest`.
+- `FoliageInstanceSystem`: a component whose `SetCamera` view and projection instances, settings (`version`, the five
+  distances, `castShadows`, `glow`, `cullMargin`, `rebuildDistance`, `cellSize`, `frustumCulling`) and cull state equal
+  last frame's re-sends its stored batches without testing a cell or building a signature; the eye is inverted once per
+  view instance. `lastRestCount` counts them; `$rest = false` switches it off. 4 x 1500 plants, still camera: 0.019 /
+  1.596 ms. Needs the still-camera instances above: while the camera moves it does what it did before.
+  `FoliageInstanceSystemRestTest`.
+- `ParticleSystem`: an emitter with rate 0 and less than one particle owed no longer reads its world position or tests
+  `activeDistance` in `update()` (`spawnRows()` returned nothing for it); the camera eye is inverted once per view
+  instance. GPU tier on a SOFTWARE adapter (d3d12, "Microsoft Basic Render Driver", headless, one `update()` + one
+  `render()` per frame without a frame begin/end; a real GPU differs), before / after: 40 idle emitters `update()` 0.085 /
+  0.053 ms, 120 idle 0.247 / 0.152 ms; `render()` is unchanged (0.18 ms for 40 idle, 0.50 ms for 120). Eight live GPU
+  emitters cost 2.3 ms in `render()` (about 0.29 ms each there: two compute dispatches and the spawn inject), unchanged: a
+  frame with live emitters is paid for by the live emitters. Not skipped on purpose: an idle GPU emitter's `render()` work,
+  because the off-screen pause, the ledger clock and its `paused` flag depend on every frame. `ParticleSystemRestTest`
+  (checksum recorded with the code before the change).
+- `HumanoidWalkSystem`: a figure that stands where `stand()` last put it (root position and rotation equal; not moving,
+  settling, hauling or just released; a floor sample for both feet) skips the whole step: no floor probes, no part
+  writes, no dirty marks. `FigureFooting::$rest` holds the record; `$rest = false` switches it off. 150 standing figures:
+  0.263 / 1.983 ms. The contact-shadow part is owned by this system (a foreign write to it is no longer undone every
+  frame). A game that moves a standing figure's root every tick (a path that rewrites its height) does not rest.
+  `HumanoidWalkSystemRestTest` (includes a floor that streams in under one foot).
+- `SignalMotionSystem`: a free-running `SignalSpin` that is off, fully ramped down, seated and in range returns before the
+  view test and the ramp step. 200 stopped spins: 0.151 / 0.312 ms. `SignalMotionSystemRestTest`. Tracks are not
+  rested: their `frozen` flag, spawn pulses and `fullChannel` are written every step.
+Not changed on purpose: `Transform3DSystem` (already queue-driven; its cost is the movers), `RouteFollowerSystem` /
+`StagedSceneSystem` (real motion), the visibility classification itself.
 Shadow casters: `shadowOnlyEntities()` - entities outside `visibleEntities()` (dormant excluded, same as
 the visible set) that still cast a shadow. Classified the same way as the camera - `SpatialIndex::classify()`
 against four side planes of a prism along the sun's direction, no near/far ("a tall caster toward the sun
@@ -7731,13 +7781,34 @@ meant to be identical either way - an A/B capture is the check.
 | `PHPOLYGON_PERF_POINT_FRAME` | Multi-cube point shadows: a light's tokens are kept across frames (`Shadow\PointShadowTokenCache`) while a frame key holds - rebuild counter of the individual casters' records, the versions of their meshes and `MeshRegistry::removalGeneration()`, instance-motion flag, switches, and for every batch reaching a light its mesh and version, count, instance bytes and sway / dapple look, plus the wind when one of them sways; no skinned caster, no batch whose bytes cannot be read - and the light's exact position and radius are the same; the walk of all records for sway / dapple is skipped (the multi path never read its result, so cubes of swaying casters still do not refresh by themselves) and the single-cube scan only walks the records that can move; batch reach keys are reused by static key while the bytes are `===` (`PointShadowReach::batchKeyed()`). |
 | `PHPOLYGON_PERF_BINDLESS_RUNS` | With `bindlessMaterials` on, `bindMaterialTextures()` used to null `boundTexturesFor` on every draw, so no run could ever skip its textures and `singleRunHolds()` / `instancedRunHolds()` never passed (`mesh_lean` = `instanced_lean` = 0 in the game, measured 2026-12-09). It now keeps the material there (the albedo is a slot uniform deduped by `lastAlbedoSlot`; the normal map and material maps are sticky as without the table); a batch with per-instance textures nulls it again (`drawTexturedInstances`). `=0` restores the old behaviour. |
 | `PHPOLYGON_PERF_MESHLET_HOIST` | Mesh-shader path (`drawMeshletInstances`, `meshletEligible`): eligibility answered once per command and opaque pass (the depth prepass and the shading loop asked twice); the textures of a run of one material are kept (`PHPOLYGON_PERF_TEXTURE_SKIP`, needs the bindless fix above); a static batch's bytes are hashed once (`staticKey` memo, compare by `===`, dropped every 128 frames with the instance buffers); the mesh's three buffers and the instance buffer are bound once per run (reset at every `drawMeshletRun` pipeline bind); the vertex-animation flag is looked up once per material and run. `chunks` / `perDispatch` of a mesh are worked out with its meshlet buffers (always). Profiling: `render3d.submit.opaque.part.{setup,prepass,main_loop,meshlet_prepass,meshlet_opaque,skinned}`, `render3d.submit.opaque.step.meshlet.{eligible,material,texture,instance,bind,dispatch}`, `render3d.count.opaque.meshlet_{draws,eligible_hit,key_hit,key_miss,texture_skip,bind_skip,buffer_new}`, `render3d.count.opaque.run_guard_fail` (a draw continued a run by key but a guard of the short body failed), `render3d.submit.opaque.unaccounted` (total - sort - step accumulators - native draws) and `unaccounted_parts` (what the parts miss: clock reads). `=0` restores the old path. |
+| `PHPOLYGON_PERF_ORDER_CACHE` | The sort of the main opaque pass keeps what it asks the registries per material between frames (`OpaqueDrawOrderCache`, same tuples as `OpaqueDrawOrder::sort()`, holding THIS frame's commands): opaque or not, reactive, the program run (variant, profile, cut-out twin) and whether the id is numeric, until `MaterialRegistry`, `ShaderProfiles`, `ProcModeRegistry` or the shader variants change (their `version()` / `variantsVersion()` counters). The ORDER is not kept: `benchmarks/order-cache-walk.php` (a camera walking through 3000 entities, pure PHP, 480 frames, 3 runs, 2026-12-23) found a stored permutation hit in 0 to 28 % of the frames and a miss then cost about 25 % MORE than the plain sort, because a walking camera changes the visible set nearly every frame; the memo alone is 8-10 % faster than the plain sort (median 480-490 us against 527-544 us at 850 draws, 822-913 us against 902-1009 us at 1310 draws). `OpaqueDrawOrderCacheTest` is the oracle (random frame sequences, motion on / off, numeric ids, replaced materials, variants, profiles). |
 | `PHPOLYGON_PERF_BATCH_GATE` | `setBatchedSubmit(true)` only takes effect when `vio_backend_info()['caps']['submit_batch_instances']` is true. php-vio 2.49.0 reads only `pipeline`, `textures`, `uniforms` and `mesh` of a `vio_submit_batch` record (`instances`, `instance_count`, `first_instance` are ignored: a batch would draw each record once, uninstanced), and reports no such cap, so it stays off there. `0` trusts the existence of `vio_instance_buffer` and `vio_submit_batch` as before. Read when `setBatchedSubmit()` is called. |
 
+- **Runs start only where the next sorted draw continues them** (`PHPOLYGON_PERF_RUN_HOIST`): the first draw of a run
+  used to pay `uploadMesh()` and the guards for every draw, though in a mixed scene most draws are alone in their
+  (material, mesh) key (`VioSubmitHoistTest::testARunStartsOnlyWhereTheNextSortedDrawContinuesIt`). Headless, 180 single
+  meshes + 100 batches (60 meshes x 12 materials), d3d12 on the WARP adapter, 7 alternating runs, median, 2026-12-23: the
+  main loop took 1.54 ms before the change and 1.49 ms after it, and 1.37 ms with `PHPOLYGON_PERF_RUN_HOIST=0`: on a
+  scene with runs of about two draws the hoist still does not pay for itself (a run of L draws saves L-1 short bodies
+  and costs one set-up); with 700 batches (long runs) it wins (3.26 vs 3.58 ms). Worth an A/B in the real game.
 - Rule behind the caches: php-vio keeps uniforms (sampler units too) per shader object and texture / storage binds
   per context. Cached are uniform writes only, per program and "epoch" (new frame, entering and leaving a mirror
   pass). A new uniform that changes within a view must be written outside the cached blocks.
 - `writesMotionVectors(): bool` says whether the frame being built needs the previous model matrices (TAA or a
   temporal upscaler the backend can run).
+- **Timeline spans of `render()`** (begin/end pairs, so `PerfTimeline` shows them as children of `render3d.vio_submit`;
+  `record()` entries such as `opaque.part.*` and `opaque.step.*` are in `snapshot()` only and leave "self" time
+  in the timeline): `render3d.submit.head` (shader warm check, mesh sweep), `frame_begin` (`beginSubmitFrame()`),
+  `state` (the command walk that reads lights, camera, fog, sky, ...; a draw costs one or two tests and sets the
+  "any shadow-only draw?" flags, so the two filters that drop shadow-only draws scan the list only when there is one),
+  `frame_setup` (auto omissions,
+  grid skip, base variant, batch culler begin, skin frame), `shadow`, `cloud_shadow`, `planar`, `mirror`, `mrt_setup`
+  (MRT / temporal decision), `froxel`, `batch_cull` (the instanced-batch frustum test and the shadow-only filter),
+  `ssao`, `sdfao`, `sky`, `opaque` with `opaque_sort`, `opaque_setup`, `opaque_prepass`, `opaque_loop`, `opaque_extras`
+  (meshlet run, skinned), `froxel_apply`, `transparent` with `transparent_draws`, `post_scene` (SSR and outlines),
+  `composite`, and in `Renderer3DSystem` `render3d.submit.clear`. A stretch with no span is the remainder of
+  `render3d.vio_submit` self time. Pinned by `VioSubmitSectionsTest`; `benchmarks/submit-sections.php` prints the
+  split headless (moving or still camera, adapter and load noted).
 - Profiler sections (only with the profiler on; no clock is read per draw otherwise): `render3d.submit.`
   `opaque_sort`, `frame_uniforms`, `light_prep`, `variant_switch`, `scene_copy`, `storage_draw`,
   `opaque.native_draw`, `transparent.native_draw`. Counts sit in the same table: `render3d.count.bind.<pass>`,
@@ -7753,6 +7824,20 @@ meant to be identical either way - an A/B capture is the check.
 - The old section `render3d.shadow.collect` is split into `render3d.shadow.collect.sun`, `.local` (spot light and the
   single point cube) and `.point` (the multi-cube casters, `collectPointCasters()`); `benchmarks/entity-cost.php` reads
   the three names.
+- The sun and local collections split into `render3d.shadow.collect.sun.classify` (per-command filter, material memo,
+  distance and cascade-mask tests), `.group` (`groupedCasterDraws`: DrawMesh casters packed per mesh) and `.resolve`
+  (instanced batches' instance data). `.local.*` exists the same way when a spot light casts.
+- **Why the sun collection is NOT on a worker (measured 2026-12-23, headless D3D12/WARP 320x180, 6000 entities, 30 frames,
+  `benchmarks/entity-cost.php`, not Code Rescue)**: `plain` (3799 DrawMesh casters, camera turning): collect.sun 6.2 ms =
+  classify 1.4 + group 4.7. With the camera still `.group` falls to 0.6 ms: the packed-matrix reuse in `groupedCasterDraws`
+  is all-or-nothing (one caster entering or leaving the visible set repacks every group). `batchable`: collect.sun 2.6 ms is
+  almost all `.resolve`, but that is `resolveInstanceData`'s per-frame memo: with shadows off `render3d.submit.opaque` rises
+  0.62 -> 3.34 ms, so the cost only moves to the colour pass. The pure-math part a worker could take (cascade masks from
+  cached sphere bounds) is 0.2 ms. Sending the matrices to a worker costs what packing them costs: 3800 `Mat4::toArray()`
+  arrays, 20 groups, `AsyncJobPool` 1 worker, submit + collect on the main thread 1.5-1.9 ms against 2.1 ms packing inline
+  (8 runs). A worker only wins when the payload is held in `WorkerCache` and sent incrementally, and the thing to hold is
+  the per-caster pack, which the main thread can cache itself. The lever is an incremental repack (per group or per chunk
+  cache keyed by Mat4 identity), not a thread.
 - Tests: `NormalMatrixTest`, `OpaqueRunsTest`, `ShadowMaterialMemoTest`, `PointShadowTokenCacheTest` (a light moving, a
   caster moving, a material look change, a mesh version bump or clear, an unkeyable frame), `PointShadowReachKeyedTest` (pure PHP); `VioSubmitHoistTest` (GPU: the same
   six frames with every switch at 0 and with all on give the same bytes, counters show the short bodies, the token cache

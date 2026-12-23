@@ -229,6 +229,52 @@ final class VioSubmitHoistTest extends TestCase
         self::assertGreaterThan($count($on, 'mesh_full'), $count($off, 'mesh_full'), 'without the hoist every single draw takes the full path');
     }
 
+    public function testTheCasterCollectionReportsItsThreeStepsAsSubSections(): void
+    {
+        putenv('PHPOLYGON_PROFILE=1');
+        PerfProfiler::reset();
+        $this->render($this->scene());
+        $snap = PerfProfiler::snapshot();
+
+        foreach (['classify', 'group', 'resolve'] as $step) {
+            self::assertArrayHasKey("render3d.shadow.collect.sun.{$step}", $snap);
+        }
+        $steps = 0;
+        foreach (['classify', 'group', 'resolve'] as $step) {
+            $steps += $snap["render3d.shadow.collect.sun.{$step}"]['totalNs'];
+        }
+        self::assertLessThanOrEqual($snap['render3d.shadow.collect.sun']['totalNs'], $steps, 'the steps lie inside the section');
+    }
+
+    public function testARunStartsOnlyWhereTheNextSortedDrawContinuesIt(): void
+    {
+        putenv('PHPOLYGON_PROFILE=1');
+        PerfProfiler::reset();
+        $list = new RenderCommandList();
+        $list->add(new SetCamera(
+            Mat4::lookAt(new Vec3(0.0, 9.0, 10.0), new Vec3(0.0, 0.0, 0.0), new Vec3(0.0, 1.0, 0.0)),
+            Mat4::perspective(deg2rad(60.0), 1.0, 0.1, 80.0),
+        ));
+        $list->add(new SetAmbientLight(new Color(0.2, 0.2, 0.25), 0.3));
+        // Every draw has a material + mesh pair of its own: no draw continues another.
+        $list->add(new DrawMesh('floor', 'white', Mat4::translation(0.0, -0.05, 0.0)));
+        $list->add(new DrawMesh('box', 'red', Mat4::translation(-2.0, 0.5, 0.0)));
+        $list->add(new DrawMesh('slab', 'blue', Mat4::translation(2.0, 0.5, 0.0)));
+        $this->render($list);
+        $snap = PerfProfiler::snapshot();
+        $count = static fn (array $snap, string $name): int => (int) round(($snap['render3d.count.opaque.' . $name]['totalNs'] ?? 0) / 1_000_000);
+
+        self::assertSame(0, $count($snap, 'runs'), 'a lone draw sets up no run');
+        self::assertSame(3, $count($snap, 'mesh_full'));
+        self::assertSame(0, $count($snap, 'mesh_lean'));
+
+        PerfProfiler::reset();
+        $this->render($this->scene());
+        $snap = PerfProfiler::snapshot();
+        self::assertGreaterThan(0, $count($snap, 'runs'), 'the run of six boxes still starts one');
+        self::assertGreaterThan(0, $count($snap, 'mesh_lean'));
+    }
+
     public function testASecondIdenticalFrameTakesTheTokensOfThePointLightsFromTheCache(): void
     {
         putenv('PHPOLYGON_PROFILE=1');

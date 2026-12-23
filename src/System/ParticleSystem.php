@@ -10,6 +10,7 @@ use PHPolygon\Component\Transform3D;
 use PHPolygon\ECS\AbstractSystem;
 use PHPolygon\ECS\World;
 use PHPolygon\Geometry\MeshRegistry;
+use PHPolygon\Math\Mat4;
 use PHPolygon\Math\Vec3;
 use PHPolygon\Rendering\Color;
 use PHPolygon\Rendering\Command\AddPointLight;
@@ -93,6 +94,10 @@ class ParticleSystem extends AbstractSystem
     /** Camera of the last rendered frame — the reference of `activeDistance`. */
     private ?Vec3 $lastCamera = null;
 
+    /** The view whose eye {@see $eye} is - the inverse is not taken again for the same matrix instance. */
+    private ?Mat4 $eyeView = null;
+    private ?Vec3 $eye = null;
+
     /** Simulated seconds (sum of update() steps) — the clock of {@see $stillSince}. */
     private float $clock = 0.0;
 
@@ -126,15 +131,20 @@ class ParticleSystem extends AbstractSystem
 
         foreach ($world->query(ParticleEmitter::class, Transform3D::class) as $entity) {
             $emitter = $entity->get(ParticleEmitter::class);
-            $tx      = $entity->get(Transform3D::class);
-            $origin  = $tx->getWorldPosition();
-            $active  = $this->isActive($emitter, $origin);
+            // Where it spawns this step: null when it cannot. An emitter with rate 0 and less than one
+            // particle owed needs neither its origin nor the distance check - spawnRows() would return
+            // nothing for it - and most emitters of a scene stand idle most of the time.
+            $spawnAt = null;
+            if ($emitter->rate != 0.0 || $emitter->spawnAccumulator >= 1.0) {
+                $origin = $entity->get(Transform3D::class)->getWorldPosition();
+                $spawnAt = $this->isActive($emitter, $origin) ? $origin : null;
+            }
 
             $state = $this->gpuState($emitter);
             if ($state !== null) {
                 $ledger = $state->ledger;
                 $ledger->advance($dt);
-                $rows = $active ? $this->spawnRows($emitter, $origin, $dt, $ledger->count()) : [];
+                $rows = $spawnAt !== null ? $this->spawnRows($emitter, $spawnAt, $dt, $ledger->count()) : [];
                 if ($rows !== []) {
                     $ledger->queue($rows, $emitter->lifetime);
                 }
@@ -142,10 +152,10 @@ class ParticleSystem extends AbstractSystem
             }
 
             $this->integrate($emitter, $dt);
-            if (!$active) {
+            if ($spawnAt === null) {
                 continue;
             }
-            foreach ($this->spawnRows($emitter, $origin, $dt, count($emitter->particles)) as $row) {
+            foreach ($this->spawnRows($emitter, $spawnAt, $dt, count($emitter->particles)) as $row) {
                 $emitter->particles[] = $row;
             }
         }
@@ -154,7 +164,12 @@ class ParticleSystem extends AbstractSystem
     public function render(World $world): void
     {
         $camera = $this->commandList->lastOfType(SetCamera::class);
-        $cameraPos = $camera?->viewMatrix->inverse()->getTranslation();
+        // The same view instance is the same eye: Camera3DSystem hands a still camera's matrices out again.
+        if ($camera !== null && $camera->viewMatrix !== $this->eyeView) {
+            $this->eyeView = $camera->viewMatrix;
+            $this->eye = $camera->viewMatrix->inverse()->getTranslation();
+        }
+        $cameraPos = $camera !== null ? $this->eye : null;
         if ($cameraPos !== null) {
             $this->lastCamera = $cameraPos;
         }

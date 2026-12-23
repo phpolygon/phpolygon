@@ -43,6 +43,9 @@ class SignalMotionSystem extends AbstractSystem
 {
     public float $timeScale = 1.0;
 
+    /** False runs every spin through its full step, as before the rest check (A/B and oracle test). */
+    public bool $rest = true;
+
     private MotionView $view;
 
     public function __construct(private readonly ?RenderCommandList $commandList = null)
@@ -284,6 +287,20 @@ class SignalMotionSystem extends AbstractSystem
 
     private function updateSpin(World $world, int $id, SignalSpin $spin, ?Signals $signals, float $dt): void
     {
+        // A free-running spin that is off and fully ramped down does nothing this step: the drive stays 0, the
+        // angle stays, no rotation is written. The view test (a component lookup and a world position) has no
+        // effect on a spin, so it is skipped too. Needs a rotation already seated and an angle in range (the
+        // first step wraps anything else).
+        if ($this->rest
+            && $spin->drive === 0.0
+            && $spin->rest !== null
+            && $spin->followTrack === null
+            && !$spin->followRoute
+            && $spin->angle > -2.0 * M_PI && $spin->angle < 2.0 * M_PI
+            && !self::running($signals, $spin->runChannel, $spin->haltChannel)
+        ) {
+            return;
+        }
         if (!$this->seen($world, $id, $spin->cullRadius, $spin->maxDistance)) {
             return;
         }
