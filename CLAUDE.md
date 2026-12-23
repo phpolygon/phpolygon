@@ -1468,6 +1468,30 @@ live `VisibilityService`: its whole purpose is staying frozen at the PREVIOUS fr
 through a frame where `capture()` sees no `SetCamera` at all - a live service would answer null then and
 wrongly unfreeze everything (see `MotionViewTest`).
 
+**Cost of the classification, measured 2026-12-22** with the frame timeline (`PerfProfiler::startTimeline()`,
+sections `visibility.sync`, `visibility.classify_view` (`view.planes` / `view.cells` / `view.inside` /
+`view.intersected`), `visibility.classify_casters`), CodeCity scene, RTX 2080, D3D12, median of 3 interleaved
+A/B runs per viewpoint, per frame: `visibility.begin_frame` 2.13 -> 1.30 ms (yard) and 1.83 -> 1.14 ms (harbour);
+`sync` 0.63 -> 0.21 / 0.20, `classify_view` 0.83 -> 0.62 / 0.67 -> 0.54, `classify_casters` 0.61 -> 0.42 / 0.47 -> 0.36.
+Three changes, none changes a result:
+- `SpatialIndex::register()` of an entry that did not change returns without touching the index (no version bump,
+  so no memo is dropped); a move within one cell updates the entry in place and rescans the cell for its bounds
+  only when the old entry defined them (`moveWithinCell()`); the handle still goes to the end of its cell. In the
+  yard scene per frame 8.5 of ~22 re-registrations carried an identical sphere and 14 moved within their cell
+  (`SpatialIndexReregisterTest`: equal to an index built from scratch, bounds included).
+- `classifyView()` / `classifyCasters()` run the sphere, fog and caster tests inline over `cellMembers()` /
+  `entryMap()` instead of three method calls per handle; an inside cell with no handle beyond the fog distance
+  is added whole, one wholly beyond it is skipped (`fogModeOfCell()`, with a margin: a handle at the border is
+  tested itself); `classify()` caches the padded box of each cell until its bounds change. With an occluder set the
+  old per-handle path stays (`classifyCellsWithOcclusion()`). `VisibilityServiceClassifyOracleTest` checks the
+  visible and shadow-only sets against a brute-force test of every entity, with fog, dormancy, minimum radius and
+  moving entities.
+- Not parallel on purpose: the scene has 2653 index entries in 272 cells (30 cut by the frustum with 680 members,
+  3 inside), every remaining part is 0.2-0.4 ms, a worker job costs 0.13 ms round trip (`AsyncJobPool`, documented
+  above) plus packing and copying the entries, and the result would arrive a frame late for a camera that has
+  already turned (a margin would have to be culled in, which costs what is saved). `sync` reads the `World` and
+  `Transform3DSystem`, which a worker cannot.
+
 Shadow casters: `shadowOnlyEntities()` - entities outside `visibleEntities()` (dormant excluded, same as
 the visible set) that still cast a shadow. Classified the same way as the camera - `SpatialIndex::classify()`
 against four side planes of a prism along the sun's direction, no near/far ("a tall caster toward the sun
@@ -2018,6 +2042,22 @@ carries the look. Game-agnostic: bounds, ground, mask, colours and density come 
   raster are what makes a walk fit. A GC run costs what the heap costs, not what grass costs. Mask query
   6.2 us against 168 us exhaustively (`GrassMaskBench`), raster read 0.57 us; a raster over 1300 x 1300 points
   stays at 65 MB, its longest single read 190 us.
+- Frame cost split, measured 2026-12-22 with the frame timeline (sections `grass.*`), CodeCity, RTX 2080, D3D12,
+  3 interleaved runs, per frame: at rest (harbour viewpoint, every cell built) `ecs.system.grass` 0.25 ms:
+  `grass.visibility` 0.066 (a memo hit of `beginFrameFrom()`), `field_state` 0.069 (the cache key sprintf and the
+  material id per field), `plan` 0.016, `emit` 0.03, `generate` 0.001. In the yard viewpoint, measured in the first 178
+  frames after the camera was placed without `prewarm()`, `generate` is 2.25 of 2.70 ms because the queue is
+  still full and the budget (`generateBudgetMs` x burst) is spent to the deadline by design - that is a
+  transient, not a steady cost, and a faster builder shortens it without lowering the per-frame figure. Inside the
+  generation 2.13 ms are `GrassMask::factor()` calls, 1.48 of them the game's ground sampler behind
+  `GrassGroundRaster` (a closure), the cell sort/pack (`finish()`) is below 0.001 ms. `GrassGroundRaster::coverage()`
+  / `anyCoverage()` read the four corners from one block (898 vs 1181 ns per call, median of 7 alternating runs,
+  same values: `GrassGroundRasterTest`).
+- Why no worker for generation: what dominates it is a `groundAt` / mask closure of the game (`GrassField::$groundAt`,
+  `GrassMask::multiply()`), and a closure cannot cross into `AsyncJobPool`. A worker needs the ground as data
+  (a measured raster block set plus the mask tiles, both plain arrays) - the engine has the pieces
+  (`GrassGroundRaster` blocks, `GrassMask` tiles) but a game's sampler would have to be measurable in the worker
+  (a callable string and a payload), which is a decision per game.
 - The fragment stage fades the blade colour toward the root colour near the fade range
   (`u_grass_far_fade`), so a ground tinted like the root colour takes over without a bright rim.
 
@@ -7429,7 +7469,11 @@ Standard section names (use the same when adding new markers):
 `mesh.generate.<id>`, `texture.upload`, `physics.tick`,
 `thread.scheduler.send`, `thread.scheduler.poll`, `thread.<name>.wait` (main
 thread's own book-keeping — see "Thread scheduler" below for the `thread.*`
-family, including the `thread.<name>.<custom>` a subsystem can add itself).
+family, including the `thread.<name>.<custom>` a subsystem can add itself),
+`grass.<part>` (inside `ecs.system.grass`: `visibility`, `benders`, `field_state`, `plan`, `generate`,
+`emit` with `emit.cull` / `emit.rebuild` / `emit.resend`, `at_rest`), `visibility.<part>` (inside
+`visibility.begin_frame`: `sync`, `classify_view` with `view.planes` / `view.cells` / `view.inside` /
+`view.intersected`, `classify_casters`).
 
 `EngineConfig::$devMode` enables the F3 performance overlay
 (`src/UI/PerfOverlay.php`). Independent from SPX/Excimer.

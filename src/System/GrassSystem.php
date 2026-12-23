@@ -111,6 +111,7 @@ class GrassSystem extends AbstractSystem
      *     triangles: int,
      *     view: array<float>,
      *     complete: bool,
+     *     emitted: bool,
      *     jobs: array<string, GrassCellBuilder>,
      *     y0: float,
      *     y1: float
@@ -184,9 +185,12 @@ class GrassSystem extends AbstractSystem
         $view = array_merge($camera->viewMatrix->toArray(), $camera->projectionMatrix->toArray());
         // The one cull spot (Phase 3 of the visibility plan) - a cheap memo
         // hit when another consumer already classified this frame's camera.
+        PerfProfiler::begin('grass.visibility');
         $visibility = VisibilityService::forWorld($world);
         $visibility->beginFrameFrom($world, $this->commandList);
+        PerfProfiler::end();
 
+        PerfProfiler::begin('grass.benders');
         $this->commandList->add(new SetGrass(
             fullRange: $detail->fullRange,
             fadeRange: $detail->fadeRange,
@@ -194,6 +198,7 @@ class GrassSystem extends AbstractSystem
             benders: $detail->interaction ? $this->benders($world, $eye->x, $eye->y, $eye->z, $detail->fadeRange) : [],
             pushStrength: $detail->pushStrength,
         ));
+        PerfProfiler::end();
 
         // What every field shows and what all of them still miss, then the work
         // on the shared queue, then the draws in field order.
@@ -205,11 +210,15 @@ class GrassSystem extends AbstractSystem
             $field = $entity->get(GrassField::class);
             $oid = spl_object_id($field);
             $fields[$oid] = $field;
+            PerfProfiler::begin('grass.field_state');
             $st = $this->fieldState($oid, $field, $detail);
             $this->state[$oid] = $st;
+            PerfProfiler::end();
             // At rest: the very same camera, nothing changed, every cell built.
-            if (!$st['complete'] || $st['view'] !== $view || $st['signature'] === '') {
+            if (!$st['complete'] || $st['view'] !== $view || !$st['emitted']) {
+                PerfProfiler::begin('grass.plan');
                 $plans[$oid] = $this->planField($oid, $field, $detail, $eye->x, $eye->y, $eye->z, $queue);
+                PerfProfiler::end();
             }
         }
         foreach (array_keys($this->state) as $oid) {
@@ -217,12 +226,18 @@ class GrassSystem extends AbstractSystem
                 unset($this->state[$oid]);
             }
         }
+        PerfProfiler::begin('grass.generate');
         $pending = $this->generate($fields, $detail, $queue, $plans);
+        PerfProfiler::end();
         foreach ($fields as $oid => $field) {
             if (isset($plans[$oid])) {
+                PerfProfiler::begin('grass.emit');
                 $this->emitField($oid, $field, $detail, $plans[$oid], !isset($pending[$oid]), $eye->x, $eye->y, $eye->z, $visibility, $view);
+                PerfProfiler::end();
             } else {
+                PerfProfiler::begin('grass.at_rest');
                 $this->send($this->state[$oid]);
+                PerfProfiler::end();
             }
         }
         PerfProfiler::end();
@@ -462,6 +477,7 @@ class GrassSystem extends AbstractSystem
         ksort($visible);
 
         // Frustum and 3D distance per cell: the visible set.
+        PerfProfiler::begin('grass.emit.cull');
         $shown = [];
         $signature = '';
         $half = $cs * 0.5;
@@ -486,6 +502,7 @@ class GrassSystem extends AbstractSystem
             $shown[$key] = $d;
             $signature .= $key . ';';
         }
+        PerfProfiler::end();
 
         // Within the rebuild distance the batches built at the anchor still hold
         // (their prefixes are cut with that margin): re-send them while the same
@@ -494,14 +511,18 @@ class GrassSystem extends AbstractSystem
         $moved = ($ex - $ax) ** 2 + ($ey - $ay) ** 2 + ($ez - $az) ** 2 > $this->rebuildDistance ** 2;
         $st['view'] = $view;
         $st['complete'] = $complete;
+        $st['emitted'] = true;
         if (!$moved && $signature === $st['signature']) {
+            PerfProfiler::begin('grass.emit.resend');
             $this->send($st);
+            PerfProfiler::end();
             $this->state[$oid] = $st;
             return;
         }
 
         // LOD and the prefix of every visible cell (tufts whose hash is below
         // the density at the cell's nearest point, minus the rebuild margin).
+        PerfProfiler::begin('grass.emit.rebuild');
         $parts = [];
         foreach ($shown as $key => $d) {
             $cell = $st['cells'][$key];
@@ -568,6 +589,7 @@ class GrassSystem extends AbstractSystem
         $st['cells'] = $this->evict($st['cells'], $ex, $ez, $fade);
         $this->state[$oid] = $st;
         $this->lastRebuilt = true;
+        PerfProfiler::end();
         $this->send($st);
     }
 
@@ -596,6 +618,7 @@ class GrassSystem extends AbstractSystem
      *     triangles: int,
      *     view: array<float>,
      *     complete: bool,
+     *     emitted: bool,
      *     jobs: array<string, GrassCellBuilder>,
      *     y0: float,
      *     y1: float
@@ -615,6 +638,7 @@ class GrassSystem extends AbstractSystem
             if ($st['material'] !== $material) {
                 $st['material'] = $material;
                 $st['signature'] = '';
+                $st['emitted'] = false;
                 $st['view'] = [];
             }
             return $st;
@@ -630,6 +654,7 @@ class GrassSystem extends AbstractSystem
             'triangles' => 0,
             'view' => [],
             'complete' => false,
+            'emitted' => false,
             'jobs' => [],
             'y0' => INF,
             'y1' => -INF,

@@ -51,6 +51,7 @@ use PHPolygon\Runtime\Input;
 use PHPolygon\Runtime\InputInterface;
 use PHPolygon\Runtime\NullWindow;
 use PHPolygon\Runtime\PerfProfiler;
+use PHPolygon\Runtime\PerfTimeline;
 use PHPolygon\Runtime\VioInput;
 use PHPolygon\Runtime\VioMainWindow;
 use PHPolygon\Runtime\Window;
@@ -1222,6 +1223,15 @@ class Engine
             $this->scheduler->boot();
             self::log('Scheduler booted');
         }
+        $timelineFile = getenv('PHPOLYGON_TIMELINE_FILE');
+        if (is_string($timelineFile) && $timelineFile !== '') {
+            // Frame timeline for the measuring tools: PHPOLYGON_TIMELINE_FILE=<path> (analysis; raw events next to it),
+            // PHPOLYGON_TIMELINE_FRAMES (default 120) and PHPOLYGON_TIMELINE_SKIP (warm-up frames, default 120).
+            PerfProfiler::startTimeline((int) (getenv('PHPOLYGON_TIMELINE_FRAMES') ?: 120), (int) (getenv('PHPOLYGON_TIMELINE_SKIP') ?: 120));
+            register_shutdown_function(static function () use ($timelineFile): void {
+                PerfTimeline::write(PerfProfiler::stopTimeline(), $timelineFile);
+            });
+        }
         self::log('Entering game loop');
         $this->running = true;
 
@@ -1259,6 +1269,7 @@ class Engine
                 },
                 render: function (float $interpolation) {
                     $this->frameSpikes?->enter(FrameSpikeRecorder::RENDER);
+                    PerfProfiler::frameMark();
                     PerfProfiler::begin('engine.render');
                     $this->renderInterpolation = $interpolation;
                     $this->beginFrameStats();
@@ -1362,6 +1373,7 @@ class Engine
                 },
                 render: function (float $interpolation) {
                     $this->frameSpikes?->enter(FrameSpikeRecorder::RENDER);
+                    PerfProfiler::frameMark();
                     PerfProfiler::begin('engine.render');
                     $this->renderInterpolation = $interpolation;
                     $this->beginFrameStats();

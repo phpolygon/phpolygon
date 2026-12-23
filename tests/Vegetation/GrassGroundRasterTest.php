@@ -123,6 +123,49 @@ final class GrassGroundRasterTest extends TestCase
         self::assertSame(1.0, $coarse->heightAt(GrassGroundRaster::MAX_INDEX, 0.0), 'the limit is in steps');
     }
 
+    /**
+     * Coverage in the middle of a block, on its borders and across them, on a half measured block, with
+     * negative coordinates: the same value as the four corners read from the sampler directly.
+     */
+    public function testCoverageEqualsTheCornersOfTheSamplerEverywhere(): void
+    {
+        $sampler = static function (float $x, float $z): array {
+            $h = (int) (abs(floor($x) * 73856093) ^ abs(floor($z) * 19349663)) % 7;
+            return [$h === 0 ? null : 0.5 * $x, $h === 0 ? 0 : $h % 4];
+        };
+        $raster = new GrassGroundRaster($sampler, 0.5);
+        $kindAt = static fn(int $ix, int $iz): int => $sampler($ix * 0.5, $iz * 0.5)[1];
+
+        mt_srand(11);
+        for ($n = 0; $n < 4000; $n++) {
+            // Half of the points hug a block border (multiples of 8 m at this step), some are far out and negative.
+            $x = $n % 2 === 0 ? 8.0 * mt_rand(-6, 6) + mt_rand(-150, 100) / 100.0 : mt_rand(-5000, 5000) / 100.0;
+            $z = $n % 3 === 0 ? 8.0 * mt_rand(-6, 6) + mt_rand(-150, 100) / 100.0 : mt_rand(-5000, 5000) / 100.0;
+            $gx = $x / 0.5;
+            $gz = $z / 0.5;
+            $ix = (int) floor($gx);
+            $iz = (int) floor($gz);
+            $fx = $gx - $ix;
+            $fz = $gz - $iz;
+            foreach ([1, 2, 3] as $kind) {
+                $expected = (1.0 - $fx) * (1.0 - $fz) * ($kindAt($ix, $iz) === $kind ? 1.0 : 0.0)
+                    + $fx * (1.0 - $fz) * ($kindAt($ix + 1, $iz) === $kind ? 1.0 : 0.0)
+                    + (1.0 - $fx) * $fz * ($kindAt($ix, $iz + 1) === $kind ? 1.0 : 0.0)
+                    + $fx * $fz * ($kindAt($ix + 1, $iz + 1) === $kind ? 1.0 : 0.0);
+                self::assertEqualsWithDelta($expected, $raster->coverage($x, $z, $kind), 1e-12, "coverage ($x, $z) kind $kind");
+            }
+            $any = (1.0 - $fx) * (1.0 - $fz) * ($kindAt($ix, $iz) > 0 ? 1.0 : 0.0)
+                + $fx * (1.0 - $fz) * ($kindAt($ix + 1, $iz) > 0 ? 1.0 : 0.0)
+                + (1.0 - $fx) * $fz * ($kindAt($ix, $iz + 1) > 0 ? 1.0 : 0.0)
+                + $fx * $fz * ($kindAt($ix + 1, $iz + 1) > 0 ? 1.0 : 0.0);
+            self::assertEqualsWithDelta($any, $raster->anyCoverage($x, $z), 1e-12, "any ($x, $z)");
+            // Interleave a height read: it measures the same corners and must not disturb the kinds.
+            if ($n % 5 === 0) {
+                $raster->heightAt($x, $z);
+            }
+        }
+    }
+
     public function testTheStepScalesTheGrid(): void
     {
         $raster = new GrassGroundRaster(static fn(float $x, float $z): array => [sin($x * 0.3) + 0.2 * $z, 1], 0.5);

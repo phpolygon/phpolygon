@@ -4600,7 +4600,9 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         try {
             $this->beginFrame();
             // Explicit no-present where php-vio has it; else the legacy rule: a target still bound at vio_end skips the present.
-            $explicit = !$present && defined('VIO_FEATURE_EXPLICIT_PRESENT') && vio_supports_feature($this->ctx, (int) constant('VIO_FEATURE_EXPLICIT_PRESENT'));
+            $presentFeature = 'VIO_FEATURE_EXPLICIT_PRESENT';
+            $presentId = defined($presentFeature) ? constant($presentFeature) : null;
+            $explicit = !$present && is_int($presentId) && vio_supports_feature($this->ctx, $presentId);
             $explicit ? vio_begin($this->ctx, ['present' => false]) : vio_begin($this->ctx);
             vio_bind_render_target($this->ctx, $rt);
             // Clear the bound target itself: in-frame vio_clear is eager on every
