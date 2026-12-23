@@ -1371,10 +1371,17 @@ the system discovering changes by comparing floats on every entity every tick. E
 only the drained dirty queue, entities woken from dormancy, and a 1/32 round-robin sample of the
 "resting" (untouched) set - the safety net that catches in-place `Vec3`/`Quaternion` writes, which
 never run a hook (`$t->position->x = …` - call `Transform3D::touch()` right after one, or accept up to
-~32 ticks of detection latency before the safety net catches it and the entity is reprocessed every
+N ticks of detection latency (N = the safety-net divisor, default 32) before the safety net catches it and the entity is reprocessed every
 tick from then on; one dev-log line per entity, `PHPOLYGON_DEV_WARNINGS=0` silences it). A resting
 entity's `worldMatrix` instance never changes - the identity trick other code relies on (see
 `Renderer3DSystem`'s `$entityBinMatrix`/`prevModelMatrix` above) still holds.
+
+The divisor N is configurable: `new Transform3DSystem(128)` or `setSafetyNetDivisor(128)` (must be >= 1; read back with
+`safetyNetDivisor()`; `Transform3DSystem::DEFAULT_SAFETY_NET_DIVISOR` = 32, the default, so behaviour is unchanged unless
+a game opts in; `Transform3DSystemSafetyNetDivisorTest`). Per-tick scan cost is proportional to 1/N: a game that calls
+`touch()` after every in-place write should raise it to 128 (headless, 30,000 resting entities, PHP 8.5.12, 2026-12-23,
+alternating runs: 1.2-3.1 ms -> 0.3-0.5 ms per tick; noisy, an estimate of the order, not a benchmark). The catch warning
+and its "up to N ticks late" text name the configured value.
 
 Dormant entities are not sampled (`Transform3DSystemDormantSamplingTest`): a sleeper the safety net meets is
 parked; after `World::dormancyVersion()` changes it rejoins and is compared at once. The parked set is scanned
