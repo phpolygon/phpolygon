@@ -8477,7 +8477,8 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         // Two caster sets with their own packed cache: the sun's, and the local lights'
         // (without light-emitting surfaces, which are the lamp or flame itself).
         $k = $local ? 1 : 0;
-        PerfProfiler::begin($local ? 'render3d.shadow.collect.local' : 'render3d.shadow.collect.sun');
+        $section = $local ? 'render3d.shadow.collect.local' : 'render3d.shadow.collect.sun';
+        PerfProfiler::begin($section);
         $this->syncShadowMaterials();
         /** @var list<DrawMesh> $casters */
         $casters = [];
@@ -8492,6 +8493,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         $staticCasters = [];
         /** @var list<array{0: DrawMeshInstanced, 1: Material, 2: int}> $staticInstanced */
         $staticInstanced = [];
+        PerfProfiler::begin($section . '.classify');
         foreach ($commandList->getCommands() as $cmd) {
             if ($cmd instanceof DrawMesh) {
                 if (!$cmd->castShadows) {
@@ -8585,6 +8587,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             }
         }
 
+        PerfProfiler::end();
         if ($staticSplit) {
             $this->collectStaticCasters($staticCasters, $staticInstanced);
         }
@@ -8617,7 +8620,10 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         // Resolve every shadow draw once per frame, not once per cascade.
         /** @var list<int> $masks cascades each draw goes into, parallel to $shadowDraws (-1 = all) */
         $masks = [];
+        PerfProfiler::begin($section . '.group');
         $shadowDraws = $this->groupedCasterDraws($casters, $k, $masks);
+        PerfProfiler::end();
+        PerfProfiler::begin($section . '.resolve');
         foreach ($instancedCasters as [$cmd, $mat, $mask]) {
             $mesh = $this->uploadMesh($cmd->meshId);
             if ($mesh === null) {
@@ -8627,6 +8633,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             $shadowDraws[] = [$mesh, $flatMatrices, $instanceCount, $mat->foliageWind, max(0.0, min(1.0, $mat->shadowDapple)), $firstInstance];
             $masks[] = $mask;
         }
+        PerfProfiler::end();
         if (!$local) {
             $this->shadowDrawMasks = $masks;
             $this->shadowVatDraws = $this->resolveVatShadowDraws($vatCasters);
