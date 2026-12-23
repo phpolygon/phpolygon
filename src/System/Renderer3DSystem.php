@@ -385,7 +385,9 @@ class Renderer3DSystem extends AbstractSystem
         try {
             $this->renderer->render($this->commandList);
         } finally {
+            PerfProfiler::begin('render3d.submit.clear');
             $this->commandList->clear();
+            PerfProfiler::end();
             PerfProfiler::end();
         }
     }

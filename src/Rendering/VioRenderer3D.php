@@ -4737,6 +4737,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         // Safety net: if the engine did not warm shaders behind the splash,
         // compile them now so the first 3D frame still renders (at the cost of
         // a one-time hitch on this frame). No-op once warmed.
+        PerfProfiler::begin('render3d.submit.head');
         $this->warmShaders();
         $this->frameInstanceData = new \WeakMap();
         $this->sweepUnregisteredMeshes();
@@ -4746,6 +4747,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         // shadow passes alone: collectShadowDraws() reads $commandList itself, every
         // other pass below reads this list.
         $commands = self::withoutInstancedShadowOnly($commandList->getCommands());
+        PerfProfiler::end();
 
         if (getenv('VIO_DEBUG') === '1') {
             $cmdTypes = [];
@@ -4782,11 +4784,16 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         $ftIntensity = 1.0;
         $ftAoRadius = 1.5;
 
+        PerfProfiler::begin('render3d.submit.state');
         $this->cameraCutThisFrame = false;
         $this->pendingMirror = null;
         $this->physicalLightFalloff = false;
         $this->grimeAmount = 0.0;
         foreach ($commands as $cmd) {
+            // Draws are most of a frame's commands and none of the state below: two tests instead of the whole ladder.
+            if ($cmd instanceof DrawMesh || $cmd instanceof DrawMeshInstanced) {
+                continue;
+            }
             if ($cmd instanceof Command\SetGrime) {
                 $this->grimeAmount = max(0.0, min(1.0, $cmd->amount));
             } elseif ($cmd instanceof Command\SetLightFalloff) {
@@ -4886,6 +4893,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
                 $this->ingestProbeField($cmd);
             }
         }
+        PerfProfiler::end();
 
         // The camera's own projection; a temporal frame swaps in its jittered copy
         // below. Kept apart so a frame without SetCamera never jitters twice.
@@ -4918,6 +4926,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             'ftIntensity' => $ftIntensity,
             'ftAoRadius' => $ftAoRadius,
         ];
+        PerfProfiler::begin('render3d.submit.frame_setup');
         $this->frameFtMode = $ftMode;
         $this->sceneDepthCopied = false;
         $this->sceneColorCopied = false;
@@ -4949,6 +4958,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         $this->localCasterSpheres = self::localShadowLightSpheres($spotLights, $pointLights);
 
         $this->prepareSkinFrame($commands);
+        PerfProfiler::end();
 
         // --- Shadow pass ---
         PerfProfiler::begin('render3d.submit.shadow');
@@ -4983,8 +4993,9 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         }
 
         // --- Cloud shadow map: the sun's transmittance through the clouds from above.
+        PerfProfiler::begin('render3d.submit.cloud_shadow');
         $this->renderCloudShadowMap($dirLights);
-
+        PerfProfiler::end();
 
         // --- Planar reflection: the opaque scene mirrored at the plane, into its
         // own target, before the scene target is bound (like the passes above).
@@ -5016,6 +5027,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         // the forward G-buffer pass had.
         // A temporal technique needs the MRT path (motion + reactive attachments
         // next to the lighting split) whether or not the G-buffer is used.
+        PerfProfiler::begin('render3d.submit.mrt_setup');
         $temporal = $hdrTarget === null && $this->temporalWantedThisFrame();
         $mrtTarget = null;
         if ($hdrTarget === null && $this->mrtEnabledThisFrame($temporal)) {
@@ -5036,13 +5048,17 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
 
         // --- Froxel fog volume (shader plan 4.2): after the MRT decision (it needs to
         // know the scene target), before that target is bound.
+        PerfProfiler::end();
+        PerfProfiler::begin('render3d.submit.froxel');
         $this->froxelThisFrame = $this->renderFroxelVolume($dirLights, $pointLights, $fogFar);
+        PerfProfiler::end();
 
         // --- Instanced batches out of view leave the camera's passes (G-buffer,
         // prepass, opaque, meshlets, transparent). Tested against the projection
         // those passes draw with (jitter included), once per batch per frame. The
         // passes above keep the full list: shadow maps test their own volumes,
         // the mirrored view, the minimap and the ray-traced scene see elsewhere.
+        PerfProfiler::begin('render3d.submit.batch_cull');
         $cullView = $this->currentViewMatrix;
         $cullProjection = $this->currentProjectionMatrix;
         $viewCommands = $cullView !== null && $cullProjection !== null
@@ -5056,6 +5072,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         // anyway (minimap, planar reflection, ray-traced scene) are
         // unaffected: they read $commands too.
         $viewCommands = self::withoutShadowOnlyDraws($viewCommands);
+        PerfProfiler::end();
         if (getenv('PHPOLYGON_DRAW_DEBUG') === '1' && $this->batchCullDebugFrame++ % 60 === 0) {
             $stats = $this->batchCuller->stats();
             fprintf(STDERR, "[DRAWS] instanced batches=%d drawn=%d culled=%d shadow-culled=%d bounds-derived=%d\n",
@@ -5111,6 +5128,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         // sky vanishes on sky-less frames, leaving an unfilled D3D12 flip
         // backbuffer → background flicker. Mirrors how camera / fog state is
         // retained between commands.
+        PerfProfiler::begin('render3d.submit.sky');
         if ($this->pendingSky !== null) {
             $this->renderAtmosphericSky($this->pendingSky);
             $this->gpuMark('sky');
@@ -5119,6 +5137,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             $this->renderSkybox($this->pendingSkyboxId);
             $this->gpuMark('sky');
         }
+        PerfProfiler::end();
 
         // --- Pass 2: Opaque geometry ---
         PerfProfiler::begin('render3d.submit.opaque');
@@ -5137,9 +5156,19 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         // equal depth, see OpaqueDrawOrder. Sorted before the first pipeline bind:
         // a reactive opaque material opens the reactive attachment for the pass.
         PerfProfiler::begin('render3d.submit.opaque_sort');
-        $opaque = OpaqueDrawOrder::sort($viewCommands, $this->motionThisFrame, $this->reactiveOpaqueThisFrame);
+        if ($this->perfOrderCache) {
+            $orderHitsBefore = $this->opaqueOrderCache->stats()['hits'];
+            $opaque = $this->opaqueOrderCache->sort($viewCommands, $this->motionThisFrame, $this->reactiveOpaqueThisFrame);
+            if ($this->profiling) {
+                // A count, not a time: 1 ms = the stored order was taken this frame.
+                PerfProfiler::record('render3d.count.opaque.order_cache_hit', ($this->opaqueOrderCache->stats()['hits'] - $orderHitsBefore) * 1_000_000);
+            }
+        } else {
+            $opaque = OpaqueDrawOrder::sort($viewCommands, $this->motionThisFrame, $this->reactiveOpaqueThisFrame);
+        }
         PerfProfiler::end();
         $tSortEnd = $this->profiling ? (int) hrtime(true) : 0;
+        PerfProfiler::begin('render3d.submit.opaque_setup');
         $this->prepassThisFrame = $this->settings->depthPrepass && !$this->variantsThisFrame;
         $this->collectRayTracedScene($commands);
         $this->bindPipeline('opaque');
@@ -5162,7 +5191,9 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         $this->hizReady = false;
         $tSetupEnd = $this->profiling ? (int) hrtime(true) : 0;
         $this->opaquePartNs['setup'] = $tSetupEnd - $tSortEnd;
+        PerfProfiler::end();
 
+        PerfProfiler::begin('render3d.submit.opaque_prepass');
         if ($this->prepassThisFrame) {
             // Depth prepass (shader plan 9.1): the same vertex path in a depth-only
             // twin of the program, colour masked, so the
@@ -5215,7 +5246,9 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         }
         $tPrepassEnd = $this->profiling ? (int) hrtime(true) : 0;
         $this->opaquePartNs['prepass'] = $tPrepassEnd - $tSetupEnd;
+        PerfProfiler::end();
 
+        PerfProfiler::begin('render3d.submit.opaque_loop');
         $meshletDraws = [];
         // Runs (PHPOLYGON_PERF_RUN_HOIST): after the first draw of a run of one material and mesh went through
         // the full path, the draws that follow take the short bodies - but only while the sticky state the
@@ -5228,7 +5261,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         $this->beginOpaqueSteps();
         $this->variantMemo = [];
         $this->variantMemoOn = $this->perfVariantMemo;
-        foreach ($opaque as [$materialId, $meshId, $cmd, $material, $moved]) {
+        foreach ($opaque as $drawIndex => [$materialId, $meshId, $cmd, $material, $moved]) {
             if ($meshletsOn && $cmd instanceof DrawMeshInstanced) {
                 $t = $this->stepsOn ? (int) hrtime(true) : 0;
                 $eligible = $this->meshletEligible($cmd, $material, $materialId);
@@ -5269,7 +5302,9 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             }
             if ($cmd instanceof DrawMesh) {
                 $this->drawMeshCommand($cmd->meshId, $material, $cmd->modelMatrix, $cmd->materialId, $cmd->excludeFromGbuffer, $cmd->prevModelMatrix, $cmd->params);
-                if ($this->perfRunHoist && OpaqueRuns::singleMaySkip($material, $this->perfTextureSkip, $this->instanceParamsThisFrame) && !$this->tessMode) {
+                // A run starts only where the next sorted draw has the same material and mesh: a single draw would pay
+                // the mesh lookup and the guards for nothing.
+                if ($this->perfRunHoist && self::continuesRun($opaque[$drawIndex + 1] ?? null, $materialId, $meshId) && OpaqueRuns::singleMaySkip($material, $this->perfTextureSkip, $this->instanceParamsThisFrame) && !$this->tessMode) {
                     $runMesh = $this->uploadMesh($meshId);
                     if ($runMesh !== null) {
                         $runKind = 1;
@@ -5281,7 +5316,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
                 }
             } else {
                 $this->drawMeshInstancedCommand($cmd, $material);
-                if ($this->perfRunHoist && OpaqueRuns::instancedMaySkip($material) && $cmd->storageBuffer === null && $cmd->albedoTextures === []) {
+                if ($this->perfRunHoist && self::continuesRun($opaque[$drawIndex + 1] ?? null, $materialId, $meshId) && OpaqueRuns::instancedMaySkip($material) && $cmd->storageBuffer === null && $cmd->albedoTextures === []) {
                     $runMesh = $this->uploadMesh($meshId);
                     if ($runMesh !== null) {
                         $runKind = 2;
@@ -5298,11 +5333,14 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         $tLoopEnd = $this->profiling ? (int) hrtime(true) : 0;
         $this->opaquePartNs['main_loop'] = $tLoopEnd - $tPrepassEnd;
         $this->endOpaqueSteps();
+        PerfProfiler::end();
+        PerfProfiler::begin('render3d.submit.opaque_extras');
         $this->drawMeshletRun($meshletDraws, 'opaque');
         $tMeshletEnd = $this->profiling ? (int) hrtime(true) : 0;
         $this->opaquePartNs['meshlet_opaque'] = $tMeshletEnd - $tLoopEnd;
         $this->drawSkinnedOpaque();
         $this->meshletEligibleMemo = [];
+        PerfProfiler::end();
         if ($this->profiling) {
             $tEnd = (int) hrtime(true);
             $this->opaquePartNs['skinned'] = $tEnd - $tMeshletEnd;
@@ -5312,7 +5350,9 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         PerfProfiler::end();
         $this->gpuMark('opaque');
         if ($this->froxelThisFrame) {
+            PerfProfiler::begin('render3d.submit.froxel_apply');
             $this->applyFroxelFog($hdrTarget, $sceneViewportW, $sceneViewportH);
+            PerfProfiler::end();
         }
 
         // --- Pass 3: Transparent geometry ---
@@ -5359,6 +5399,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         // unmasked). Every other transparent leaves the G-buffer untouched.
         $waterToGbuffer = $this->mrtThisFrame && $this->ssrEnabledThisFrame();
         $transparentPass = 'transparent';
+        PerfProfiler::begin('render3d.submit.transparent_draws');
         foreach ($viewCommands as $cmd) {
             if (!($cmd instanceof DrawMesh) && !($cmd instanceof DrawMeshInstanced)) {
                 continue;
@@ -5410,6 +5451,7 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
             $this->bindPipeline($transparentPass);
         }
         $this->drawSkinnedTransparent();
+        PerfProfiler::end();
         if ($this->profiling) {
             PerfProfiler::record('render3d.submit.transparent.native_draw', $this->nativeNs);
         }
@@ -5447,11 +5489,13 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         // composite the reflection back into the offscreen scene target BEFORE
         // the present/bloom resolve, so reflected highlights bloom and tonemap
         // with the rest of the scene. No-op unless ssrEnabledThisFrame().
+        PerfProfiler::begin('render3d.submit.post_scene');
         $this->renderSsrPass($this->mrtThisFrame ? $this->mrtGbufferTexture() : null);
 
         // --- Outlines (DrawOutline): stencil mask + ring over the finished
         // scene, before post-processing so they tonemap and bloom with it. ---
         $this->renderOutlinePass($outlines, $sceneViewportW, $sceneViewportH);
+        PerfProfiler::end();
 
         // --- Post-processing: HDR → Bloom → Tonemap → Backbuffer ---
         $quad = $this->screenQuad;
@@ -7119,6 +7163,16 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         return $material->alphaCutoff > 0.0 || $material->furLength > 0.0 || $material->fadeDistance[1] != 0.0;
     }
 
+    /**
+     * Whether the next draw of the sorted opaque list is of the same material and mesh as the one just drawn.
+     *
+     * @param array{0: string, 1: string, 2: DrawMesh|DrawMeshInstanced, 3: Material, 4: int}|null $next
+     */
+    private static function continuesRun(?array $next, string $materialId, string $meshId): bool
+    {
+        return $next !== null && $next[1] === $meshId && $next[0] === $materialId;
+    }
+
     /** Whether a draw of $material may need another program than the one bound. */
     private function wantsVariantSwitch(Material $material): bool
     {
@@ -7603,6 +7657,9 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
     private bool $perfVariantMemo = true;
     /** PHPOLYGON_PERF_NORMAL_MATRIX: the normal matrix of a single draw without the whole inverse Mat4 (same bits). */
     private bool $perfNormalMatrix = true;
+    /** The opaque order of the frame before is reused when the draws list the same keys ({@see OpaqueDrawOrderCache}). */
+    private bool $perfOrderCache = true;
+    private OpaqueDrawOrderCache $opaqueOrderCache;
     /** PHPOLYGON_PERF_SHADOW_MEMO: the shadow collectors read each material once per frame. */
     private bool $perfShadowMemo = true;
     /** PHPOLYGON_PERF_POINT_FRAME: point shadow tokens kept across frames, moving-caster scan over movers only, batch reach keys by identity. */
@@ -7675,6 +7732,8 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         $this->perfLeanDraw = getenv('PHPOLYGON_PERF_LEAN_DRAW') !== '0';
         $this->perfVariantMemo = getenv('PHPOLYGON_PERF_VARIANT_MEMO') !== '0';
         $this->perfNormalMatrix = getenv('PHPOLYGON_PERF_NORMAL_MATRIX') !== '0';
+        $this->perfOrderCache = getenv('PHPOLYGON_PERF_ORDER_CACHE') !== '0';
+        $this->opaqueOrderCache ??= new OpaqueDrawOrderCache();
         $this->perfShadowMemo = getenv('PHPOLYGON_PERF_SHADOW_MEMO') !== '0';
         $this->perfPointFrame = getenv('PHPOLYGON_PERF_POINT_FRAME') !== '0';
         $this->perfBindlessRuns = getenv('PHPOLYGON_PERF_BINDLESS_RUNS') !== '0';
