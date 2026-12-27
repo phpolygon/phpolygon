@@ -191,6 +191,7 @@ this table existed in the tree when the index was written; keep a row correct wh
 | scene, prefab, scene builder, layout sockets, scene loading, Szene, Vorlage | `Scene\Scene`, `Scene\SceneBuilder`, `Scene\SceneManager`, `Scene\Prefab`, `Scene\PrefabRegistry`, `Scene\SceneFrame` | "Scene authoring"; "Layout sockets"; "Turned groups" | `SceneBuilderTest`, `SceneManagerTest`, `LayoutSocketsTest`, `SceneFrameTest` |
 | save games, slots, autosave, Spielstand, Speichern | `SaveGame\SaveManager`, `SaveGame\SaveSlot`, `SaveGame\SaveSlotInfo`, `SaveGame\Autosave` | no section | `SaveManagerTest`, `AutosaveTest` |
 | world streaming, cells, async loading, frame budget, Streaming, Zellen | `Streaming\CellStreamer`, `Streaming\UnitStreamer`, `Streaming\FrameBudget`, `Runtime\FrameBudgetRunner`, `Thread\AsyncJobPool`, `Rendering\CellInstanceBuffers` | "World streaming"; "Frame-budgeted background work" | `CellStreamerTest`, `UnitStreamerTest`, `AsyncJobPoolTest`, `FrameBudgetRunnerTest` |
+| collider trees in a thread, BVH prebuild, loading time, Kollisionsbaum, Ladezeit | `Physics\BvhPrebuild`, `Physics\BVH` | "Collider trees in worker threads" | `BvhPrebuildTest` |
 | build a scene in a thread, parallel scene build, loading time, hand over declarations, Szene im Thread bauen, Ladezeit | `Scene\SceneFragment`, `Scene\SceneBuilder::adopt()`, `Thread\AsyncJobPool` | "Scene parts from a worker" | `SceneFragmentTest` |
 | threads, parallel jobs, workers, background, Threads, parallele Jobs | `Thread\ThreadScheduler`, `Thread\AsyncJobPool`, `Thread\WorkerValue`, `Thread\Subsystem\AISubsystem`, `Thread\Subsystem\WorkerPoolSubsystem` | "Parallel threads for heavy logic"; "Thread scheduler" | `ThreadSchedulerTest`, `AsyncJobPoolTest`, `AISubsystemTest` |
 | game clock, calendar, supply, capacity, Spielzeit, Kalender, Versorgung | `Simulation\GameClock`, `Simulation\SupplyCircuit`, `Simulation\SupplyFailover` | "Game clock"; "Supply circuit" | `GameClockTest`, `SupplyCircuitTest` |
@@ -1495,6 +1496,9 @@ sections `visibility.sync`, `visibility.classify_view` (`view.planes` / `view.ce
 A/B runs per viewpoint, per frame: `visibility.begin_frame` 2.13 -> 1.30 ms (yard) and 1.83 -> 1.14 ms (harbour);
 `sync` 0.63 -> 0.21 / 0.20, `classify_view` 0.83 -> 0.62 / 0.67 -> 0.54, `classify_casters` 0.61 -> 0.42 / 0.47 -> 0.36.
 Three changes, none changes a result:
+- A removal or a shrinking move only marks its cell; the cell's bounds are recomputed once when next read
+  (`SpatialIndexRemoveCostTest`). Rebuilding after every removal was quadratic: 70,000 renderers handed over to
+  instancing in one frame cost 2.7 s.
 - `SpatialIndex::register()` of an entry that did not change returns without touching the index (no version bump,
   so no memo is dropped); a move within one cell updates the entry in place and rescans the cell for its bounds
   only when the old entry defined them (`moveWithinCell()`); the handle still goes to the end of its cell. In the
@@ -3262,6 +3266,14 @@ took 47-65 s).
   packed 1.9-2.0 s / 136 B (`BvhMemory.php 200000 mesh`). 423,200 triangles in one mesh: 3.4-4.0 s, 139 B/triangle.
   The first 200 character-sized queries on a fresh tree cost 22-37 ms in total (objects made on first touch) against
   2.3-5.9 ms with the old always-resident objects; repeated queries hit the cache.
+
+### Collider trees in worker threads – `Physics\BvhPrebuild`
+A scene usually knows its collider meshes long before the world exists. `add($key, $mesh, $offset)` hands one to a
+worker, `take($key, $mesh, $offset)` returns its tree (waiting if need be), `stop()` frees the threads. The tree is
+the one `BVH::fromMesh()` builds on the main thread. `take()` answers null (build it yourself) without
+`ext-parallel`, for a failed job, for a mesh registered anew since, or for another offset. Moving a tree between
+threads costs little next to building it (457k triangles in 163 meshes: serialize 0.42 s in the worker, unserialize
+0.15 s on the main thread, build 2.2 s; measured 2026-12-27).
 
 ### Procedural geometry — code-driven worlds
 

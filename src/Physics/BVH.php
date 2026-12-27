@@ -7,6 +7,7 @@ namespace PHPolygon\Physics;
 use Closure;
 use PHPolygon\Math\Mat4;
 use PHPolygon\Math\Vec3;
+use PHPolygon\Support\RestoresCompactly;
 
 /**
  * Binary bounding volume hierarchy for fast triangle queries.
@@ -35,6 +36,9 @@ use PHPolygon\Math\Vec3;
  */
 class BVH
 {
+    // A tree built in a worker comes back unserialized: without it half as large again.
+    use RestoresCompactly;
+
     private const int LEAF_THRESHOLD = 8;
 
     /** Bytes per triangle in {@see $packed}: nine doubles. */
