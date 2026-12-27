@@ -164,7 +164,7 @@ this table existed in the tree when the index was written; keep a row correct wh
 
 | Keywords | Code | Section | Tests |
 |---|---|---|---|
-| UI, immediate mode, widgets, buttons, text fields, dropdown, scroll, Oberfläche, Schaltfläche, Textfeld | `UI\UIContext`, `UI\UIStyle`, `UI\UIScale`, `UI\UISystem`, `UI\PanelLayout`, `UI\Widget\Button` | "UIContext" | `UIContextTest`, `UIScaleTest`, `ButtonVariantTest` |
+| UI, immediate mode, widgets, buttons, text fields, dropdown, scroll, Oberfläche, Schaltfläche, Textfeld | `UI\UIContext`, `UI\AutoScroll` (self-running scroll, credits, Abspann), `UI\UIStyle`, `UI\UIScale`, `UI\UISystem`, `UI\PanelLayout`, `UI\Widget\Button` | "UIContext" | `UIContextTest`, `UIScaleTest`, `ButtonVariantTest` |
 | menu, main menu, pause menu, dialog, settings screen, menu footer, key legend, menu background, parallax, menu sound, panel anchor, safe area, language switch, Menü, Hauptmenü, Pausenmenü, Fußzeile, Tastenlegende, Menühintergrund | `UI\Menu\Menu`, `UI\Menu\MenuItem`, `UI\Menu\MenuFooter`, `UI\Menu\MenuAnchor`, `UI\Menu\MenuBackdrop`, `UI\Menu\ParallaxBackdrop`, `UI\Menu\MenuSoundEvent`, `UI\GraphicsOptionsPanel` | "Menu kit" | `MenuTest`, `MenuInputRenderTest`, `MenuRowExtrasTest`, `MenuFooterTest`, `MenuBarsInputTest`, `MenuBackdropTest`, `MenuSoundTest` |
 | accessibility, screen reader, keyboard focus, Barrierefreiheit | `UI\Accessibility\AccessibilityBridge`, `UI\Widget\FocusState`, `UI\Widget\FocusStyle` | "Widget accessibility" | `AccessibilityBridgeTest`, `KeyboardNavigationTest` |
 | text editing, text area, code editor widget, Texteingabe | `UI\TextEdit\TextEditModel`, `UI\TextAreaView` | "text areas (code editing)"; "UIContext — text fields" | `TextEditModelTest`, `UIContextTextAreaTest` |
