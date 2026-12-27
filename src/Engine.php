@@ -213,6 +213,9 @@ class Engine
     /** Start-up work the game registered; see {@see addWarmupTask()}. */
     private readonly WarmupRunner $warmup;
 
+    /** Work the game runs from the first splash frame on; see {@see splashWork()}. */
+    private readonly WarmupRunner $splashWork;
+
     public function __construct(
         private readonly EngineConfig $config = new EngineConfig(),
     ) {
@@ -222,6 +225,9 @@ class Engine
         $this->warmup = new WarmupRunner(null, static function (string $line): void {
             self::log($line);
         });
+        $this->splashWork = new WarmupRunner(null, static function (string $line): void {
+            self::log($line);
+        }, openEnded: true);
         $this->headless = $config->headless;
 
         self::log('Mode: ' . ($this->headless ? 'headless' : 'vio'));
@@ -930,6 +936,25 @@ class Engine
      * one step per `yield`) from an `onInit` generator; the engine runs whatever is
      * still pending after `onInit` and never runs a finished task again.
      */
+    public function splashWork(): WarmupRunner
+    {
+        return $this->splashWork;
+    }
+
+    /**
+     * One frame's share of {@see splashWork()}. The engine calls it in every frame of both splash screens; a game
+     * calls it from further light screens of its own (a notice, a menu). Nothing drains what is left: whoever
+     * needs a result asks for it with `splashWork()->finish($id)`.
+     */
+    public function stepSplashWork(): void
+    {
+        $env = getenv('PHPOLYGON_SPLASH_WORK');
+        if (is_string($env) && in_array(strtolower(trim($env)), ['0', 'off', 'false', 'no'], true)) {
+            return;
+        }
+        $this->splashWork->step(max(0.0, $this->config->splashWorkBudget));
+    }
+
     public function warmup(): WarmupRunner
     {
         return $this->warmup;
@@ -2246,6 +2271,7 @@ class Engine
             $elapsed = microtime(true) - $fadeInStart;
             $this->splashFadeAlpha = min(1.0, (float) ($elapsed / $fadeIn));
             $this->renderSplashFrame();
+            $this->stepSplashWork();
             if ($elapsed >= $fadeIn) {
                 break;
             }
@@ -2360,6 +2386,7 @@ class Engine
             }
 
             $this->renderSplashFrame();
+            $this->stepSplashWork();
         }
 
         // Clean up
@@ -2430,6 +2457,7 @@ class Engine
             $this->renderer2D->clear($black);
             $splash->render($this->renderer2D, $elapsed);
             $this->renderer2D->endFrame();
+            $this->stepSplashWork();
 
             $this->window->swapBuffers();
             $this->input->endFrame();

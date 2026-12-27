@@ -200,7 +200,7 @@ this table existed in the tree when the index was written; keep a row correct wh
 | content packs, DLC ownership, Inhaltspakete | `Content\ContentPack`, `Content\ContentPacks` | "Content packs" | `ContentPacksTest` |
 | game loop, window, fixed timestep, clock, crash guard, Spielschleife, Fenster | `Runtime\GameLoop`, `Runtime\VioWindow`, `Runtime\Window`, `Runtime\Clock`, `Runtime\CrashGuard`, `Runtime\Heartbeat`, `Engine` | "Window"; "Headless mode" | `GameLoopPipelinedTest`, `WindowTest`, `HeadlessEngineTest` |
 | profiling, frame spikes, performance, logging, Leistungsmessung, Protokoll | `Runtime\PerfProfiler`, `Runtime\FrameSpikeRecorder`, `Runtime\HardwareProfiler`, `Log\Log`, `Log\LogFile` | "Performance profiling"; "Frame spike recorder"; "Engine log" | `PerfProfilerTest`, `FrameSpikeRecorderTest`, `LogTest` |
-| splash, loading screen, warm-up, shader precompile, Ladebildschirm, Vorwärmen | `Runtime\LoadingSequence`, `Runtime\Warmup\WarmupRunner`, `Branding\CodeStreamStudioSplash` | "Splash screen"; "Loading screens of a game"; "Warm-up tasks" | `LoadingSequenceTest`, `WarmupRunnerTest`, `CodeStreamStudioSplashTest` |
+| splash, loading screen, warm-up, shader precompile, Ladebildschirm, Vorwärmen | `Runtime\LoadingSequence`, `Runtime\Warmup\WarmupRunner`, `Runtime\Warmup\SlicedWarmupTask`, `Runtime\Warmup\Slice`, `Branding\CodeStreamStudioSplash` | "Splash screen"; "Loading screens of a game"; "Warm-up tasks" | `LoadingSequenceTest`, `WarmupRunnerTest`, `SlicedWarmupTaskTest`, `EngineSplashWorkTest`, `CodeStreamStudioSplashTest` |
 | first frame, first-frame hitch, dry run, scene warm-up, shadow warm-up, visibility warm-up, erster Frame, Szene vorwärmen | `Engine`, `Rendering\VioRenderer3D`, `System\Renderer3DSystem`, `System\Camera3DSystem`, `Visibility\VisibilityService` | "Material programs, stepped (`warmMaterialPrograms()`)" > Scene first frame | `VioSceneWarmTest`, `Renderer3DSystemDryRunTest`, `Camera3DSystemDryRunTest`, `EngineWarmFirstFrameTest` |
 | build, package, PHAR, icons, release assets, Build, Paketierung | `Build\GameBuilder`, `Build\PharBuilder`, `Build\PlatformPackager`, `Build\BuildConfig`, `Icon\WindowIconSet` | "Build system" | `BuildConfigTest`, `PharBuilderTest`, `PlatformPackagerTest` |
 | testing, visual regression, screenshots, scripted input, Tests, Bildvergleich | `Testing\GameTestCase`, `Testing\VisualTestCase`, `Testing\ScreenshotComparer`, `Testing\ScriptedInput` | "Testing and visual regression testing" | `GameTestCaseSelfTest`, `ScreenshotComparerTest`, `ScriptedInputTest` |
@@ -6654,6 +6654,32 @@ would otherwise block the main thread for >5 s, so Linux compositors
 (Mutter/KWin) don't flag the window as "not responding" during heavy
 startup work (font atlas pre-warming, large content generation, Steam
 runtime handshake, etc.) on slow GPUs (e.g. Intel HD 3000 + Mesa).
+
+### Work during the splash screens (`Engine::splashWork()`, `SlicedWarmupTask`)
+
+Warm-up tasks start after `onInit`. Work registered in `Engine::splashWork()` (a `WarmupRunner` of its own) is
+stepped from the first splash frame on: every frame of the studio splash and of the engine splash runs
+`EngineConfig::$splashWorkBudget` (12 ms) of it; `PHPOLYGON_SPLASH_WORK=0` turns the stepping off. Nothing drains
+what is left. The game steps it further from light screens of its own (`stepSplashWork()`) and calls
+`splashWork()->finish($id)` where it needs a result; it must build the thing itself when that returns false or the
+task was never added. Tasks may be added at any time.
+
+`SlicedWarmupTask` makes ordinary code sliceable: it runs in a fiber and is left for the next frame at a
+`Slice::point()` once its slice is used up. `SceneBuilder::entity()` and `MeshRegistry::register()` are points.
+
+```php
+$engine->splashWork()->add(new SlicedWarmupTask('forest', function () use (&$forest): void {
+    $forest = new SceneBuilder();
+    Forest::build($forest);                 // unchanged code; pauses between entities
+}));
+$engine->run();
+// later, where the world is built:
+if (!$engine->splashWork()->finish('forest')) { /* build it here */ }
+```
+
+Limits: the longest stretch without a point is the longest frame; the work runs on the main thread beside the
+splash, so no GPU work and no shared state that the screens change; before `onInit` whatever `onInit` sets up
+(translations, settings) is not there.
 
 ### Warm-up tasks (`Runtime\Warmup`)
 

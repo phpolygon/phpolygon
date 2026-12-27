@@ -77,10 +77,12 @@ final class WarmupRunner
     /**
      * @param (\Closure(): float)|null $clock seconds, for tests; null = hrtime
      * @param (\Closure(string): void)|null $log one line per event (failure, skip, summary)
+     * @param bool $openEnded tasks may still be added after the first step; they run after those there already
      */
     public function __construct(
         ?\Closure $clock = null,
         private readonly ?\Closure $log = null,
+        private readonly bool $openEnded = false,
     ) {
         $this->clock = $clock ?? static fn(): float => hrtime(true) / 1e9;
     }
@@ -91,7 +93,7 @@ final class WarmupRunner
      */
     public function add(WarmupTask $task): void
     {
-        if ($this->planned) {
+        if ($this->planned && !$this->openEnded) {
             throw new \LogicException('Warm-up tasks cannot be added once the warm-up has started.');
         }
         $id = $task->id();
@@ -110,6 +112,31 @@ final class WarmupRunner
         $this->status[$id] = self::PENDING;
         $this->report[$id] = ['seconds' => 0.0, 'maxUnit' => 0.0, 'error' => null];
         $this->totalWeight += $weight;
+        if ($this->planned) {
+            // Open-ended: behind the rest; a dependency that has not finished by then skips it.
+            $this->order[] = $this->index[$id];
+            $this->summarised = false;
+            $this->settle();
+        }
+    }
+
+    /**
+     * Run units until the task with this id is over, for a caller that needs its result now. Tasks before it run
+     * too, later ones do not.
+     *
+     * @return bool whether it ran to its end
+     */
+    public function finish(string $id): bool
+    {
+        if (!isset($this->index[$id])) {
+            return false;
+        }
+        while (!$this->finished() && in_array($this->status[$id], [self::PENDING, self::RUNNING], true)) {
+            $this->plan();
+            $this->unit();
+        }
+        $this->summarise();
+        return $this->status[$id] === self::DONE;
     }
 
     /**

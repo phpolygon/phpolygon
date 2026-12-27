@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace PHPolygon\Scene;
 
 use PHPolygon\Runtime\Heartbeat;
+use PHPolygon\Runtime\Warmup\Slice;
 use PHPolygon\Component\NameTag;
 use PHPolygon\Component\Transform2D;
 use PHPolygon\Component\Transform3D;
@@ -71,6 +72,7 @@ class SceneBuilder
     public function entity(string $name): EntityDeclaration
     {
         Heartbeat::beat();
+        Slice::point();
         $decl = new EntityDeclaration($name, $this, $this->currentDocument());
         $this->declarations[] = $decl;
         return $decl;
