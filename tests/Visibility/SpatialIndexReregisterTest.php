@@ -128,14 +128,9 @@ final class SpatialIndexReregisterTest extends TestCase
             self::assertEqualsCanonicalizing($fresh->handlesInCell($cell), $index->handlesInCell($cell));
         }
         // The cell bounds themselves, not only what they classify.
-        $bounds = static function (SpatialIndex $i): array {
-            $p = new \ReflectionProperty(SpatialIndex::class, 'cellBounds');
-            /** @var array<string, array{loY: float, hiY: float, maxRadius: float}> $b */
-            $b = $p->getValue($i);
-            ksort($b);
-            return $b;
-        };
-        self::assertEquals($bounds($fresh), $bounds($index));
+        foreach ($fresh->cellKeys() as $cell) {
+            self::assertEquals($fresh->cellExtent($cell), $index->cellExtent($cell));
+        }
         foreach ($planeSets as $planes) {
             [$freshInside, $freshCut] = $fresh->classify($planes);
             [$inside, $cut] = $index->classify($planes);

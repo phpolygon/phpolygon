@@ -74,8 +74,9 @@ final class SpatialIndex
 
     /**
      * Per-cell Y range and largest member radius, maintained incrementally:
-     * extended in O(1) on register()/grow, recomputed by scanning the cell's
-     * own (typically small) member list on remove()/shrink. Used to inflate
+     * extended in O(1) on register()/grow. A removal or a shrink only marks the
+     * cell ({@see $staleBounds}): until the bounds are next read they can be too
+     * large, never too small. Used to inflate
      * a cell's XZ test bounds by its largest member's radius the same way
      * Renderer3DSystem's old per-bin AABB did - without it, a large object
      * (e.g. a kilometre-wide water plane) registered near one cell's centre
@@ -85,6 +86,15 @@ final class SpatialIndex
      * @var array<string, array{loY: float, hiY: float, maxRadius: float}>
      */
     private array $cellBounds = [];
+
+    /**
+     * Cells whose bounds an entry that left or shrank may have defined. They are recomputed once, when read
+     * ({@see freshCellBounds()}): a cell can lose thousands of members in one frame (renderers handed over to
+     * instancing), and scanning it after each of them costs members times removals.
+     *
+     * @var array<string, true>
+     */
+    private array $staleBounds = [];
 
     /**
      * Cell coordinates [cx, cz] per occupied cell key, kept beside $cells so classify() does not
@@ -239,13 +249,12 @@ final class SpatialIndex
         }
         unset($this->cells[$cellKey][$handle]);
         if ($this->cells[$cellKey] === []) {
-            unset($this->cells[$cellKey], $this->cellBounds[$cellKey], $this->cellCoords[$cellKey], $this->cellBox[$cellKey]);
+            unset($this->cells[$cellKey], $this->cellBounds[$cellKey], $this->cellCoords[$cellKey], $this->cellBox[$cellKey], $this->staleBounds[$cellKey]);
             return;
         }
         // The removed entry may have been the one defining the cell's Y
-        // range or largest radius - recompute from the members that remain.
-        // Cells are small (CELL_SIZE is 32 m), so this scan is cheap.
-        $this->rebuildCellBounds($cellKey);
+        // range or largest radius.
+        $this->markStale($cellKey);
     }
 
     public function has(int $handle): bool
@@ -349,7 +358,7 @@ final class SpatialIndex
     private function buildCellBox(string $cellKey): array
     {
         [$cx, $cz] = $this->cellCoords[$cellKey];
-        $bounds = $this->cellBounds[$cellKey];
+        $bounds = $this->freshCellBounds($cellKey);
         $pad = $bounds['maxRadius'];
         return [
             $cx * self::CELL_SIZE - $pad,
@@ -399,7 +408,7 @@ final class SpatialIndex
         if ($coords === null) {
             return null;
         }
-        $b = $this->cellBounds[$cellKey];
+        $b = $this->freshCellBounds($cellKey);
         return [
             'minX' => $coords[0] * self::CELL_SIZE,
             'maxX' => ($coords[0] + 1) * self::CELL_SIZE,
@@ -439,7 +448,7 @@ final class SpatialIndex
         $b = $this->cellBounds[$cellKey];
         // Only an old entry sitting on an edge of the bounds can shrink them.
         if ($old['y'] - $old['radius'] <= $b['loY'] || $old['y'] + $old['radius'] >= $b['hiY'] || $old['radius'] >= $b['maxRadius']) {
-            $this->rebuildCellBounds($cellKey);
+            $this->markStale($cellKey);
             return;
         }
         $this->growCellBounds($cellKey, $y, $radius);
@@ -464,8 +473,24 @@ final class SpatialIndex
         unset($b);
     }
 
+    private function markStale(string $cellKey): void
+    {
+        $this->staleBounds[$cellKey] = true;
+        unset($this->cellBox[$cellKey]);
+    }
+
+    /** @return array{loY: float, hiY: float, maxRadius: float} */
+    private function freshCellBounds(string $cellKey): array
+    {
+        if (isset($this->staleBounds[$cellKey])) {
+            $this->rebuildCellBounds($cellKey);
+        }
+        return $this->cellBounds[$cellKey];
+    }
+
     private function rebuildCellBounds(string $cellKey): void
     {
+        unset($this->staleBounds[$cellKey]);
         $loY = PHP_FLOAT_MAX;
         $hiY = -PHP_FLOAT_MAX;
         $maxRadius = 0.0;
