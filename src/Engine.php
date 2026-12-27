@@ -8,6 +8,7 @@ use PHPolygon\Activity\ActivityService;
 use PHPolygon\Audio\AudioManager;
 use PHPolygon\Audio\VioAudioBackend;
 use PHPolygon\Branding\StudioSplashInterface;
+use PHPolygon\Runtime\Warmup\SlicedLoad;
 use PHPolygon\Runtime\Warmup\WarmupRunner;
 use PHPolygon\Runtime\Warmup\WarmupTask;
 use PHPolygon\ECS\World;
@@ -948,8 +949,7 @@ class Engine
      */
     public function stepSplashWork(): void
     {
-        $env = getenv('PHPOLYGON_SPLASH_WORK');
-        if (is_string($env) && in_array(strtolower(trim($env)), ['0', 'off', 'false', 'no'], true)) {
+        if (!SlicedLoad::enabled()) {
             return;
         }
         $this->splashWork->step(max(0.0, $this->config->splashWorkBudget));

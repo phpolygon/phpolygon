@@ -200,7 +200,7 @@ this table existed in the tree when the index was written; keep a row correct wh
 | content packs, DLC ownership, Inhaltspakete | `Content\ContentPack`, `Content\ContentPacks` | "Content packs" | `ContentPacksTest` |
 | game loop, window, fixed timestep, clock, crash guard, Spielschleife, Fenster | `Runtime\GameLoop`, `Runtime\VioWindow`, `Runtime\Window`, `Runtime\Clock`, `Runtime\CrashGuard`, `Runtime\Heartbeat`, `Engine` | "Window"; "Headless mode" | `GameLoopPipelinedTest`, `WindowTest`, `HeadlessEngineTest` |
 | profiling, frame spikes, performance, logging, Leistungsmessung, Protokoll | `Runtime\PerfProfiler`, `Runtime\FrameSpikeRecorder`, `Runtime\HardwareProfiler`, `Log\Log`, `Log\LogFile` | "Performance profiling"; "Frame spike recorder"; "Engine log" | `PerfProfilerTest`, `FrameSpikeRecorderTest`, `LogTest` |
-| splash, loading screen, warm-up, shader precompile, Ladebildschirm, Vorwärmen | `Runtime\LoadingSequence`, `Runtime\Warmup\WarmupRunner`, `Runtime\Warmup\SlicedWarmupTask`, `Runtime\Warmup\Slice`, `Branding\CodeStreamStudioSplash` | "Splash screen"; "Loading screens of a game"; "Warm-up tasks" | `LoadingSequenceTest`, `WarmupRunnerTest`, `SlicedWarmupTaskTest`, `EngineSplashWorkTest`, `CodeStreamStudioSplashTest` |
+| splash, loading screen, warm-up, shader precompile, Ladebildschirm, Vorwärmen | `Runtime\LoadingSequence`, `Runtime\Warmup\WarmupRunner`, `Runtime\Warmup\SlicedWarmupTask`, `Runtime\Warmup\Slice`, `Runtime\Warmup\SlicedLoad`, `Branding\CodeStreamStudioSplash` | "Splash screen"; "Loading screens of a game"; "Warm-up tasks" | `LoadingSequenceTest`, `WarmupRunnerTest`, `SlicedWarmupTaskTest`, `SlicedLoadTest`, `EngineSplashWorkTest`, `CodeStreamStudioSplashTest` |
 | first frame, first-frame hitch, dry run, scene warm-up, shadow warm-up, visibility warm-up, erster Frame, Szene vorwärmen | `Engine`, `Rendering\VioRenderer3D`, `System\Renderer3DSystem`, `System\Camera3DSystem`, `Visibility\VisibilityService` | "Material programs, stepped (`warmMaterialPrograms()`)" > Scene first frame | `VioSceneWarmTest`, `Renderer3DSystemDryRunTest`, `Camera3DSystemDryRunTest`, `EngineWarmFirstFrameTest` |
 | build, package, PHAR, icons, release assets, Build, Paketierung | `Build\GameBuilder`, `Build\PharBuilder`, `Build\PlatformPackager`, `Build\BuildConfig`, `Icon\WindowIconSet` | "Build system" | `BuildConfigTest`, `PharBuilderTest`, `PlatformPackagerTest` |
 | testing, visual regression, screenshots, scripted input, Tests, Bildvergleich | `Testing\GameTestCase`, `Testing\VisualTestCase`, `Testing\ScreenshotComparer`, `Testing\ScriptedInput` | "Testing and visual regression testing" | `GameTestCaseSelfTest`, `ScreenshotComparerTest`, `ScriptedInputTest` |
@@ -6676,6 +6676,8 @@ $engine->run();
 // later, where the world is built:
 if (!$engine->splashWork()->finish('forest')) { /* build it here */ }
 ```
+
+**A whole scene load** goes through `SlicedLoad`: `SlicedLoad::start($engine->splashWork(), $engine->scenes->loadSceneProgressive($name), $onPhase)`, then `step($seconds)` every frame until false (it also rethrows what broke the load). `SlicedLoad::holdWhile()` plus `SlicedLoad::gate()` after the build's last yield keep the unsplittable fill of the world away from a screen that must stay live.
 
 Limits: the longest stretch without a point is the longest frame; the work runs on the main thread beside the
 splash, so no GPU work and no shared state that the screens change; before `onInit` whatever `onInit` sets up
