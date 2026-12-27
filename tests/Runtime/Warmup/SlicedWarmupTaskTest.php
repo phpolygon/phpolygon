@@ -67,6 +67,42 @@ final class SlicedWarmupTaskTest extends TestCase
         $this->assertSame(WarmupRunner::DONE, $r->results()['a']['status']);
     }
 
+    public function testWorkThatWaitsHandsTheFrameBackAtOnce(): void
+    {
+        $this->assertFalse(Slice::pause());
+        $r = $this->runner();
+        $r->add(new SlicedWarmupTask('a', function (): void {
+            $this->ran[] = 'before';
+            $this->ran[] = Slice::pause() ? 'paused' : 'not paused';
+        }, sliceSeconds: 100.0, clock: fn(): float => $this->now));
+
+        $this->assertTrue($r->step(0.0));
+        $this->assertSame(['before'], $this->ran);
+        $this->assertFalse($r->step(0.0));
+        $this->assertSame(['before', 'paused'], $this->ran);
+    }
+
+    public function testAnUninterruptedStretchDoesNotPause(): void
+    {
+        $r = $this->runner();
+        $r->add(new SlicedWarmupTask('a', function (): void {
+            $value = Slice::uninterrupted(function (): string {
+                $this->now += 1.0;
+                Slice::point();
+                $this->ran[] = Slice::pause() ? 'paused' : 'held';
+                return 'result';
+            });
+            $this->ran[] = $value;
+            Slice::point();
+            $this->ran[] = 'after';
+        }, sliceSeconds: 0.007, clock: fn(): float => $this->now));
+
+        $this->assertTrue($r->step(0.0));
+        $this->assertSame(['held', 'result'], $this->ran);
+        $this->assertFalse($r->step(0.0));
+        $this->assertSame(['held', 'result', 'after'], $this->ran);
+    }
+
     public function testAFiberOfTheWorkItselfIsNotPaused(): void
     {
         $r = $this->runner();

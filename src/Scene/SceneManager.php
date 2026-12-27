@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace PHPolygon\Scene;
 
+use PHPolygon\Runtime\Warmup\Slice;
 use PHPolygon\ECS\SystemInterface;
 use PHPolygon\ECS\World;
 use PHPolygon\Engine;
@@ -162,39 +163,47 @@ class SceneManager implements SceneManagerInterface
             foreach ($scene->buildProgressive($builder) as $phase) {
                 yield $phase;
             }
-
-            // Materialize entities (single heavy step) once the build completes.
-            $persistentNames = [];
-            $entityMap = $builder->materializeAndRelease($world, $persistentNames);
         } catch (\Throwable $e) {
             $this->rollbackFailedLoad($name);
             Engine::logError((new SceneBuildException($name, $e))->getMessage());
             throw new SceneBuildException($name, $e);
         }
-        $this->sceneEntities[$name] = $entityMap;
-        unset($builder);
 
-        // Track persistent entities
-        foreach ($persistentNames as $declName => $_) {
-            if (isset($entityMap[$declName])) {
-                $this->persistentEntities[$entityMap[$declName]] = true;
+        // A load driven in time slices pauses in the build above, never from here on: the world is updated between
+        // two slices and must not see a scene that is half in it or not yet loaded.
+        Slice::uninterrupted(function () use ($builder, $world, $name, $scene, $mode, $events, $started): void {
+            try {
+                // Materialize entities (single heavy step) once the build completes.
+                $persistentNames = [];
+                $entityMap = $builder->materializeAndRelease($world, $persistentNames);
+            } catch (\Throwable $e) {
+                $this->rollbackFailedLoad($name);
+                Engine::logError((new SceneBuildException($name, $e))->getMessage());
+                throw new SceneBuildException($name, $e);
             }
-        }
+            $this->sceneEntities[$name] = $entityMap;
 
-        $this->loaded[$name] = $scene;
-        $scene->onLoad($this->engine);
+            // Track persistent entities
+            foreach ($persistentNames as $declName => $_) {
+                if (isset($entityMap[$declName])) {
+                    $this->persistentEntities[$entityMap[$declName]] = true;
+                }
+            }
 
-        // Activate if single mode or first scene
-        if ($mode === LoadMode::Single || $this->activeScene === null) {
-            $this->setActiveScene($name);
-        }
+            $this->loaded[$name] = $scene;
+            $scene->onLoad($this->engine);
 
-        $events->dispatch(new SceneLoaded($name, $scene));
-        if (Log::$hooks) {
-            Log::scene('loaded', [$name, 'ms' => round((hrtime(true) - $started) / 1_000_000, 2)]);
-        }
+            // Activate if single mode or first scene
+            if ($mode === LoadMode::Single || $this->activeScene === null) {
+                $this->setActiveScene($name);
+            }
+
+            $events->dispatch(new SceneLoaded($name, $scene));
+            if (Log::$hooks) {
+                Log::scene('loaded', [$name, 'ms' => round((hrtime(true) - $started) / 1_000_000, 2)]);
+            }
+        });
     }
-
     public function unloadScene(string $name): void
     {
         if (!isset($this->loaded[$name])) {

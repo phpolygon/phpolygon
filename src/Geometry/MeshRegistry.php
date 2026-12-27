@@ -89,6 +89,7 @@ class MeshRegistry
      */
     public static function registerPacked(string $id, PackedMeshData $mesh, ?string $gpuVertices = null): void
     {
+        Slice::point();
         unset(self::$registry[$id], self::$pendingFactories[$id], self::$gpuVertices[$id]);
         self::$packed[$id] = $mesh;
         if ($gpuVertices !== null) {

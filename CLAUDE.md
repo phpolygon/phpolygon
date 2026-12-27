@@ -6659,13 +6659,13 @@ runtime handshake, etc.) on slow GPUs (e.g. Intel HD 3000 + Mesa).
 
 Warm-up tasks start after `onInit`. Work registered in `Engine::splashWork()` (a `WarmupRunner` of its own) is
 stepped from the first splash frame on: every frame of the studio splash and of the engine splash runs
-`EngineConfig::$splashWorkBudget` (12 ms) of it; `PHPOLYGON_SPLASH_WORK=0` turns the stepping off. Nothing drains
+`EngineConfig::$splashWorkBudget` (8 ms, one slice) of it; `PHPOLYGON_SPLASH_WORK=0` turns the stepping off. Nothing drains
 what is left. The game steps it further from light screens of its own (`stepSplashWork()`) and calls
 `splashWork()->finish($id)` where it needs a result; it must build the thing itself when that returns false or the
 task was never added. Tasks may be added at any time.
 
 `SlicedWarmupTask` makes ordinary code sliceable: it runs in a fiber and is left for the next frame at a
-`Slice::point()` once its slice is used up. `SceneBuilder::entity()` and `MeshRegistry::register()` are points.
+`Slice::point()` once its slice is used up. `SceneBuilder::entity()`, `MeshRegistry::register()` and `registerPacked()` are points. Work that waits calls `Slice::pause()`; `Slice::uninterrupted()` guards a stretch that must not be left, as `SceneManager::loadSceneProgressive()` does from materialize to activation.
 
 ```php
 $engine->splashWork()->add(new SlicedWarmupTask('forest', function () use (&$forest): void {

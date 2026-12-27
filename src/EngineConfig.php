@@ -254,9 +254,10 @@ class EngineConfig
         public readonly float $warmupFrameBudget = 0.008,
         /**
          * Seconds of {@see Engine::splashWork()} per frame of the studio and engine splash, on top of the frame.
-         * A chosen value, not measured. The env var PHPOLYGON_SPLASH_WORK=0 turns the stepping off.
+         * The default is one slice of a SlicedWarmupTask. The env var PHPOLYGON_SPLASH_WORK=0 turns the stepping off.
+         * A chosen value, not measured.
          */
-        public readonly float $splashWorkBudget = 0.012,
+        public readonly float $splashWorkBudget = 0.008,
         /**
          * Turns a warm-up task's label key into the text the engine splash
          * draws, e.g. through the game's translation catalogue. null (or a

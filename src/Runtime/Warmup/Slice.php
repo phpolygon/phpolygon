@@ -28,16 +28,52 @@ final class Slice
     /** @var (\Closure(): float)|null seconds */
     private static ?\Closure $clock = null;
 
+    /** Stretches that must not be left are running, this many deep. */
+    private static int $held = 0;
+
     private function __construct() {}
 
     public static function point(): void
     {
-        if (self::$fiber === null || \Fiber::getCurrent() !== self::$fiber) {
-            return;
-        }
-        if (self::now() >= self::$deadline) {
+        if (self::pausable() && self::now() >= self::$deadline) {
             \Fiber::suspend();
         }
+    }
+
+    /**
+     * Hand the frame back now, whatever is left of the slice: for work that waits for something else.
+     *
+     * @return bool false outside a sliced task (and in an uninterrupted stretch): the caller waits on itself
+     */
+    public static function pause(): bool
+    {
+        if (!self::pausable()) {
+            return false;
+        }
+        \Fiber::suspend();
+        return true;
+    }
+
+    /**
+     * Run something that must not be left halfway, e.g. putting a built scene into the world the screens update.
+     *
+     * @template T
+     * @param \Closure(): T $work
+     * @return T
+     */
+    public static function uninterrupted(\Closure $work): mixed
+    {
+        self::$held++;
+        try {
+            return $work();
+        } finally {
+            self::$held--;
+        }
+    }
+
+    private static function pausable(): bool
+    {
+        return self::$fiber !== null && self::$held === 0 && \Fiber::getCurrent() === self::$fiber;
     }
 
     /**
