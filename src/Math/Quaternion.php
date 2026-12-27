@@ -4,12 +4,16 @@ declare(strict_types=1);
 
 namespace PHPolygon\Math;
 
+use PHPolygon\Support\RestoresCompactly;
+
 /**
  * Unit quaternion for 3D rotation.
  * Stored as (x, y, z, w) — vector part first, scalar last (GLSL convention).
  */
 class Quaternion
 {
+    use RestoresCompactly;
+
     public function __construct(
         public float $x = 0.0,
         public float $y = 0.0,

@@ -5,9 +5,12 @@ declare(strict_types=1);
 namespace PHPolygon\Scene;
 
 use PHPolygon\ECS\ComponentInterface;
+use PHPolygon\Support\RestoresCompactly;
 
 class EntityDeclaration
 {
+    use RestoresCompactly;
+
     /** @var list<ComponentInterface> */
     private array $components = [];
 
@@ -55,7 +58,7 @@ class EntityDeclaration
 
     public function __construct(
         private readonly string $name,
-        private readonly SceneBuilder $builder,
+        private SceneBuilder $builder,
         private ?int $document = null,
     ) {}
 
@@ -218,6 +221,25 @@ class EntityDeclaration
         $this->prefabAuthored = null;
         $this->prefabDocuments = [];
         $this->parent = null;
+    }
+
+    /**
+     * Hand this declaration and its children over to another builder, whose own documents are numbered first.
+     *
+     * @internal See {@see SceneBuilder::adopt()}.
+     */
+    public function moveTo(SceneBuilder $builder, int $documentOffset): void
+    {
+        $this->builder = $builder;
+        if ($this->document !== null) {
+            $this->document += $documentOffset;
+        }
+        foreach ($this->prefabDocuments as $i => [$document, $sourceId, $components]) {
+            $this->prefabDocuments[$i] = [$document + $documentOffset, $sourceId, $components];
+        }
+        foreach ($this->children as $child) {
+            $child->moveTo($builder, $documentOffset);
+        }
     }
 
     public function setPrefabSource(string $className): void

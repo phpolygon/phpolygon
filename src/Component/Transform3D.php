@@ -13,11 +13,14 @@ use PHPolygon\ECS\Attribute\Serializable;
 use PHPolygon\Math\Mat4;
 use PHPolygon\Math\Quaternion;
 use PHPolygon\Math\Vec3;
+use PHPolygon\Support\RestoresCompactly;
 
 #[Serializable]
 #[Category('Core')]
 class Transform3D extends AbstractComponent
 {
+    use RestoresCompactly;
+
     /**
      * Change notification for {@see \PHPolygon\System\Transform3DSystem}: set
      * on bind (World::observe's attach callback, see bindDirtyQueue()) so the

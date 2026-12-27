@@ -8,11 +8,14 @@ use PHPolygon\ECS\AbstractComponent;
 use PHPolygon\ECS\Attribute\Category;
 use PHPolygon\ECS\Attribute\Property;
 use PHPolygon\ECS\Attribute\Serializable;
+use PHPolygon\Support\RestoresCompactly;
 
 #[Serializable]
 #[Category('Rendering')]
 class MeshRenderer extends AbstractComponent
 {
+    use RestoresCompactly;
+
     /**
      * Change notification for {@see \PHPolygon\Visibility\VisibilityService}:
      * set on bind (World::observe's attach callback, see bindChangeQueue())

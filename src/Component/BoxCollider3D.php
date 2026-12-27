@@ -12,6 +12,7 @@ use PHPolygon\ECS\Attribute\Serializable;
 use PHPolygon\Math\Vec3;
 use PHPolygon\Physics\BVH;
 use PHPolygon\Physics\Triangle;
+use PHPolygon\Support\RestoresCompactly;
 
 /**
  * Axis-aligned 3D box collider.
@@ -21,6 +22,8 @@ use PHPolygon\Physics\Triangle;
 #[Category('Physics')]
 class BoxCollider3D extends AbstractComponent
 {
+    use RestoresCompactly;
+
     #[Property(editorHint: 'vec3')]
     public Vec3 $size;
 

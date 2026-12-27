@@ -191,6 +191,7 @@ this table existed in the tree when the index was written; keep a row correct wh
 | scene, prefab, scene builder, layout sockets, scene loading, Szene, Vorlage | `Scene\Scene`, `Scene\SceneBuilder`, `Scene\SceneManager`, `Scene\Prefab`, `Scene\PrefabRegistry`, `Scene\SceneFrame` | "Scene authoring"; "Layout sockets"; "Turned groups" | `SceneBuilderTest`, `SceneManagerTest`, `LayoutSocketsTest`, `SceneFrameTest` |
 | save games, slots, autosave, Spielstand, Speichern | `SaveGame\SaveManager`, `SaveGame\SaveSlot`, `SaveGame\SaveSlotInfo`, `SaveGame\Autosave` | no section | `SaveManagerTest`, `AutosaveTest` |
 | world streaming, cells, async loading, frame budget, Streaming, Zellen | `Streaming\CellStreamer`, `Streaming\UnitStreamer`, `Streaming\FrameBudget`, `Runtime\FrameBudgetRunner`, `Thread\AsyncJobPool`, `Rendering\CellInstanceBuffers` | "World streaming"; "Frame-budgeted background work" | `CellStreamerTest`, `UnitStreamerTest`, `AsyncJobPoolTest`, `FrameBudgetRunnerTest` |
+| build a scene in a thread, parallel scene build, loading time, hand over declarations, Szene im Thread bauen, Ladezeit | `Scene\SceneFragment`, `Scene\SceneBuilder::adopt()`, `Thread\AsyncJobPool` | "Scene parts from a worker" | `SceneFragmentTest` |
 | threads, parallel jobs, workers, background, Threads, parallele Jobs | `Thread\ThreadScheduler`, `Thread\AsyncJobPool`, `Thread\WorkerValue`, `Thread\Subsystem\AISubsystem`, `Thread\Subsystem\WorkerPoolSubsystem` | "Parallel threads for heavy logic"; "Thread scheduler" | `ThreadSchedulerTest`, `AsyncJobPoolTest`, `AISubsystemTest` |
 | game clock, calendar, supply, capacity, Spielzeit, Kalender, Versorgung | `Simulation\GameClock`, `Simulation\SupplyCircuit`, `Simulation\SupplyFailover` | "Game clock"; "Supply circuit" | `GameClockTest`, `SupplyCircuitTest` |
 | player command, command bus, serialisable action, Befehl, Spieleraktion | `Command\CommandBus`, `Command\CommandRegistry`, `Command\Refusal` | "Multiplayer" | `CommandBusTest` |
@@ -250,6 +251,19 @@ Owner's ground rule for all games on the engine (2026-12-19): heavy logic system
 threads. Build them as jobs over plain copied data (never the World) whose answers arrive after a fixed number
 of ticks, with an inline fallback without ext-parallel that gives the same answers in the same ticks.
 `Navigation\NavPathService` is the reference.
+
+### Scene parts from a worker – `Scene\SceneFragment`
+Building a large scene is pure PHP and can run in worker threads while the main thread shows its splash.
+`SceneFragment::capture(fn (SceneBuilder $b) => ...)` in the worker returns one string with the declarations and the
+meshes and materials the callback registered; `SceneFragment::apply($string, $builder)` on the main thread registers
+them and appends the declarations (`SceneBuilder::adopt()`). Apply the fragments in the order the parts would have
+been built. What cannot be copied (a closure, a `WeakMap`, a lazy mesh) throws in `capture()`: build that part on the
+main thread. A callback must not depend on statics another part fills. Run the jobs through `Thread\AsyncJobPool`
+(call `collect()` once after `submit()` so the workers start) and build directly when `isInline()`.
+A job's fragment holds only what its worker did not have yet, so register all fragments before placing any
+declaration where something in between reads the registries. A class that travels by the hundred thousand
+uses `Support\RestoresCompactly` (`RestoresCompactlyTest`): a plainly unserialized object takes three to four
+times the memory of a built one.
 
 ### Scene authoring: PHP-canonical / split
 - **PHP is always the canonical source of truth** for scene structure (entities,

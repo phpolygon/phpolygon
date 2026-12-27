@@ -215,6 +215,27 @@ class SceneBuilder
     }
 
     /**
+     * Take over every declaration of another builder, in order and behind the own ones; the other one is empty
+     * afterwards. Its documents stay apart from those of this builder.
+     */
+    public function adopt(SceneBuilder $other): void
+    {
+        if ($other === $this) {
+            throw new \LogicException('SceneBuilder::adopt() cannot take over its own declarations.');
+        }
+        if ($other->openDocuments !== []) {
+            throw new \LogicException('SceneBuilder::adopt() of a builder with an open document.');
+        }
+        foreach ($other->declarations as $decl) {
+            $decl->moveTo($this, $this->documentCount);
+            $this->declarations[] = $decl;
+        }
+        $this->documentCount += $other->documentCount;
+        $other->declarations = [];
+        $other->documentCount = 0;
+    }
+
+    /**
      * Materialize all declarations into a World, returning created entity IDs.
      *
      * @return array<string, int> Map of declaration name => entity ID

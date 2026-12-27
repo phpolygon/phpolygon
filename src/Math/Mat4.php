@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace PHPolygon\Math;
 
+use PHPolygon\Support\RestoresCompactly;
+
 /**
  * 4x4 matrix for 3D transformations.
  * Stored in column-major order: [m00, m10, m20, m30, m01, m11, m21, m31, m02, m12, m22, m32, m03, m13, m23, m33]
@@ -16,6 +18,8 @@ namespace PHPolygon\Math;
  */
 class Mat4
 {
+    use RestoresCompactly;
+
     /** @var float[] */
     private array $m;
 
