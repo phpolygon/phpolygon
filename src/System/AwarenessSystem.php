@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace PHPolygon\System;
 
+use PHPolygon\Component\Armor;
 use PHPolygon\Component\Awareness;
 use PHPolygon\Component\AwarenessState;
 use PHPolygon\Component\Health;
@@ -151,8 +152,12 @@ class AwarenessSystem extends AbstractSystem
         $contact = false;
         $alarm = false;
 
-        $hurt = $awareness->knownHp !== null && $health->hp < $awareness->knownHp;
+        // A hit an armor held back completely is a hit all the same.
+        $armorHits = $world->tryGetComponent($id, Armor::class)->hits ?? 0;
+        $hurt = $awareness->knownHp !== null
+            && ($health->hp < $awareness->knownHp || $armorHits > $awareness->knownArmorHits);
         $awareness->knownHp = $health->hp;
+        $awareness->knownArmorHits = $armorHits;
 
         $looks = ($this->tick + $id) % $this->sightEveryTicks === 0;
         if ($looks) {

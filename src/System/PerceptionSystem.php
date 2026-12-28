@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace PHPolygon\System;
 
+use PHPolygon\Component\Armor;
 use PHPolygon\Component\Health;
 use PHPolygon\Component\Perception;
 use PHPolygon\Component\Team;
@@ -67,6 +68,7 @@ class PerceptionSystem extends AbstractSystem
             }
             $position = $entity->get(Transform3D::class)->position;
             if ($health->hp < $health->maxHp
+                || ($entity->tryGet(Armor::class)->hits ?? 0) > 0
                 || $this->hears($noises, $health->team, $position)
                 || $this->notices($world, $perception, $health->team, $position, $opponents)) {
                 $perception->alerted = true;

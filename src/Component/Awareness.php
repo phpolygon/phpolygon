@@ -119,6 +119,10 @@ class Awareness extends AbstractComponent
     #[Hidden]
     public ?int $knownHp = null;
 
+    /** Hits on its {@see Armor} at the last look, to notice the ones held back completely. */
+    #[Hidden]
+    public int $knownArmorHits = 0;
+
     public function __construct(
         float $sightRange = 25.0,
         float $fieldOfView = 120.0,
@@ -159,5 +163,6 @@ class Awareness extends AbstractComponent
         $this->seesTarget = false;
         $this->sinceContact = 0.0;
         $this->knownHp = null;
+        $this->knownArmorHits = 0;
     }
 }

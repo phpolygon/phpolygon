@@ -86,7 +86,7 @@ this table existed in the tree when the index was written; keep a row correct wh
 
 | Keywords | Code | Section | Tests |
 |---|---|---|---|
-| weapon, shooting, damage, health, melee, projectile, perception, squad, Waffe, Schießen, Schaden, Leben, Nahkampf, Wahrnehmung, Trupp | `Component\Weapon`, `Component\WeaponReliability`, `Component\Health`, `Component\MeleeAttack`, `Component\Projectile`, `Component\Perception`, `Component\ShooterController`, `Component\ShooterIntent`, `Component\SquadMember`, `Component\SquadOrder`, `System\WeaponSystem`, `System\DamageSystem`, `System\PerceptionSystem`, `System\SquadSystem` | "Shooter combat" | `ShooterCombatTest`, `ShooterSystemsTest`, `PerceptionSystemTest`, `SquadSystemTest` |
+| weapon, shooting, damage, health, armor, damage mitigation, Rüstung, Panzerung, melee, projectile, perception, squad, Waffe, Schießen, Schaden, Leben, Nahkampf, Wahrnehmung, Trupp | `Component\Weapon`, `Component\WeaponReliability`, `Component\Health`, `Component\Armor`, `Component\MeleeAttack`, `Component\Projectile`, `Component\Perception`, `Component\ShooterController`, `Component\ShooterIntent`, `Component\SquadMember`, `Component\SquadOrder`, `System\WeaponSystem`, `System\DamageSystem`, `System\PerceptionSystem`, `System\SquadSystem` | "Shooter combat" | `ArmorTest`, `ShooterCombatTest`, `ShooterSystemsTest`, `PerceptionSystemTest`, `SquadSystemTest` |
 | navigation, pathfinding, navmesh, A*, funnel, avoidance, steering, Navigation, Wegfindung, Ausweichen | `Navigation\NavMesh`, `Navigation\NavMeshGenerator`, `Navigation\AStarPathfinder`, `Navigation\FunnelSmoother`, `Navigation\NavPathService`, `Navigation\TiledNavMesh`, `Navigation\Steering\LocalAvoidance`, `Navigation\Steering\SteeringPipeline`, `Component\NavMeshAgent`, `Component\NavMeshSurface`, `Component\NavMeshObstacle`, `System\NavigationSystem` | "Navigation agents" | `NavMeshTest`, `NavigationSystemTest`, `NavPathServiceTest`, `LocalAvoidanceTest` |
 | patrol, waypoints, route, timetable, transport run, Streife, Route, Fahrplan | `Component\Patrol`, `Component\RouteFollower`, `Component\TransportRun`, `Transport\RouteTimetable`, `Transport\TransportCycle`, `Component\HaulerBrain`, `System\HaulerBrainSystem`, `System\RouteFollowerSystem` | "Route followers and transports" | `RouteFollowerSystemTest`, `RouteTimetableTest`, `TransportCycleTest`, `HaulerBrainSystemTest` |
 | awareness, suspicion, sight cone, hearing, noise, last known position, forgetting, alarm, stealth, Verdacht, Sichtkegel, Gehör, Geräusch, letzte Position, Vergessen, Alarm | `Component\Awareness`, `System\AwarenessSystem`, `Tactics\NoiseBoard`, `Event\AwarenessChanged` | "Tactical AI" > Senses with a memory | `AwarenessSystemTest` |
@@ -2851,6 +2851,13 @@ $paths->flush();                                      // optional: workers start
 
 All opt-in, fixed 60 Hz ticks. Tests: `tests/System/ShooterCombatTest.php`.
 
+- **Armor** (`Component\Armor`, `ArmorTest`): damage mitigation beside `Health`, applied in `DamageSystem::damage()`,
+  so projectiles, hitscan, melee, ramming and crushing all go through it; without it a hit is `ceil`ed as before.
+  `protection()` = `absorption` at full condition, falling linearly to `minAbsorption` at condition 0. The share of
+  the rounded-up hit is collected over hits in thousandths (two 1-point hits at 50 % cost one point; the first hit is never free).
+  `wearPerDamage` > 0 wears `condition` by the damage kept off (default 0: the game writes `condition`); counters
+  `hits` and `absorbed`. A hit held back completely still grants i-frames and still alerts `Perception` and
+  `Awareness`.
 - **Shotguns** (hitscan only, `ShotgunTest`): `Weapon::$pellets` rays per shot in a cone of half angle `Weapon::$spread` (radians).
   One pull is one shot (`shotsFired` +1, one `tryShot()`), each pellet does `damage`, line of sight per pellet; the
   pattern follows from shot and pellet number, no RNG state. A target takes the sum of its pellets as one hit (so

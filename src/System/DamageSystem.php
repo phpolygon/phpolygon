@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace PHPolygon\System;
 
+use PHPolygon\Component\Armor;
 use PHPolygon\Component\Health;
 use PHPolygon\Component\Projectile;
 use PHPolygon\Component\ShooterGameState;
@@ -114,7 +115,7 @@ class DamageSystem extends AbstractSystem
 
     /**
      * Apply $dmg to $h, the single chokepoint for every damage source. Honours
-     * i-frames, marks enemies dead (the caller's sweep despawns them) and awards
+     * i-frames, lets an {@see Armor} take its share, marks enemies dead (the caller's sweep despawns them) and awards
      * {@see Health::$scoreOnDeath}; for the player it costs a life and either
      * respawns (refill + i-frames) or ends the run at zero lives. Does not
      * destroy entities, so it is safe to call mid-iteration.
@@ -124,7 +125,8 @@ class DamageSystem extends AbstractSystem
         if ($h->dead || $h->invuln > 0 || $dmg <= 0.0) {
             return;
         }
-        $h->hp -= (int) ceil($dmg);
+        $armor = $world->tryGetComponent($entityId, Armor::class);
+        $h->hp -= $armor === null ? (int) ceil($dmg) : $armor->absorb($dmg);
         $h->invuln = $h->invulnFrames;
         if ($h->hp > 0) {
             return;
