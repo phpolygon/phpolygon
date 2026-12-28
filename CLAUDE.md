@@ -86,7 +86,7 @@ this table existed in the tree when the index was written; keep a row correct wh
 
 | Keywords | Code | Section | Tests |
 |---|---|---|---|
-| weapon, shooting, damage, health, armor, damage mitigation, Rüstung, Panzerung, melee, projectile, perception, squad, Waffe, Schießen, Schaden, Leben, Nahkampf, Wahrnehmung, Trupp | `Component\Weapon`, `Component\WeaponReliability`, `Component\Health`, `Component\Armor`, `Component\MeleeAttack`, `Component\Projectile`, `Component\Perception`, `Component\ShooterController`, `Component\ShooterIntent`, `Component\SquadMember`, `Component\SquadOrder`, `System\WeaponSystem`, `System\DamageSystem`, `System\PerceptionSystem`, `System\SquadSystem` | "Shooter combat" | `ArmorTest`, `ShooterCombatTest`, `ShooterSystemsTest`, `PerceptionSystemTest`, `SquadSystemTest` |
+| weapon, shooting, damage, health, armor, damage mitigation, Rüstung, Panzerung, melee, projectile, ammo, magazine, reload, overheat, Munition, Magazin, Nachladen, Überhitzen, perception, squad, Waffe, Schießen, Schaden, Leben, Nahkampf, Wahrnehmung, Trupp | `Component\Weapon`, `Component\WeaponReliability`, `Component\WeaponMagazine`, `Component\Health`, `Component\Armor`, `Component\MeleeAttack`, `Component\Projectile`, `Component\Perception`, `Component\ShooterController`, `Component\ShooterIntent`, `Component\SquadMember`, `Component\SquadOrder`, `System\WeaponSystem`, `System\DamageSystem`, `System\PerceptionSystem`, `System\SquadSystem` | "Shooter combat" | `ArmorTest`, `WeaponAmmoTest`, `ShooterCombatTest`, `ShooterSystemsTest`, `PerceptionSystemTest`, `SquadSystemTest` |
 | navigation, pathfinding, navmesh, A*, funnel, avoidance, steering, Navigation, Wegfindung, Ausweichen | `Navigation\NavMesh`, `Navigation\NavMeshGenerator`, `Navigation\AStarPathfinder`, `Navigation\FunnelSmoother`, `Navigation\NavPathService`, `Navigation\TiledNavMesh`, `Navigation\Steering\LocalAvoidance`, `Navigation\Steering\SteeringPipeline`, `Component\NavMeshAgent`, `Component\NavMeshSurface`, `Component\NavMeshObstacle`, `System\NavigationSystem` | "Navigation agents" | `NavMeshTest`, `NavigationSystemTest`, `NavPathServiceTest`, `LocalAvoidanceTest` |
 | patrol, waypoints, route, timetable, transport run, Streife, Route, Fahrplan | `Component\Patrol`, `Component\RouteFollower`, `Component\TransportRun`, `Transport\RouteTimetable`, `Transport\TransportCycle`, `Component\HaulerBrain`, `System\HaulerBrainSystem`, `System\RouteFollowerSystem` | "Route followers and transports" | `RouteFollowerSystemTest`, `RouteTimetableTest`, `TransportCycleTest`, `HaulerBrainSystemTest` |
 | awareness, suspicion, sight cone, hearing, noise, last known position, forgetting, alarm, stealth, Verdacht, Sichtkegel, Gehör, Geräusch, letzte Position, Vergessen, Alarm | `Component\Awareness`, `System\AwarenessSystem`, `Tactics\NoiseBoard`, `Event\AwarenessChanged` | "Tactical AI" > Senses with a memory | `AwarenessSystemTest` |
@@ -2858,6 +2858,16 @@ All opt-in, fixed 60 Hz ticks. Tests: `tests/System/ShooterCombatTest.php`.
   `wearPerDamage` > 0 wears `condition` by the damage kept off (default 0: the game writes `condition`); counters
   `hits` and `absorbed`. A hit held back completely still grants i-frames and still alerts `Perception` and
   `Awareness`.
+- **Ammunition** (`Component\WeaponMagazine`, `WeaponAmmoTest`): magazine, reserve (`UNLIMITED` = never runs out) and a
+  reload of `reloadTicks`; without the component a weapon never runs out. One shot takes one round. A reload is asked
+  for with `reloadRequested` (`ShooterIntent::$reload`), starts by a trigger pull on an empty magazine (`autoReload`,
+  always for `autoFire`), keeps the rounds left and does not clear a malfunction. `dryPulls`, `reloads`,
+  `reloadProgress()` for HUD and animation; `refill()` / `addReserve()` for resupply, `cancelReload()` when the weapon
+  is put away. `SquadMember`s reload an empty magazine themselves. A pull during a reload, on an overheated or jammed
+  weapon rolls nothing, heats nothing and counts no shot.
+- **Overheat lock** (`WeaponReliability::$overheatLock`, default off): the shot that reaches `maxHeat` still happens
+  and sets `overheated`; the trigger is dead until the heat is down to `unlockHeat`, cooling by
+  `overheatCoolingPerTick` (0 = `coolingPerTick`). Without the lock heat only raises the failure chance.
 - **Shotguns** (hitscan only, `ShotgunTest`): `Weapon::$pellets` rays per shot in a cone of half angle `Weapon::$spread` (radians).
   One pull is one shot (`shotsFired` +1, one `tryShot()`), each pellet does `damage`, line of sight per pellet; the
   pattern follows from shot and pellet number, no RNG state. A target takes the sum of its pellets as one hit (so

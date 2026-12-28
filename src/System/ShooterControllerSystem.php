@@ -12,6 +12,7 @@ use PHPolygon\Component\ShooterMovement;
 use PHPolygon\Component\ShooterStatus;
 use PHPolygon\Component\Transform3D;
 use PHPolygon\Component\Weapon;
+use PHPolygon\Component\WeaponMagazine;
 use PHPolygon\Component\WeaponReliability;
 use PHPolygon\ECS\AbstractSystem;
 use PHPolygon\ECS\World;
@@ -78,6 +79,10 @@ class ShooterControllerSystem extends AbstractSystem
                 $reliability = $entity->tryGet(WeaponReliability::class);
                 if ($reliability !== null && $intent->clearMalfunction) {
                     $reliability->clearRequested = true;
+                }
+                $magazine = $entity->tryGet(WeaponMagazine::class);
+                if ($magazine !== null && $intent->reload) {
+                    $magazine->reloadRequested = true;
                 }
             } else {
                 $aim = $sc->mode === ShooterMovement::FirstPerson

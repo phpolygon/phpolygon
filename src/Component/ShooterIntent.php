@@ -44,6 +44,10 @@ class ShooterIntent extends AbstractComponent
     #[Property]
     public bool $clearMalfunction;
 
+    /** Whether the owner wants to reload ({@see WeaponMagazine}). */
+    #[Property]
+    public bool $reload;
+
     public function __construct(
         float $moveRight = 0.0,
         float $moveForward = 0.0,
@@ -51,6 +55,7 @@ class ShooterIntent extends AbstractComponent
         float $pitch = 0.0,
         bool $fire = false,
         bool $clearMalfunction = false,
+        bool $reload = false,
     ) {
         $this->moveRight = $moveRight;
         $this->moveForward = $moveForward;
@@ -58,5 +63,6 @@ class ShooterIntent extends AbstractComponent
         $this->pitch = $pitch;
         $this->fire = $fire;
         $this->clearMalfunction = $clearMalfunction;
+        $this->reload = $reload;
     }
 }

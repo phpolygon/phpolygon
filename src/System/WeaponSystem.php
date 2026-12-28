@@ -11,6 +11,7 @@ use PHPolygon\Component\ShooterGameState;
 use PHPolygon\Component\Team;
 use PHPolygon\Component\Transform3D;
 use PHPolygon\Component\Weapon;
+use PHPolygon\Component\WeaponMagazine;
 use PHPolygon\Component\WeaponMode;
 use PHPolygon\Component\WeaponReliability;
 use PHPolygon\ECS\AbstractSystem;
@@ -25,6 +26,9 @@ use PHPolygon\Physics\Raycaster3D;
  * also auto-aim at the nearest player). Projectile weapons spawn a
  * {@see Projectile} entity at the muzzle; hitscan weapons apply damage instantly
  * through {@see DamageSystem::damage()}.
+ *
+ * A {@see WeaponMagazine} limits the shots and a {@see WeaponReliability} may
+ * block the trigger; a weapon without them fires whenever its cooldown allows.
  *
  * Aim is taken from {@see Weapon::$aim} (a unit world-space direction) and falls
  * back to the owner's forward (-Z) when unset.
@@ -61,6 +65,8 @@ class WeaponSystem extends AbstractSystem
 
             $reliability = $entity->tryGet(WeaponReliability::class);
             $reliability?->tick();
+            $magazine = $entity->tryGet(WeaponMagazine::class);
+            $magazine?->tick();
 
             $health = $entity->tryGet(Health::class);
             $team = $health->team ?? Team::Player;
@@ -83,18 +89,30 @@ class WeaponSystem extends AbstractSystem
 
             $dir = $this->normalizeOr($aim, $forward);
 
-            if ($fire && $w->cooldown <= 0 && ($reliability === null || !$reliability->jammed)) {
-                // A malfunction uses up the trigger pull: no shot, normal cooldown.
-                if ($reliability === null || $reliability->tryShot()) {
-                    $muzzleWorld = $this->muzzleWorld($pos, $tf, $w->muzzleOffset);
-                    if ($w->mode === WeaponMode::Projectile) {
-                        $this->spawnProjectile($world, $w, $muzzleWorld, $dir, $team);
-                    } else {
-                        $this->hitscan($world, $w, $muzzleWorld, $dir, $team, $state);
+            if ($fire && $w->cooldown <= 0 && !($magazine?->isReloading() ?? false)) {
+                if ($magazine !== null && !$magazine->hasRounds()) {
+                    // A click at the pace of the weapon.
+                    $magazine->dryPulls++;
+                    if ($magazine->autoReload || $w->autoFire) {
+                        $magazine->startReload();
                     }
-                    $w->shotsFired++;
+                    $w->cooldown = $w->fireRate;
+                } elseif ($reliability === null || !$reliability->isBlocked()) {
+                    // A malfunction uses up the trigger pull: no shot, normal cooldown.
+                    if ($reliability === null || $reliability->tryShot()) {
+                        $muzzleWorld = $this->muzzleWorld($pos, $tf, $w->muzzleOffset);
+                        if ($w->mode === WeaponMode::Projectile) {
+                            $this->spawnProjectile($world, $w, $muzzleWorld, $dir, $team);
+                        } else {
+                            $this->hitscan($world, $w, $muzzleWorld, $dir, $team, $state);
+                        }
+                        $w->shotsFired++;
+                        if ($magazine !== null) {
+                            $magazine->rounds--;
+                        }
+                    }
+                    $w->cooldown = $w->fireRate;
                 }
-                $w->cooldown = $w->fireRate;
             }
 
             // The player's intent is per-tick; consume it.

@@ -16,6 +16,9 @@ use PHPolygon\ECS\Attribute\Serializable;
  * weapon. At or above the threshold it never fails, however hot. A failed weapon
  * stays blocked until it has been cleared; nothing is ever destroyed.
  *
+ * With {@see $overheatLock} reaching {@see $maxHeat} also blocks the weapon, in
+ * any condition, until it has cooled to {@see $unlockHeat}.
+ *
  * {@see \PHPolygon\System\WeaponSystem} runs it. Wearing the weapon down is the
  * game's rule: it writes {@see $condition}. Rolls are derived from {@see $seed}
  * and the roll counter, so a run can be reproduced. Times are fixed-60 Hz ticks.
@@ -65,6 +68,18 @@ class WeaponReliability extends AbstractComponent
     #[Property]
     public int $seed;
 
+    /** The shot that reaches {@see $maxHeat} locks the trigger until the weapon has cooled. */
+    #[Property]
+    public bool $overheatLock;
+
+    /** An overheated weapon fires again at this heat. */
+    #[Property]
+    public int $unlockHeat;
+
+    /** Heat lost each tick while overheated; 0 = as {@see $coolingPerTick}. */
+    #[Property]
+    public int $overheatCoolingPerTick;
+
     // --- runtime state ---
 
     #[Hidden]
@@ -72,6 +87,13 @@ class WeaponReliability extends AbstractComponent
 
     #[Hidden]
     public bool $jammed = false;
+
+    #[Hidden]
+    public bool $overheated = false;
+
+    /** Number of times the weapon has locked from heat. */
+    #[Hidden]
+    public int $overheats = 0;
 
     /** Ticks left of a running clearing action; 0 = not clearing. */
     #[Hidden]
@@ -100,6 +122,9 @@ class WeaponReliability extends AbstractComponent
         int $clearTicks = 90,
         bool $autoClear = false,
         int $seed = 0,
+        bool $overheatLock = false,
+        int $unlockHeat = 0,
+        int $overheatCoolingPerTick = 0,
     ) {
         $this->condition = $condition;
         $this->reliableFrom = max(0, $reliableFrom);
@@ -111,6 +136,15 @@ class WeaponReliability extends AbstractComponent
         $this->clearTicks = max(1, $clearTicks);
         $this->autoClear = $autoClear;
         $this->seed = $seed;
+        $this->overheatLock = $overheatLock;
+        $this->unlockHeat = max(0, $unlockHeat);
+        $this->overheatCoolingPerTick = max(0, $overheatCoolingPerTick);
+    }
+
+    /** Jammed or overheated: pulling the trigger does nothing. */
+    public function isBlocked(): bool
+    {
+        return $this->jammed || $this->overheated;
     }
 
     /** Failure chance of the next shot, per {@see self::CHANCE_SCALE}. */
@@ -129,7 +163,12 @@ class WeaponReliability extends AbstractComponent
     /** One tick: cool down and advance a clearing action. */
     public function tick(): void
     {
-        $this->heat = max(0, $this->heat - $this->coolingPerTick);
+        $cooling = $this->overheated && $this->overheatCoolingPerTick > 0 ? $this->overheatCoolingPerTick : $this->coolingPerTick;
+        $this->heat = max(0, $this->heat - $cooling);
+        // Below the maximum in any case, or a lock at the maximum would never hold.
+        if ($this->overheated && $this->heat <= min($this->unlockHeat, $this->maxHeat - 1)) {
+            $this->overheated = false;
+        }
 
         if ($this->jammed) {
             if ($this->clearing > 0) {
@@ -149,7 +188,7 @@ class WeaponReliability extends AbstractComponent
      */
     public function tryShot(): bool
     {
-        if ($this->jammed) {
+        if ($this->isBlocked()) {
             return false;
         }
         $chance = $this->failureChance();
@@ -164,6 +203,10 @@ class WeaponReliability extends AbstractComponent
             }
         }
         $this->heat = min($this->maxHeat, $this->heat + $this->heatPerShot);
+        if ($this->overheatLock && $this->heat >= $this->maxHeat) {
+            $this->overheated = true;
+            $this->overheats++;
+        }
 
         return true;
     }

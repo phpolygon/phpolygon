@@ -11,6 +11,8 @@ use PHPolygon\Component\SquadOrder;
 use PHPolygon\Component\Team;
 use PHPolygon\Component\Transform3D;
 use PHPolygon\Component\Weapon;
+use PHPolygon\Component\WeaponMagazine;
+use PHPolygon\Component\WeaponReliability;
 use PHPolygon\ECS\AbstractSystem;
 use PHPolygon\ECS\World;
 use PHPolygon\Math\Quaternion;
@@ -20,7 +22,7 @@ use PHPolygon\Physics\Raycaster3D;
 
 /**
  * Moves every {@see SquadMember} by its order and lets it shoot at the nearest
- * opponent it can see. Run it before {@see NavigationSystem} and
+ * opponent it can see. A member reloads an empty {@see WeaponMagazine} by itself. Run it before {@see NavigationSystem} and
  * {@see WeaponSystem}. Sight needs the colliders processed by
  * {@see Physics3DSystem}. Deterministic.
  */
@@ -87,8 +89,16 @@ class SquadSystem extends AbstractSystem
             $this->move($member, $agent, $transform->position, $bodies[$member->leaderId] ?? null);
 
             $weapon = $entity->tryGet(Weapon::class);
+            $magazine = $entity->tryGet(WeaponMagazine::class);
+            if ($magazine !== null && !$magazine->hasRounds()) {
+                $magazine->reloadRequested = true;
+            }
             if ($weapon !== null && $member->weaponsFree) {
-                $this->engage($world, $member, $agent, $transform, $weapon, $health->team, $bodies);
+                // A shot that cannot happen must not use up a place in the miss sequence.
+                // As with the cooldown, a reload in its last tick is over by the time the weapon fires.
+                $ready = ($magazine === null || $magazine->reloading === 1 || ($magazine->hasRounds() && !$magazine->isReloading()))
+                    && !($entity->tryGet(WeaponReliability::class)->overheated ?? false);
+                $this->engage($world, $member, $agent, $transform, $weapon, $health->team, $bodies, $ready);
             }
         }
     }
@@ -145,6 +155,7 @@ class SquadSystem extends AbstractSystem
         Weapon $weapon,
         Team $own,
         array $bodies,
+        bool $ready,
     ): void {
         // Only look for a target when the weapon can fire this tick.
         if ($weapon->cooldown > 1) {
@@ -171,6 +182,9 @@ class SquadSystem extends AbstractSystem
             $transform->rotation = Quaternion::fromEuler(0.0, $yaw + $agent->yawOffset, 0.0);
             $agent->yaw = $yaw;
             $muzzle = $transform->position->add($transform->rotation->rotateVec3($weapon->muzzleOffset));
+        }
+        if (!$ready) {
+            return;
         }
         $aim = $target->sub($muzzle);
         // Spread the misses evenly over the shots, so a run stays reproducible.
