@@ -139,6 +139,7 @@ this table existed in the tree when the index was written; keep a row correct wh
 |---|---|---|---|
 | procedural mesh, box, sphere, lathe, loft, sweep, extrude, bevel, Mesh, Geometrie, prozedural | `Geometry\MeshData`, `Geometry\MeshRegistry`, `Geometry\BoxMesh`, `Geometry\SphereMesh`, `Geometry\LatheMesh`, `Geometry\HullLoftMesh`, `Geometry\SweepMesh`, `Geometry\PolygonExtrude`, `Geometry\BevelBoxMesh` | "Procedural geometry" | `MeshDataTest`, `GeometryKitTest`, `HullLoftMeshTest` |
 | walls with openings, conforming surfaces, abutting, decals, Wände, Öffnungen, Anschlüsse | `Geometry\WallWithOpenings`, `Geometry\ConformingSurfaceSet`, `Geometry\ConformingRegionMesh`, `Geometry\DecalMeshBuilder` | "Procedural geometry" | `ConformingSurfaceSetTest`, `DecalMeshBuilderTest` |
+| shipping container, rubble heap, debris, yard props, Container, Schutthaufen, Trümmer | `Geometry\ShippingContainerMesh`, `Geometry\RubbleHeapMesh` | "Procedural geometry" > Shipping containers and rubble heaps | `ShippingContainerMeshTest`, `RubbleHeapMeshTest` |
 | mesh cache, merged registry, accumulator, packed mesh, Mesh-Cache | `Geometry\MeshCache`, `Geometry\MeshSetCache`, `Geometry\MeshAccumulator`, `Geometry\MergedMeshRegistry`, `Geometry\PackedMeshData` | "PackedMeshData"; "Mesh assets" | `MeshCacheTest`, `MeshAccumulatorTest`, `MeshRegistryPackedTest` |
 | mesh LOD, decimation, meshlets, hierarchical LOD, impostors, Detailstufen | `Geometry\MeshDecimator`, `Geometry\MeshSimplifier`, `Geometry\MeshletBuilder`, `Rendering\Hlod\HlodBuilder`, `Rendering\Impostor\ImpostorBaker` | "Procedural geometry"; "Visual quality additions" | `HlodBuilderTest`, `MeshletBuilderTest`, `VioImpostorTest` |
 | UV unwrap, atlas, chart packing | `Geometry\Atlas\ChartAtlas`, `Geometry\Atlas\AtlasPagePacker` | "UV unwrap and atlas packing" | `ChartAtlasTest`, `AtlasPagePackerTest` |
@@ -3382,6 +3383,18 @@ builds the band between two latitudes (radians, 0 = equator, +PI/2 = +Y pole; ei
 left to right, not mirrored, seen from outside), `v = row / rows` (0 at `latFrom`). Normals outward, winding CCW from
 outside (no back faces), seam column duplicated with identical positions. A pole row collapses to a point and its
 degenerate triangles are left out (`segments` fewer per pole). Pure and deterministic.
+
+**Shipping containers and rubble heaps.** Two generate-once, instance-often props; both pure, deterministic,
+worker-safe, planar UVs in metres, tangents. `parts()` returns named pieces for separate materials, `generate()` merges.
+- `ShippingContainerMesh::generate(length, height, width, corrugationPitch = 0.278, corrugationDepth = 0.036, uvScale)`:
+  length along X (doors at +X), origin at the middle of the underside, outer bounds exact (stack by adding the
+  height). Constants `LENGTH_20FT`/`LENGTH_40FT`/`WIDTH`/`HEIGHT_STANDARD`/`HEIGHT_HIGH_CUBE`. Parts `walls`, `doors`,
+  `frame`, `castings`, `hardware` (locking bars, keepers, handles). 768 triangles (20 ft), 1120 (40 ft), 368 with
+  `corrugationPitch: 0` (distance LOD). No interior.
+- `RubbleHeapMesh::generate(radius, height, seed, blocks = 28, slabs = 8, beams = 4, segments = 16, rings = 4, uvScale)`:
+  mound plus broken blocks, slab fragments and beams resting on it; nothing beyond `radius` or above `height`, pieces
+  sink slightly into the ground (y = 0). Parts `mound`, `blocks`, `slabs`, `beams`, each on its own `Rng` stream.
+  688 triangles for radius 3, height 1.5, seed 0. Generate a few seeds once and instance them.
 
 **Bent and fused organic shapes (`TubeLoftMesh`, `Implicit\*`, `MeshDecimator`, `Hand\HandMesh`).**
 - `TubeLoftMesh::generate(list<TubeStation>, Vec3 $up, segments, capStart, capEnd, capSteps)`:
