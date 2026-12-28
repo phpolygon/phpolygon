@@ -89,6 +89,9 @@ this table existed in the tree when the index was written; keep a row correct wh
 | weapon, shooting, damage, health, melee, projectile, perception, squad, Waffe, Schießen, Schaden, Leben, Nahkampf, Wahrnehmung, Trupp | `Component\Weapon`, `Component\WeaponReliability`, `Component\Health`, `Component\MeleeAttack`, `Component\Projectile`, `Component\Perception`, `Component\ShooterController`, `Component\ShooterIntent`, `Component\SquadMember`, `Component\SquadOrder`, `System\WeaponSystem`, `System\DamageSystem`, `System\PerceptionSystem`, `System\SquadSystem` | "Shooter combat" | `ShooterCombatTest`, `ShooterSystemsTest`, `PerceptionSystemTest`, `SquadSystemTest` |
 | navigation, pathfinding, navmesh, A*, funnel, avoidance, steering, Navigation, Wegfindung, Ausweichen | `Navigation\NavMesh`, `Navigation\NavMeshGenerator`, `Navigation\AStarPathfinder`, `Navigation\FunnelSmoother`, `Navigation\NavPathService`, `Navigation\TiledNavMesh`, `Navigation\Steering\LocalAvoidance`, `Navigation\Steering\SteeringPipeline`, `Component\NavMeshAgent`, `Component\NavMeshSurface`, `Component\NavMeshObstacle`, `System\NavigationSystem` | "Navigation agents" | `NavMeshTest`, `NavigationSystemTest`, `NavPathServiceTest`, `LocalAvoidanceTest` |
 | patrol, waypoints, route, timetable, transport run, Streife, Route, Fahrplan | `Component\Patrol`, `Component\RouteFollower`, `Component\TransportRun`, `Transport\RouteTimetable`, `Transport\TransportCycle`, `Component\HaulerBrain`, `System\HaulerBrainSystem`, `System\RouteFollowerSystem` | "Route followers and transports" | `RouteFollowerSystemTest`, `RouteTimetableTest`, `TransportCycleTest`, `HaulerBrainSystemTest` |
+| awareness, suspicion, sight cone, hearing, noise, last known position, forgetting, alarm, stealth, Verdacht, Sichtkegel, Gehör, Geräusch, letzte Position, Vergessen, Alarm | `Component\Awareness`, `System\AwarenessSystem`, `Tactics\NoiseBoard`, `Event\AwarenessChanged` | "Tactical AI" > Senses with a memory | `AwarenessSystemTest` |
+| waypoint patrol, guard round, patrol group, formation, meeting, relieve a post, Streife, Wegpunkte, Wache, Patrouillengruppe, Ablösung | `Component\WaypointPatrol`, `System\WaypointPatrolSystem`, `Event\PatrolPointReached`, `Event\PatrolsMet` | "Tactical AI" > Waypoint patrols | `WaypointPatrolSystemTest` |
+| tactics, cover, flanking, ambush, squad coordination, search, enemy AI, spawn out of sight, Taktik, Deckung, Flanke, Hinterhalt, Gegner-KI | `Tactics\TacticalPlanner`, `Tactics\TacticalQuery`, `Tactics\TacticalLimits`, `Tactics\TacticalRole`, `Tactics\SightBoxes` | "Tactical AI" > Planner | `TacticalPlannerTest`, `SightBoxesTest` |
 | herd, grazing, swarm, flock, Herde, Schwarm | `Component\Grazer`, `System\HerdSystem`, `Component\Swarm`, `System\SwarmSystem` | "Grazing herds"; "Game hooks round" | `HerdSystemTest` |
 | platformer, 2D character, jump, Plattformer, Sprung | `Component\PlatformerController`, `System\PlatformerControllerSystem`, `System\Physics2DSystem`, `Physics\Collision2D` | no section | `PlatformerControllerTest`, `Physics2DSystemTest` |
 | far simulation, simulate off-screen, activity tier, dormancy, Fernsimulation, Aktivitätsstufe | `Simulation\FarSimulationSubsystem`, `Simulation\FarSimulationRunner`, `Activity\ActivityService`, `Activity\ActivityTier`, `Component\ActivityRegion` | "Phase 4 of the visibility plan" | `AsyncFarSimulationTest`, `ActivitySystemTest` |
@@ -2868,6 +2871,46 @@ All opt-in, fixed 60 Hz ticks. Tests: `tests/System/ShooterCombatTest.php`.
   opponent with a deterministic `accuracy`. Run it before `NavigationSystem` and `WeaponSystem`.
 - `Health::$costsLife` off: the death of a player-team companion costs no life and does not end the
   run. Tests: `tests/System/SquadSystemTest.php`.
+
+### Tactical AI – senses, patrols, planner
+
+Building blocks for enemies that act on their own. All numbers are the game's; the engine sets no limit by itself.
+Order per tick: `AwarenessSystem`, `WaypointPatrolSystem`, the game's behaviour, `NavigationSystem`.
+
+**Senses with a memory** (`Component\Awareness` + `System\AwarenessSystem`, `AwarenessSystemTest`). The successor of
+`Perception` for games that want more than a flag (`Perception` / `PerceptionSystem` are unchanged; use one of the two
+on an entity). States `Unaware → Suspicious → Alerted → Searching → Unaware`. Sight cone (`sightRange`,
+`fieldOfView`, `alertFieldOfView`, `proximityRange`) raises `suspicion` by `nearGain`..`farGain` per second, 1 is the
+alarm; noises (`Tactics\NoiseBoard::emit($position, $radius, $strength, $team)`, and shots via `Weapon::$noiseRadius`
+without touching `Weapon::$shotsHeard`), damage and allies' calls (`callRadius`, not passed on) count too.
+`lastKnownPosition` / `targetId` / `seesTarget` are what behaviour and planner read. `loseSightAfter` seconds without
+contact turn the alarm into a search; `forgetAfter` seconds end it (0 = never, the default); `reset()` for
+checkpoints. `AwarenessChanged` events. No random numbers, no threads: sight uses `Raycaster3D` on the World, spread
+it with `sightEveryTicks` when there are many watchers.
+
+**Waypoint patrols** (`Component\WaypointPatrol` + `System\WaypointPatrolSystem`, `WaypointPatrolSystemTest`; not the
+one-axis `Patrol`). `points` as flat x, y, z, `waits`, `mode` loop / ping-pong / random (seeded), `speed`. Same
+`group` name = one unit: the lowest living, unalarmed `slot` leads, the others keep a wedge formation (`spacing`),
+the group goes on when all arrived (or after `regroupAfter`), turns to each other while standing, and every member
+carries the route so another one can take over (a follower's own points are overwritten). `meetings[i]` names a
+point where a patrol waits for another one (`meetTimeout`), both stand `meetSeconds` together (`PatrolsMet`);
+`swapOnMeeting` on both exchanges the routes (relieving a post). An entity with an alarmed or suspicious `Awareness`
+(or `Perception`), or `paused`, is stopped once, gets its own speed back and is left to the game. Paths: straight
+lines by default, `walk: fn(Entity, Vec3)` for a path service the game ticks itself; `grid:` keeps formation places
+off walls.
+
+**Planner** (`Tactics\TacticalPlanner`, `TacticalPlannerTest`, `SightBoxesTest`): spots for one squad per request,
+planned on worker threads with a fixed tick delay (`request` / `tick` / `flush`, like `NavPathService`); inline
+without ext-parallel with the same answers in the same ticks. Workers get copies of the `NavGrid` and of
+`SightBoxes` (`SightBoxes::fromWorld()`: box colliders as world boxes, triggers left out, turned boxes as their
+bounds, no mesh or heightmap colliders). `TacticalQuery`: members (key, position, role or null), known threats,
+observers (eyes), authored `candidates` and free sampling on rings around the threat, `seed`, shares for flank and
+ambush, `expected` points for ambushes. Roles: `Cover` (hidden from the threat, with a peek), `Flank` (at
+`flankAngle` or more from the squad's approach, both sides), `Ambush` (hidden from every observer, with a peek),
+`Search` (spread around the last known position). `TacticalLimits` (min / max distance to the observers, excluded
+rectangles, `hidden`, body heights and radius) applies to every spot; all are off by default. The answer is
+`delayTicks` old: before something **appears** at a spot, check `TacticalLimits::permits($spot, $eyesNow, $boxes)`
+again. Members for which nothing fits are missing from the answer.
 
 ### Pose clips — forward-kinematics figure animation (`PHPolygon\Animation` + `PosePlayer`)
 
