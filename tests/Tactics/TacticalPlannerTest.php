@@ -83,8 +83,29 @@ class TacticalPlannerTest extends TestCase
                 $this->assertGreaterThanOrEqual(-1.0, $spot->position->z, 'never in the excluded zone');
                 $this->assertTrue($limits->permits($spot->position, $observers, $this->boxes), 'never in sight');
                 $this->assertNotNull($spot->peek);
+                foreach ($observers as $eye) {
+                    $this->assertGreaterThanOrEqual(11.0, hypot($spot->peek->x - $eye->x, $spot->peek->z - $eye->z), 'nor the peek');
+                }
+                $this->assertGreaterThanOrEqual(-1.0, $spot->peek->z, 'nor the peek in the excluded zone');
             }
         }
+    }
+
+    public function testNoPeekLeadsIntoAForbiddenZone(): void
+    {
+        $candidate = new Vec3(10.0, 0.0, 10.0);
+        $free = $this->plan($this->query([TacticalRole::Cover], candidates: [$candidate], sample: false))['m0']->peek;
+        $this->assertNotNull($free);
+        $zone = [$free->x - 0.01, $free->z - 0.01, $free->x + 0.01, $free->z + 0.01];
+
+        $spots = $this->plan($this->query(
+            [TacticalRole::Cover],
+            limits: new TacticalLimits(excluded: [$zone]),
+            candidates: [$candidate],
+            sample: false,
+        ));
+
+        $this->assertNotEquals($free, ($spots['m0'] ?? null)?->peek);
     }
 
     public function testAmbushesArePlannedFreelyAndFollowTheSeed(): void

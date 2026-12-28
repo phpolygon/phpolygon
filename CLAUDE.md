@@ -2911,6 +2911,10 @@ ambush, `expected` points for ambushes. Roles: `Cover` (hidden from the threat, 
 rectangles, `hidden`, body heights and radius) applies to every spot; all are off by default. The answer is
 `delayTicks` old: before something **appears** at a spot, check `TacticalLimits::permits($spot, $eyesNow, $boxes)`
 again. Members for which nothing fits are missing from the answer.
+One squad is one job, so a few workers are enough (pass `workers: 2` rather than one per core). Measured 2026-12-28
+(`benchmarks/tactical-planner.php 150 8`: four members, four threats, 150 boxes, one request every 15th tick, PHP 8.5.12
+CLI on 16 logical cores with other work running, 3 runs): main-thread time per tick inline -> threaded, mean
+0.46-0.47 -> 0.035-0.037 ms, p99 11.0-12.5 -> 0.28-0.29 ms, no late worker.
 
 ### Pose clips — forward-kinematics figure animation (`PHPolygon\Animation` + `PosePlayer`)
 

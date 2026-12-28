@@ -53,16 +53,16 @@ final class TacticalPlanner
     /** @var array<array-key, int> key => id of its newest request */
     private array $latest = [];
 
-    /** @var array<array-key, array{id: int, due: int, query: array<string, mixed>}> requests not sent off yet */
+    /** @var array<array-key, array{id: int, due: int, query: string}> requests not sent off yet */
     private array $queued = [];
 
     /** @var array<int, array{key: array-key, due: int, pool: int}> sent off, in id order */
     private array $flying = [];
 
-    /** @var array<int, array<string, array{string, float, float, float, list<float>|null}>> id => answer */
+    /** @var array<int, string> id => serialized answer */
     private array $done = [];
 
-    /** @var array<string, array{id: int, query: array<string, mixed>, grid: array{float, float, float, float, float, float, string, int}, boxes: string, boxRevision: int}> */
+    /** @var array<string, array{id: int, query: string, grid: array{float, float, float, float, float, float, string, int}, boxes: string, boxRevision: int}> */
     private array $jobs = [];
 
     /** @var array{waits: int, waitNanoseconds: int, fallbacks: int} */
@@ -110,7 +110,7 @@ final class TacticalPlanner
     {
         unset($this->queued[$key]);
         $this->latest[$key] = ++$this->nextId;
-        $this->queued[$key] = ['id' => $this->nextId, 'due' => $this->now + $this->delayTicks, 'query' => $query->toArray()];
+        $this->queued[$key] = ['id' => $this->nextId, 'due' => $this->now + $this->delayTicks, 'query' => serialize($query)];
     }
 
     /** Forget a key: nothing asked for it so far is delivered. */
@@ -252,10 +252,8 @@ final class TacticalPlanner
         if (!isset($this->flying[$job['id']])) {
             return;
         }
-        if ($result->status === AsyncJobStatus::Ok && is_array($result->value)) {
-            /** @var array<string, array{string, float, float, float, list<float>|null}> $plan */
-            $plan = $result->value;
-            $this->done[$job['id']] = $plan;
+        if ($result->status === AsyncJobStatus::Ok && is_string($result->value)) {
+            $this->done[$job['id']] = $result->value;
 
             return;
         }

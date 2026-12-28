@@ -53,45 +53,4 @@ final class TacticalQuery
             throw new \InvalidArgumentException('TacticalQuery: the sample step is positive.');
         }
     }
-
-    /**
-     * Plain values, for a worker thread.
-     *
-     * @return array<string, mixed>
-     */
-    public function toArray(): array
-    {
-        $points = static fn(array $list): array => array_map(static fn(Vec3 $p): array => [$p->x, $p->y, $p->z], $list);
-        $data = get_object_vars($this);
-        $data['members'] = array_map(
-            static fn(TacticalMember $m): array => [$m->key, $m->position->x, $m->position->y, $m->position->z, $m->role?->value],
-            $this->members,
-        );
-        foreach (['threats', 'observers', 'candidates', 'expected'] as $name) {
-            $data[$name] = $points($data[$name]);
-        }
-        $data['limits'] = $this->limits->toArray();
-
-        return $data;
-    }
-
-    /** @param array<string, mixed> $data of {@see toArray()} */
-    public static function fromArray(array $data): self
-    {
-        $points = static fn(array $list): array => array_map(static fn(array $p): Vec3 => new Vec3($p[0], $p[1], $p[2]), $list);
-        $data['members'] = array_map(
-            static fn(array $m): TacticalMember => new TacticalMember(
-                $m[0],
-                new Vec3($m[1], $m[2], $m[3]),
-                $m[4] === null ? null : TacticalRole::from($m[4]),
-            ),
-            $data['members'],
-        );
-        foreach (['threats', 'observers', 'candidates', 'expected'] as $name) {
-            $data[$name] = $points($data[$name]);
-        }
-        $data['limits'] = TacticalLimits::fromArray($data['limits']);
-
-        return new self(...$data);
-    }
 }

@@ -221,6 +221,19 @@ class AwarenessSystemTest extends TestCase
         $this->tick(1);
 
         $this->assertSame(AwarenessState::Alerted, $guard->get(Awareness::class)->state);
+        $this->assertEquals(new Vec3(0.0, 0.0, 0.0), $guard->get(Awareness::class)->lastKnownPosition, 'here is where it happened');
+    }
+
+    public function testSomebodyHurtFromNowhereStillCallsForHelp(): void
+    {
+        $guard = $this->watcherEntity(0.0, 0.0, new Awareness(sightRange: 0.0, callRadius: 10.0));
+        $friend = $this->watcher(5.0, 0.0, new Awareness(sightRange: 0.0));
+        $this->tick(1);
+        $guard->get(Health::class)->hp--;
+
+        $this->tick(1);
+
+        $this->assertSame(AwarenessState::Alerted, $friend->state);
     }
 
     public function testACallSharesTheKnownPositionWithNearbyAlliesButIsNotPassedOn(): void

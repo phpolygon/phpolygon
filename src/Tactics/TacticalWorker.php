@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace PHPolygon\Tactics;
 
-use PHPolygon\Math\Vec3;
 use PHPolygon\Navigation\NavGrid;
 use PHPolygon\Thread\WorkerCache;
 
@@ -28,10 +27,9 @@ final class TacticalWorker
     }
 
     /**
-     * @param array{cache: string, gridRevision: int, boxRevision: int, query: array<string, mixed>} $payload
-     * @return array<string, array{string, float, float, float, list<float>|null}>
+     * @param array{cache: string, gridRevision: int, boxRevision: int, query: string} $payload
      */
-    public static function plan(array $payload, WorkerCache $cache): array
+    public static function plan(array $payload, WorkerCache $cache): string
     {
         $copy = $cache->get($payload['cache']);
         if (!is_array($copy) || !$copy[0] instanceof NavGrid || !$copy[1] instanceof SightBoxes
@@ -43,37 +41,30 @@ final class TacticalWorker
     }
 
     /**
-     * @param array<string, mixed> $query
-     * @return array<string, array{string, float, float, float, list<float>|null}> member => role, x, y, z, peek
+     * Query and answer travel serialized, on the calling thread as well, so both ways see the same values.
+     *
+     * @param string $query a serialized {@see TacticalQuery}
+     * @return string the serialized plan, read with {@see spots()}
      */
-    public static function solve(NavGrid $grid, SightBoxes $boxes, array $query): array
+    public static function solve(NavGrid $grid, SightBoxes $boxes, string $query): string
     {
-        $plan = [];
-        foreach (TacticalSearch::plan($grid, $boxes, TacticalQuery::fromArray($query)) as $key => $spot) {
-            $peek = $spot->peek;
-            $plan[$key] = [
-                $spot->role->value,
-                $spot->position->x, $spot->position->y, $spot->position->z,
-                $peek === null ? null : [$peek->x, $peek->y, $peek->z],
-            ];
+        $query = unserialize($query);
+        if (!$query instanceof TacticalQuery) {
+            throw new \RuntimeException('Not a tactical query.');
         }
 
-        return $plan;
+        return serialize(TacticalSearch::plan($grid, $boxes, $query));
     }
 
-    /**
-     * @param array<string, array{string, float, float, float, list<float>|null}> $plan
-     * @return array<string, TacticalSpot>
-     */
-    public static function spots(array $plan): array
+    /** @return array<string, TacticalSpot> */
+    public static function spots(string $plan): array
     {
         $spots = [];
-        foreach ($plan as $key => [$role, $x, $y, $z, $peek]) {
-            $spots[$key] = new TacticalSpot(
-                TacticalRole::from($role),
-                new Vec3($x, $y, $z),
-                $peek === null ? null : new Vec3($peek[0], $peek[1], $peek[2]),
-            );
+        $read = unserialize($plan);
+        foreach (is_array($read) ? $read : [] as $key => $spot) {
+            if ($spot instanceof TacticalSpot) {
+                $spots[(string) $key] = $spot;
+            }
         }
 
         return $spots;

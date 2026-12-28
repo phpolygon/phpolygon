@@ -44,11 +44,16 @@ final class TacticalSearch
     /** @var array<int, Vec3|null> */
     private array $peeks = [];
 
+    /** The limits without sight: what a spot and its peek have to keep in any case. */
+    private readonly TacticalLimits $ground;
+
     private function __construct(
         private readonly NavGrid $grid,
         private readonly SightBoxes $boxes,
         private readonly TacticalQuery $query,
-    ) {}
+    ) {
+        $this->ground = new TacticalLimits($query->limits->minDistance, $query->limits->maxDistance, $query->limits->excluded);
+    }
 
     /** @return array<string, TacticalSpot> member key => spot */
     public static function plan(NavGrid $grid, SightBoxes $boxes, TacticalQuery $query): array
@@ -82,10 +87,9 @@ final class TacticalSearch
                 }
             }
         }
-        $limits = new TacticalLimits($query->limits->minDistance, $query->limits->maxDistance, $query->limits->excluded);
         foreach ($candidates as $spot) {
             // Sight is tested later and only where it matters: it is the expensive part.
-            if ($this->grid->isWalkable($spot) && $limits->permits($spot, $this->eyes, $this->boxes)) {
+            if ($this->grid->isWalkable($spot) && $this->ground->permits($spot, $this->eyes, $this->boxes)) {
                 $this->spots[] = $spot;
                 $this->chance[] = $rng->float();
             }
@@ -270,7 +274,8 @@ final class TacticalSearch
             foreach ([1.0, -1.0] as $side) {
                 $reach = $side * $step * $this->query->peekStep;
                 $peek = new Vec3($spot->x - $dz / $length * $reach, $spot->y, $spot->z + $dx / $length * $reach);
-                if ($this->grid->isWalkable($peek) && $this->grid->lineWalkable($spot, $peek) && $this->sees($peek)) {
+                if ($this->grid->isWalkable($peek) && $this->grid->lineWalkable($spot, $peek)
+                    && $this->ground->permits($peek, $this->eyes, $this->boxes) && $this->sees($peek)) {
                     return $this->peeks[$i] = $peek;
                 }
             }

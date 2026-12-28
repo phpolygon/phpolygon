@@ -193,6 +193,8 @@ class AwarenessSystem extends AbstractSystem
         }
 
         if ($hurt) {
+            // With no idea where it came from, the place where it hit is what there is to tell and to search.
+            $awareness->lastKnownPosition ??= $position;
             $awareness->suspicion = 1.0;
             $contact = true;
             $alarm = true;

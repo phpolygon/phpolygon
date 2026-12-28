@@ -77,16 +77,4 @@ final class TacticalLimits
 
         return true;
     }
-
-    /** @return array{float, float, list<array{float, float, float, float}>, bool, list<float>, float} */
-    public function toArray(): array
-    {
-        return [$this->minDistance, $this->maxDistance, $this->excluded, $this->hidden, $this->heights, $this->bodyRadius];
-    }
-
-    /** @param array{float, float, list<array{float, float, float, float}>, bool, list<float>, float} $data */
-    public static function fromArray(array $data): self
-    {
-        return new self(...$data);
-    }
 }
