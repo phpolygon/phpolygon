@@ -199,6 +199,14 @@ final class VioImageChain
             if ($a === null || $b === null) {
                 return null;
             }
+            // The first step samples the state it does not write: clear both, or that read gets an
+            // uninitialised texture that is still in its render-target state.
+            foreach ([$a, $b] as $state) {
+                vio_bind_render_target($this->ctx, $state);
+                vio_viewport($this->ctx, 0, 0, 1, 1);
+                vio_clear($this->ctx, 0.0, 1.0, 0.0, 1.0);
+                vio_unbind_render_target($this->ctx);
+            }
             $this->exposureState = [$a, $b];
         }
         $pair = $this->exposureState;

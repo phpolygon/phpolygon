@@ -157,6 +157,7 @@ this table existed in the tree when the index was written; keep a row correct wh
 | lights, shadows, point light shadow, cascades, light grid, Licht, Schatten | `Component\PointLight`, `Component\SpotLight`, `Component\DirectionalLight`, `Component\RectAreaLight`, `Component\AmbientLight`, `Component\EmissiveAreaLight`, `Rendering\Lighting\LightGrid`, `Rendering\Lighting\LocalLightBudget`, `Rendering\Shadow\PointShadowPlanner`, `Rendering\LightCones` | "Shadowed point lights"; "Sun shadow cascades" | `LightGridTest`, `LightConesTest`, `LocalLightBudgetTest` |
 | post processing, image look, tone mapping, fullscreen pass, Nachbearbeitung | `Rendering\PostProcess\FullscreenPass`, `Rendering\PostProcess\ImageLook`, `Rendering\PostProcess\VioImageChain` | "VioRenderer3D scene passes" > Fullscreen pass chain | `FullscreenPassRegistryTest`, `ImageLookTest` |
 | graphics quality, presets, upscaler, auto-tuning, anti-aliasing, Grafikqualität | `Rendering\GraphicsSettings`, `Rendering\GraphicsSettingsManager`, `Rendering\Quality\GraphicsAutoTuner`, `Rendering\Quality\AdaptiveQualityController`, `Rendering\Quality\AntiAliasing` | "Graphics Quality Settings" | `AdaptiveQualityControllerTest`, `GraphicsSettingsFieldtracingTest` |
+| weak GPU first-run default, integrated Intel, device class, schwache Grafikkarte, Erststart | `Rendering\GpuClass`, `Rendering\GpuAdapters`, `Rendering\GraphicsSettingsManager::applyFirstRunShaderQuality()` | "Graphics Quality Settings" > **First-run shader tier** | `GpuClassTest`, `FirstRunShaderQualityTest` |
 | GPU backend, php-vio, Vulkan, Metal, Direct3D | `Rendering\GpuAdapters`, `Rendering\BackendConventions`, `Rendering\VioInstanceBufferSink` | "GPU backends"; "Boundary to php-vio" | `BackendConventionsTest` |
 | draw order, culling, static chunks, instancing, Culling, Instanzierung | `Rendering\InstanceBatcher`, `Rendering\InstancedBatchCuller`, `Rendering\StaticChunks`, `Rendering\Frustum`, `Visibility\VisibilityService`, `Visibility\SpatialIndex` | "VisibilityService / SpatialIndex"; "Static chunks" | `InstancedBatchCullerTest`, `VisibilityServiceTest`, `SpatialIndexTest` |
 | transparency, glass, decals, depth bias, Transparenz, Glas | `Rendering\TransparentDrawSorter`, `Rendering\TransparentDrawBatcher`, `Rendering\Material`, `Component\DecalVolume`, `System\DecalSystem` | "Decal depth offset"; "VioRenderer3D scene passes" > Transparency | `TransparentDrawSorterTest`, `MaterialDepthBiasTest` |
@@ -4098,6 +4099,14 @@ $engine->graphics->update(fn(GraphicsSettings $s) => $s->with(
 `renderScale == 1.0 && AA == Off` bypasses the off-screen pipeline so
 default-settings games render byte-identically.
 
+**First-run shader tier** (`GraphicsSettingsManager::applyFirstRunShaderQuality($tier, $gpuClass)`). Some GPUs do not
+survive the Full mesh program: on an Intel UHD 630 (D3D12, driver 31.0.101.2145, 2026-12-29) a full scene ended in
+`DXGI_ERROR_DEVICE_HUNG` with `ShaderQuality::Full` and ran with `Lite`. A game starts such players lower, from
+`onInit`: `applyFirstRunShaderQuality(ShaderQuality::Lite, GpuClass::intelEntryLevelIntegrated())`. It acts only on a
+run without a saved settings file (`hasStoredSettings()`), persists the tier (so the first-launch calibration does not
+run for that player) and never touches saved settings. It does not stop anyone from choosing `Full` later: the options
+panel, a game's presets and the adaptive controller's step up all can. `GpuClass` takes a name pattern, a PCI vendor and
+device types; the Intel preset covers "HD Graphics" / "UHD Graphics", not Iris, Arc or "Intel Graphics".
 ### Visual quality additions
 
 The mesh shader runs a number of analytic visual-quality features beyond

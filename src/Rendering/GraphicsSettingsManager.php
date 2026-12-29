@@ -14,9 +14,11 @@ use PHPolygon\Rendering\Quality\BenchmarkResult;
 use PHPolygon\Rendering\Quality\GraphicsAutoTuner;
 use PHPolygon\Rendering\Quality\HostLoadProbe;
 use PHPolygon\Rendering\Quality\QualityMode;
+use PHPolygon\Rendering\Quality\ShaderQuality;
 use PHPolygon\Rendering\Quality\TourBenchmark;
 use PHPolygon\Log\Log;
 use PHPolygon\Runtime\ThermalProfile;
+use PHPolygon\Runtime\VioMainWindow;
 use PHPolygon\Scene\Scene;
 
 /**
@@ -40,6 +42,8 @@ class GraphicsSettingsManager
     private string $path;
     private string $hardwareFingerprint;
     private bool $recommendRecalibration = false;
+    /** A settings file was there when this run started. */
+    private readonly bool $hasStoredSettings;
     private ?Engine $engine = null;
     private ?EventDispatcher $events = null;
     /**
@@ -69,6 +73,7 @@ class GraphicsSettingsManager
         $this->path = self::absolute($path);
         $this->settings = $defaults ?? new GraphicsSettings();
         $this->hardwareFingerprint = self::computeHardwareFingerprint();
+        $this->hasStoredSettings = file_exists($this->path);
         $this->load();
     }
 
@@ -81,6 +86,49 @@ class GraphicsSettingsManager
     public function settings(): GraphicsSettings
     {
         return $this->settings;
+    }
+
+    /** Whether a settings file existed when this run started; false on a first run, also after this run saved one. */
+    public function hasStoredSettings(): bool
+    {
+        return $this->hasStoredSettings;
+    }
+
+    /**
+     * First-run default for a GPU that cannot take the Full mesh program: on a run without a saved settings file,
+     * with an adapter in $class, set and persist the shader tier. Saved settings are never touched. Call it from
+     * onInit (the device is open there), before anything draws a lit mesh. Persisting it also means the engine's
+     * first-launch calibration does not run for this player.
+     *
+     * @param array{name: string, type: string, vendorId: int}|null $adapter default: the adapter of the engine's window
+     */
+    public function applyFirstRunShaderQuality(ShaderQuality $tier, GpuClass $class, ?array $adapter = null): bool
+    {
+        if ($this->hasStoredSettings) {
+            return false;
+        }
+        $adapter ??= $this->activeAdapter();
+        if ($adapter === null || !$class->matches($adapter)) {
+            return false;
+        }
+        $this->update(fn(GraphicsSettings $s): GraphicsSettings => $s->with(shaderQuality: $tier));
+        if (Log::$hooks) {
+            Log::settings("first run on {$adapter['name']}: shader quality {$tier->value}");
+        }
+
+        return true;
+    }
+
+    /** @return array{name: string, type: string, vendorId: int}|null the GPU of the engine's open window */
+    private function activeAdapter(): ?array
+    {
+        $window = $this->engine?->window;
+        if (!$window instanceof VioMainWindow || !function_exists('vio_gpu_info') || !function_exists('vio_backend_name')) {
+            return null;
+        }
+        $info = vio_gpu_info();
+
+        return $info !== false ? GpuAdapters::named($info['name'], vio_backend_name($window->getContext())) : null;
     }
 
     public function mode(): QualityMode

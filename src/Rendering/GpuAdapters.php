@@ -46,6 +46,39 @@ final class GpuAdapters
         return $out;
     }
 
+    /**
+     * The adapter of an open device, by the name it reports (vio_gpu_info()['name']): its type and PCI
+     * vendor from vio_adapters(), 'unknown' / 0 where the listing does not have it. Null without a name.
+     *
+     * @return array{name: string, type: string, vendorId: int}|null
+     */
+    public static function named(string $gpuName, string $backend): ?array
+    {
+        if ($gpuName === '') {
+            return null;
+        }
+        $unlisted = ['name' => $gpuName, 'type' => 'unknown', 'vendorId' => 0];
+        if (!function_exists('vio_adapters')) {
+            return $unlisted;
+        }
+        try {
+            $list = vio_adapters($backend)[$backend] ?? [];
+        } catch (\ValueError) {
+            return $unlisted;
+        }
+        foreach ($list as $a) {
+            if (($a['name'] ?? null) === $gpuName) {
+                return [
+                    'name' => $gpuName,
+                    'type' => is_string($a['device_type'] ?? null) ? $a['device_type'] : 'unknown',
+                    'vendorId' => is_int($a['vendor_id'] ?? null) ? $a['vendor_id'] : 0,
+                ];
+            }
+        }
+
+        return $unlisted;
+    }
+
     /** Whether a stored choice still names an available GPU ('' = automatic is always valid). */
     public static function isAvailable(string $gpu, string $backend = 'auto'): bool
     {
