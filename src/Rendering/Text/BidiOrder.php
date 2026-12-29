@@ -19,8 +19,9 @@ namespace PHPolygon\Rendering\Text;
  * A reduced form of the Unicode bidi algorithm (UAX #9) for plain UI strings, no
  * explicit embeddings or isolates: paragraph direction from the first strong
  * character (P2/P3, like vio's SBLevelDefaultLTR), numbers stay left to right
- * (W4/W5/W7, Arabic-Indic digits counted as European ones), neutrals take the
- * direction of their strong neighbours or the paragraph's (N1/N2), resolved
+ * (W4/W5/W7, Arabic-Indic digits counted as European ones), both brackets of a
+ * pair take one direction (N0 with BD16), other neutrals take the direction of
+ * their strong neighbours or the paragraph's (N1/N2), resolved
  * levels (I1/I2), trailing whitespace at the paragraph level (L1) and reversal
  * from the highest level down to the lowest odd one (L2). One deliberate addition:
  * a number terminator directly before a letter belongs to that word, so "$language"
@@ -43,6 +44,19 @@ final class BidiOrder
         '(' => ')', ')' => '(', '[' => ']', ']' => '[', '{' => '}', '}' => '{',
         '<' => '>', '>' => '<', '«' => '»', '»' => '«', '‹' => '›', '›' => '‹',
     ];
+
+    /** Bidi_Paired_Bracket, opening => closing (U+2329/232A are folded into U+3008/3009). */
+    private const array BRACKETS = [
+        '(' => ')', '[' => ']', '{' => '}', "\u{2045}" => "\u{2046}", "\u{207D}" => "\u{207E}",
+        "\u{208D}" => "\u{208E}", "\u{2308}" => "\u{2309}", "\u{230A}" => "\u{230B}",
+        "\u{27E6}" => "\u{27E7}", "\u{27E8}" => "\u{27E9}", "\u{27EA}" => "\u{27EB}",
+        "\u{3008}" => "\u{3009}", "\u{300A}" => "\u{300B}", "\u{300C}" => "\u{300D}",
+        "\u{300E}" => "\u{300F}", "\u{3010}" => "\u{3011}", "\u{3014}" => "\u{3015}",
+        "\u{FF08}" => "\u{FF09}", "\u{FF3B}" => "\u{FF3D}", "\u{FF5B}" => "\u{FF5D}",
+    ];
+
+    /** BD16: open brackets remembered at once; with one more, pairing stops. */
+    private const int BRACKET_STACK = 63;
 
     private function __construct() {}
 
@@ -132,13 +146,51 @@ final class BidiOrder
             }
         }
 
-        // N1/N2: a run of neutrals between two of the same direction (digits count as R) takes it,
-        // otherwise the paragraph direction.
+        // Digits count as R for the neutrals.
         $dir = static fn (int $t): ?int => match ($t) {
             self::L => self::L,
             self::R, self::EN => self::R,
             default => null,
         };
+
+        // N0: the two brackets of a pair get one direction - the paragraph's when the pair holds
+        // any of it, else, holding only the other one, that one if the text before the pair ends
+        // in it too. A pair without strong text stays for N1/N2.
+        foreach (self::bracketPairs($chars, $types) as [$open, $close]) {
+            $inside = null;
+            for ($i = $open + 1; $i < $close; $i++) {
+                $d = $dir($types[$i]);
+                if ($d !== null) {
+                    $inside = $d;
+                    if ($d === $baseDir) {
+                        break;
+                    }
+                }
+            }
+            if ($inside === null) {
+                continue;
+            }
+            $resolved = $baseDir;
+            if ($inside !== $baseDir) {
+                for ($i = $open - 1; $i >= 0; $i--) {
+                    $d = $dir($types[$i]);
+                    if ($d !== null) {
+                        $resolved = $d;
+                        break;
+                    }
+                }
+            }
+            foreach ([$open, $close] as $bracket) {
+                $types[$bracket] = $resolved;
+                // Combining marks go with their bracket.
+                for ($i = $bracket + 1; $i < $n && self::classOf($chars[$i]) === self::NSM; $i++) {
+                    $types[$i] = $resolved;
+                }
+            }
+        }
+
+        // N1/N2: a run of neutrals between two of the same direction takes it,
+        // otherwise the paragraph direction.
         for ($i = 0; $i < $n; $i++) {
             if ($dir($types[$i]) !== null) {
                 continue;
@@ -257,6 +309,48 @@ final class BidiOrder
         }
 
         return $order;
+    }
+
+    /**
+     * BD16: the bracket pairs among the characters still neutral, in the order of their
+     * opening brackets.
+     *
+     * @param list<string>    $chars
+     * @param array<int, int> $types
+     * @return list<array{int, int}> opening and closing index
+     */
+    private static function bracketPairs(array $chars, array $types): array
+    {
+        $closing = array_flip(self::BRACKETS);
+        $stack = [];
+        $pairs = [];
+        foreach ($chars as $i => $ch) {
+            if ($types[$i] !== self::ON) {
+                continue;
+            }
+            $ch = match ($ch) {
+                "\u{2329}" => "\u{3008}",
+                "\u{232A}" => "\u{3009}",
+                default => $ch,
+            };
+            if (isset(self::BRACKETS[$ch])) {
+                if (count($stack) === self::BRACKET_STACK) {
+                    break;
+                }
+                $stack[] = [self::BRACKETS[$ch], $i];
+            } elseif (isset($closing[$ch])) {
+                for ($s = count($stack) - 1; $s >= 0; $s--) {
+                    if ($stack[$s][0] === $ch) {
+                        $pairs[] = [$stack[$s][1], $i];
+                        array_splice($stack, $s);
+                        break;
+                    }
+                }
+            }
+        }
+        usort($pairs, static fn (array $a, array $b): int => $a[0] <=> $b[0]);
+
+        return $pairs;
     }
 
     private static function classOf(string $ch): int

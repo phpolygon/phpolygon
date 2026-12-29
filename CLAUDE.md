@@ -4998,7 +4998,13 @@ $r2d->clearFallbackFonts();         // when switching to a non-CJK locale
 
 Games should only register CJK fallbacks when the active locale requires them.
 The primary font renders first; fallback fonts only render glyphs the primary
-doesn't cover. `measureText()` uses the full chain for width calculation.
+doesn't cover. `measureText()` uses the chain for width calculation.
+
+- **Only the fonts a string needs are opened** (`VioRenderer2DFallbackAtlasTest`): for every character the primary
+  lacks, the first fallback that has it, asked of its `VioFontFace` (one per file, no atlas; a php-vio without faces
+  opens the font to ask). An opened font costs PHP memory per size (measured 2026-12-29, php-vio 2.53.0, D3D12: a
+  Noto CJK face 10-24 MB, Arabic 1.2 MB at 13 px and 4.2 MB at 26 px, Thai 0.3 MB; a face 6-8 MB CJK, 0.1 MB Arabic).
+  Up to v0.203.0 any uncovered character opened the whole chain at that size.
 
 - **Glyph size of fallback fonts** (`Text\EmNormalizedFont`, `EmNormalizedFontTest`). php-vio's shaped
   `vio_text` (up to at least 2.40.3) lays a run out with HarfBuzz at `size` px per EM but rasterises with
@@ -5013,8 +5019,8 @@ doesn't cover. `measureText()` uses the full chain for width calculation.
   v2.45.4 and origin/main). With `EngineConfig::$fontEmSize` active (below) no copy is made.
 - **Right-to-left text** (`Text\BidiOrder`, `VioRenderer2DBidiRunsTest`, `VioRenderer2DArabicTextTest`). A string
   split across the chain is placed in visual order (reduced UAX #9: paragraph direction from the first strong
-  character, numbers left to right, neutrals by their neighbours, brackets mirrored; a `$`/`#`/`%` glued to a word
-  stays in front of it). Right-to-left runs go to `vio_text` in logical order, so php-vio shapes them; they are
+  character, numbers left to right, both brackets of a pair one direction (N0, `BidiOrderPairedBracketTest`), other
+  neutrals by their neighbours, brackets mirrored; a `$`/`#`/`%` glued to a word stays in front of it). Right-to-left runs go to `vio_text` in logical order, so php-vio shapes them; they are
   measured with `vio_text_bitmap`, because `vio_text_measure` shapes every run left to right (other joining
   forms, other widths). Strings without Hebrew/Arabic-range characters take the old path unchanged. The UI
   layout itself stays left to right: alignment and wrapping are the caller's.
