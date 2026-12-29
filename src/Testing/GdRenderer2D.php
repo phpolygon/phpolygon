@@ -11,6 +11,7 @@ use PHPolygon\Rendering\Color;
 use PHPolygon\Rendering\NullRenderer2D;
 use PHPolygon\Rendering\Renderer2DInterface;
 use PHPolygon\Rendering\Script;
+use PHPolygon\Rendering\Text\BidiOrder;
 use PHPolygon\Rendering\TextAlign;
 use PHPolygon\Rendering\TextMetrics;
 use PHPolygon\Rendering\TextWrap;
@@ -233,6 +234,7 @@ class GdRenderer2D implements Renderer2DInterface
 
     public function drawText(string $text, float $x, float $y, float $size, Color $color): void
     {
+        $text = BidiOrder::stripIsolates($text);
         [$tx, $ty] = $this->transformPoint($x, $y);
         $gdColor = $this->allocateColor($color);
 
@@ -290,6 +292,7 @@ class GdRenderer2D implements Renderer2DInterface
     private function lineMeasurer(float $size, string $fontPath): callable
     {
         return static function (string $s) use ($size, $fontPath): float {
+            $s = BidiOrder::stripIsolates($s);
             $bbox = imagettfbbox($size, 0, $fontPath, $s);
             /** @var array<int, int>|false $bbox */
             return $bbox !== false ? (float) ($bbox[2] - $bbox[0]) : 0.0;
@@ -363,6 +366,7 @@ class GdRenderer2D implements Renderer2DInterface
 
     public function measureText(string $text, float $size): TextMetrics
     {
+        $text = BidiOrder::stripIsolates($text);
         if ($this->currentFont !== '' && isset($this->fonts[$this->currentFont])) {
             $bbox = imagettfbbox($size, 0, $this->fonts[$this->currentFont], $text);
             if ($bbox !== false) {

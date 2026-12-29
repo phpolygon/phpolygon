@@ -72,6 +72,15 @@ final class VioRenderer2DBidiRunsTest extends TestCase
         self::assertSame('يتم', $plan['runs'][4]['text']);
     }
 
+    public function testIsolateControlsAreNeverDrawn(): void
+    {
+        $plan = self::plan("اب: \u{2066}[a;]\u{2069}");
+
+        self::assertSame('[a;]', $plan['runs'][0]['text']);
+        self::assertDoesNotMatchRegularExpression('/[\x{2066}-\x{2069}]/u', implode('', array_column($plan['runs'], 'text')));
+        self::assertSame(8.0, $plan['width']);
+    }
+
     public function testRunsAreMeasuredWhole(): void
     {
         // Joined letters are narrower than their isolated forms: the run width, not

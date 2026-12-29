@@ -5024,6 +5024,10 @@ doesn't cover. `measureText()` uses the chain for width calculation.
   measured with `vio_text_bitmap`, because `vio_text_measure` shapes every run left to right (other joining
   forms, other widths). Strings without Hebrew/Arabic-range characters take the old path unchanged. The UI
   layout itself stays left to right: alignment and wrapping are the caller's.
+  A value that must keep its own direction inside a translated sentence (program output, code, a path) goes through
+  `BidiOrder::isolateLtr()` (LRI ... PDI per line; `BidiOrderIsolateTest`). Isolates are ordered on their own, never
+  set the paragraph direction, are never drawn, and `stripIsolates()` removes them for renderers without bidi.
+  A fallback chain works for any font name, a code font included: only the faces a string needs are opened.
 
 ### VioRenderer2D — per-em glyphs (`EngineConfig::$fontEmSize`)
 

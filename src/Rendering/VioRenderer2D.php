@@ -766,7 +766,11 @@ class VioRenderer2D implements Renderer2DInterface, EffectRenderer2DInterface, A
             $claims[] = $claim;
         }
         $levels = BidiOrder::levels($chars, $base)['levels'];
-        $order = BidiOrder::visualOrder($levels);
+        // Isolate controls have done their work in the levels; they have no glyph.
+        $order = array_values(array_filter(
+            BidiOrder::visualOrder($levels),
+            static fn (int $index): bool => !BidiOrder::isIsolate($chars[$index]),
+        ));
 
         $runs = [];
         $penX = $originX;
@@ -824,6 +828,10 @@ class VioRenderer2D implements Renderer2DInterface, EffectRenderer2DInterface, A
     private function drawTextWithChain(array $chain, string $text, float $x, float $y, int $argb, float $z, ?int $bidiBase = null): void
     {
         $primary = $chain[0];
+        // Without right-to-left text an isolate changes nothing: keep it off the screen.
+        if ($bidiBase !== 1 && !BidiOrder::hasRtl($text)) {
+            $text = BidiOrder::stripIsolates($text);
+        }
 
         // Fast path: no fallbacks, or the text is plain Latin/Western (the only
         // thing the configured CJK fallback fonts could add is Han/Hangul). The
@@ -843,7 +851,7 @@ class VioRenderer2D implements Renderer2DInterface, EffectRenderer2DInterface, A
         $chars = mb_str_split($text);
         $primaryCoversAll = true;
         foreach ($chars as $ch) {
-            if (!$this->fontCoversChar($primary, $ch)) {
+            if (BidiOrder::isIsolate($ch) || !$this->fontCoversChar($primary, $ch)) {
                 $primaryCoversAll = false;
                 break;
             }
@@ -1482,6 +1490,9 @@ class VioRenderer2D implements Renderer2DInterface, EffectRenderer2DInterface, A
      */
     private function measureTextWithChain(array $chain, string $text): TextMetrics
     {
+        if (!BidiOrder::hasRtl($text)) {
+            $text = BidiOrder::stripIsolates($text);
+        }
         $chainSize = count($chain);
         if ($chainSize > 1 && !self::textNeedsFallback($text)) {
             $chain = [$chain[0]];
@@ -2162,8 +2173,8 @@ class VioRenderer2D implements Renderer2DInterface, EffectRenderer2DInterface, A
         }
         $claimed = [];
         foreach (array_unique(mb_str_split($text)) as $ch) {
-            // Control characters (line breaks) are never drawn.
-            if ($ch < ' ' || $this->fontCoversChar($primary, $ch)) {
+            // Control characters (line breaks, isolates) are never drawn.
+            if ($ch < ' ' || BidiOrder::isIsolate($ch) ||$this->fontCoversChar($primary, $ch)) {
                 continue;
             }
             foreach ($names as $name) {
@@ -2240,7 +2251,7 @@ class VioRenderer2D implements Renderer2DInterface, EffectRenderer2DInterface, A
     private function primaryCoversFlagged(\VioFont $primary, string $text): bool
     {
         foreach (\mb_str_split($text) as $ch) {
-            if (self::textNeedsFallback($ch) && !$this->fontCoversChar($primary, $ch)) {
+            if (self::textNeedsFallback($ch) && !BidiOrder::isIsolate($ch) && !$this->fontCoversChar($primary, $ch)) {
                 return false;
             }
         }

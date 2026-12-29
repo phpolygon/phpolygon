@@ -17,7 +17,10 @@ namespace PHPolygon\Rendering\Text;
  * to vio_text in logical order, so php-vio shapes and reverses it itself.
  *
  * A reduced form of the Unicode bidi algorithm (UAX #9) for plain UI strings, no
- * explicit embeddings or isolates: paragraph direction from the first strong
+ * explicit embeddings or overrides. Directional isolates (LRI, RLI, FSI ... PDI) are
+ * supported: their content is ordered on its own and counts as one neutral for the
+ * text around it, which is how a code value keeps its order inside a right-to-left
+ * sentence ({@see isolateLtr()}). Otherwise: paragraph direction from the first strong
  * character (P2/P3, like vio's SBLevelDefaultLTR), numbers stay left to right
  * (W4/W5/W7, Arabic-Indic digits counted as European ones), both brackets of a
  * pair take one direction (N0 with BD16), other neutrals take the direction of
@@ -58,7 +61,49 @@ final class BidiOrder
     /** BD16: open brackets remembered at once; with one more, pairing stops. */
     private const int BRACKET_STACK = 63;
 
+    private const string LRI = "\u{2066}";
+    private const string RLI = "\u{2067}";
+    private const string FSI = "\u{2068}";
+    private const string PDI = "\u{2069}";
+
     private function __construct() {}
+
+    /**
+     * $text as a left-to-right unit of its own, whatever stands around it: program
+     * output, code, a file path inside a translated sentence. Each line is isolated
+     * by itself, because every line is laid out alone. The controls have no glyph;
+     * renderers without bidi remove them ({@see stripIsolates()}).
+     */
+    public static function isolateLtr(string $text): string
+    {
+        $lines = explode("\n", $text);
+        foreach ($lines as $i => $line) {
+            if ($line !== '') {
+                $lines[$i] = self::LRI . $line . self::PDI;
+            }
+        }
+
+        return implode("\n", $lines);
+    }
+
+    /** True for an isolate control (LRI, RLI, FSI, PDI). */
+    public static function isIsolate(string $ch): bool
+    {
+        return $ch === self::LRI || $ch === self::RLI || $ch === self::FSI || $ch === self::PDI;
+    }
+
+    /** True when $text holds an isolate control. */
+    public static function hasIsolates(string $text): bool
+    {
+        // U+2066..U+2069 are E2 81 A6..A9.
+        return str_contains($text, "\xE2\x81") && preg_match('/[\x{2066}-\x{2069}]/u', $text) === 1;
+    }
+
+    /** $text without isolate controls, for drawing where they cannot take effect. */
+    public static function stripIsolates(string $text): string
+    {
+        return self::hasIsolates($text) ? str_replace([self::LRI, self::RLI, self::FSI, self::PDI], '', $text) : $text;
+    }
 
     /** True when $text holds a right-to-left character (Hebrew, Arabic, Syriac, Thaana, NKo, …). */
     public static function hasRtl(string $text): bool
@@ -89,6 +134,92 @@ final class BidiOrder
      */
     public static function levels(array $chars, ?int $base = null): array
     {
+        $base ??= self::paragraphLevel($chars);
+        $spans = self::isolateSpans($chars);
+        if ($spans === []) {
+            return self::resolve($chars, $base);
+        }
+
+        // The surrounding text sees each isolate as two neutrals with nothing between.
+        $outer = [];
+        $kept = [];
+        $next = 0;
+        foreach ($spans as [$open, $close]) {
+            for ($i = $next; $i < $open; $i++) {
+                $kept[] = $i;
+                $outer[] = $chars[$i];
+            }
+            $kept[] = $open;
+            $outer[] = "\u{FFFC}";
+            if ($close < count($chars)) {
+                $kept[] = $close;
+                $outer[] = "\u{FFFC}";
+            }
+            $next = $close + 1;
+        }
+        for ($i = $next, $n = count($chars); $i < $n; $i++) {
+            $kept[] = $i;
+            $outer[] = $chars[$i];
+        }
+
+        $levels = array_fill(0, count($chars), $base);
+        foreach (self::resolve($outer, $base)['levels'] as $k => $level) {
+            $levels[$kept[$k]] = $level;
+        }
+
+        foreach ($spans as [$open, $close]) {
+            $inner = array_slice($chars, $open + 1, $close - $open - 1);
+            $direction = match ($chars[$open]) {
+                self::LRI => 0,
+                self::RLI => 1,
+                default => self::paragraphLevel($inner),
+            };
+            // The least level above the paragraph's with the isolate's direction.
+            $embedding = $direction === 0 ? 2 : ($base === 0 ? 1 : 3);
+            foreach (self::levels($inner, $direction)['levels'] as $k => $level) {
+                $levels[$open + 1 + $k] = $level + $embedding - $direction;
+            }
+        }
+
+        return ['base' => $base, 'levels' => array_values($levels)];
+    }
+
+    /**
+     * The outermost isolates as [initiator, matching PDI]; an initiator without one
+     * ends at count($chars). A PDI without an initiator is an ordinary neutral.
+     *
+     * @param list<string> $chars
+     * @return list<array{int, int}>
+     */
+    private static function isolateSpans(array $chars): array
+    {
+        $spans = [];
+        $depth = 0;
+        $open = 0;
+        foreach ($chars as $i => $ch) {
+            if ($ch === self::LRI || $ch === self::RLI || $ch === self::FSI) {
+                if ($depth++ === 0) {
+                    $open = $i;
+                }
+            } elseif ($ch === self::PDI && $depth > 0 && --$depth === 0) {
+                $spans[] = [$open, $i];
+            }
+        }
+        if ($depth > 0) {
+            $spans[] = [$open, count($chars)];
+        }
+
+        return $spans;
+    }
+
+    /**
+     * {@see levels()} of text without isolates.
+     *
+     * @param list<string> $chars
+     * @return array{base: int, levels: list<int>}
+     */
+    private static function resolve(array $chars, int $base): array
+    {
         $n = count($chars);
         $types = [];
         $prev = null;
@@ -101,8 +232,6 @@ final class BidiOrder
             $prev = $t;
         }
 
-        // P2/P3: the first strong character sets the paragraph direction.
-        $base ??= self::paragraphLevel($chars);
         $baseDir = $base === 1 ? self::R : self::L;
 
         // W4: one separator between two digits joins them; W5: terminators next to digits are digits.
@@ -233,9 +362,19 @@ final class BidiOrder
      */
     public static function paragraphLevel(array $chars): int
     {
+        $depth = 0;
         foreach ($chars as $ch) {
+            // P2: what an isolate holds does not count.
+            if ($ch === self::LRI || $ch === self::RLI || $ch === self::FSI) {
+                $depth++;
+                continue;
+            }
+            if ($ch === self::PDI) {
+                $depth = max(0, $depth - 1);
+                continue;
+            }
             $t = self::classOf($ch);
-            if ($t === self::L || $t === self::R) {
+            if ($depth === 0 && ($t === self::L || $t === self::R)) {
                 return $t === self::R ? 1 : 0;
             }
         }
