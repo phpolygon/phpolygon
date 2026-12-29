@@ -89,6 +89,12 @@ class VioRenderer2D implements Renderer2DInterface, EffectRenderer2DInterface, A
      */
     private array $shapingFaces = [];
 
+    /** @var array<string, \VioFontFace|null> font file -> parsed face, see {@see fontFace()} */
+    private array $faces = [];
+
+    /** @var array<string, bool> "file|character" -> the face has a glyph, see {@see fallbackCovers()} */
+    private array $faceCoverage = [];
+
     /**
      * devicePixelRatio for glyph rasterisation. The UI is authored in a fixed
      * design grid and magnified onto the framebuffer by a transform; a glyph
@@ -1375,8 +1381,8 @@ class VioRenderer2D implements Renderer2DInterface, EffectRenderer2DInterface, A
             $key = \array_search($font, $this->fontCache, true);
             if (\is_string($key) && \function_exists('vio_text_bitmap') && \function_exists('vio_font_face')
                 && \preg_match('/^(.*):(\d+)@\d+(#em)?$/', $key, $m) === 1 && isset($this->fontPaths[$m[1]])) {
-                $face = @vio_font_face($this->fontFile($m[1]));
-                if ($face instanceof \VioFontFace) {
+                $face = $this->fontFace($this->fontFile($m[1]));
+                if ($face !== null) {
                     $this->shapingFaces[$id] = [$face, (float) $m[2]];
                 }
             }
@@ -1570,20 +1576,7 @@ class VioRenderer2D implements Renderer2DInterface, EffectRenderer2DInterface, A
         }
         $used = [$primary];
         if (count($chain) > 1) {
-            $claimed = [];
-            foreach (array_unique(mb_str_split($text)) as $ch) {
-                if (!self::textNeedsFallback($ch) || $this->fontCoversChar($chain[0], $ch)) {
-                    continue;
-                }
-                foreach ($this->fallbackFonts[$this->currentFontName] ?? [] as $name) {
-                    $font = $this->resolveFontByName($name, $size);
-                    if ($font !== null && $this->fontCoversChar($font, $ch)) {
-                        $claimed[$name] = true;
-                        break;
-                    }
-                }
-            }
-            foreach (array_keys($claimed) as $name) {
+            foreach (array_keys($this->claimingFallbacks($chain[0], $text, $size)) as $name) {
                 $metrics = $this->verticalMetricsOf($name);
                 if ($metrics !== null) {
                     $used[] = $metrics;
@@ -2148,14 +2141,92 @@ class VioRenderer2D implements Renderer2DInterface, EffectRenderer2DInterface, A
         if ($this->primaryCoversFlagged($primary, $text)) {
             return $chain;
         }
-        $fallbacks = $this->fallbackFonts[$this->currentFontName] ?? [];
-        foreach ($fallbacks as $fbName) {
-            $fb = $this->resolveFontByName($fbName, $size);
-            if ($fb !== null) {
-                $chain[] = $fb;
+        return [$primary, ...array_values($this->claimingFallbacks($primary, $text, $size))];
+    }
+
+    /**
+     * The fallbacks of the current font that draw characters of $text, in chain order:
+     * for every character the primary lacks, the first fallback that has it. Only those
+     * are opened. Each opened font costs memory per size (a CJK face 10-24 MB), so
+     * opening the whole chain made a language that needs one small fallback pay for all
+     * of them at every text size. The claims are those of the whole chain
+     * ({@see planTextRuns()} takes the earliest font that covers a character).
+     *
+     * @return array<string, \VioFont> font name -> font at $size
+     */
+    private function claimingFallbacks(\VioFont $primary, string $text, float $size): array
+    {
+        $names = $this->fallbackFonts[$this->currentFontName] ?? [];
+        if ($names === []) {
+            return [];
+        }
+        $claimed = [];
+        foreach (array_unique(mb_str_split($text)) as $ch) {
+            // Control characters (line breaks) are never drawn.
+            if ($ch < ' ' || $this->fontCoversChar($primary, $ch)) {
+                continue;
+            }
+            foreach ($names as $name) {
+                if (!$this->fallbackCovers($name, $ch, $size)) {
+                    continue;
+                }
+                // Null while an asynchronous load is under way: the next covering one steps in.
+                $font = $this->resolveFontByName($name, $size);
+                if ($font !== null) {
+                    $claimed[$name] = $font;
+                    break;
+                }
             }
         }
-        return $chain;
+        $fonts = [];
+        foreach ($names as $name) {
+            if (isset($claimed[$name])) {
+                $fonts[$name] = $claimed[$name];
+            }
+        }
+
+        return $fonts;
+    }
+
+    /**
+     * Whether the fallback $name has a glyph for $ch. Answered by the font face, which
+     * is loaded once per file and holds no atlas; a php-vio without faces opens the
+     * font at $size to ask it.
+     */
+    private function fallbackCovers(string $name, string $ch, float $size): bool
+    {
+        $path = $this->fontPaths[$name] ?? null;
+        if ($path === null) {
+            return false;
+        }
+        $key = $path . '|' . $ch;
+        if (isset($this->faceCoverage[$key])) {
+            return $this->faceCoverage[$key];
+        }
+        $face = \function_exists('vio_font_face_has_glyph') ? $this->fontFace($path) : null;
+        if ($face === null) {
+            $font = $this->resolveFontByName($name, $size);
+
+            return $font !== null && $this->fontCoversChar($font, $ch);
+        }
+        $covered = \vio_font_face_has_glyph($face, (int) \mb_ord($ch, 'UTF-8'));
+        $this->faceCoverage[$key] = $covered;
+        if (\count($this->faceCoverage) > $this->measureCacheCap) {
+            unset($this->faceCoverage[\array_key_first($this->faceCoverage)]);
+        }
+
+        return $covered;
+    }
+
+    /** The face of a font file, parsed once; null when php-vio cannot load it. */
+    private function fontFace(string $file): ?\VioFontFace
+    {
+        if (!\array_key_exists($file, $this->faces)) {
+            $face = \function_exists('vio_font_face') ? @vio_font_face($file) : false;
+            $this->faces[$file] = $face instanceof \VioFontFace ? $face : null;
+        }
+
+        return $this->faces[$file];
     }
 
     /**
