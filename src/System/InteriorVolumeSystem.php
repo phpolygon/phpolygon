@@ -17,7 +17,8 @@ use PHPolygon\Rendering\ScreenProjection;
 /**
  * Hands the {@see InteriorVolume}s nearest to the camera to the mesh shader's interior
  * light mask (u_interior_box_k / u_interior_ext_k, {@see SLOTS} of them; unused slots
- * get strength 0). Reads SetCamera: register after {@see Camera3DSystem} and before
+ * get strength 0; u_interior_sky_block holds InteriorVolume::$blocksSky, one component
+ * per slot). Reads SetCamera: register after {@see Camera3DSystem} and before
  * {@see Renderer3DSystem}. Sole writer of those uniforms.
  */
 class InteriorVolumeSystem extends AbstractSystem
@@ -93,15 +94,18 @@ class InteriorVolumeSystem extends AbstractSystem
             $dx = max(0.0, abs($eye->x - $c->x) - $r);
             $dy = max(0.0, abs($eye->y - $c->y) - $h->y);
             $dz = max(0.0, abs($eye->z - $c->z) - $r);
-            $found[] = [$dx * $dx + $dy * $dy + $dz * $dz, $entity->id, [$c->x, $c->y, $c->z, $yaw], [$h->x, $h->y, $h->z, min(1.0, $volume->strength)]];
+            $found[] = [$dx * $dx + $dy * $dy + $dz * $dz, $entity->id, [$c->x, $c->y, $c->z, $yaw], [$h->x, $h->y, $h->z, min(1.0, $volume->strength)], $volume->blocksSky ? 1.0 : 0.0];
         }
         usort($found, static fn (array $a, array $b): int => [$a[0], $a[1]] <=> [$b[0], $b[1]]);
         $out = [];
+        $skyBlock = [];
         for ($k = 0; $k < self::SLOTS; $k++) {
             $f = $found[$k] ?? null;
             $out['u_interior_box_' . $k] = $f[2] ?? [0.0, 0.0, 0.0, 0.0];
             $out['u_interior_ext_' . $k] = $f[3] ?? [0.0, 0.0, 0.0, 0.0];
+            $skyBlock[] = $f[4] ?? 0.0;
         }
+        $out['u_interior_sky_block'] = $skyBlock;
 
         return $out;
     }

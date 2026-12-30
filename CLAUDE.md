@@ -118,7 +118,7 @@ this table existed in the tree when the index was written; keep a row correct wh
 | weather, rain, snow, season, day night, sky, Wetter, Regen, Schnee, Jahreszeit, Tag und Nacht, Himmel | `Component\Weather`, `Component\Season`, `Component\DayNightCycle`, `System\WeatherSystem`, `System\SeasonSystem`, `System\DayNightSystem`, `System\RainShowerSystem`, `Rendering\ProceduralSky` | "Weather darkness"; "Game hooks round" | `WeatherLightDarknessTest`, `DayNightSystemTest` |
 | fog, atmosphere, haze, sun shafts, Nebel, Dunst, Sonnenstrahlen | `Component\Atmosphere`, `Component\FogVolume`, `Component\HeightFog`, `System\AtmosphereFogSystem`, `System\SunShaftsSystem`, `System\HeatHazeSystem` | no section | `AtmosphericEnvironmentalSystemTest`, `HeatHazeSystemTest` |
 | particles, GPU particles, Partikel | `Component\ParticleEmitter`, `System\ParticleSystem`, `System\GpuParticleBaker`, `System\GpuParticleLedger` | "Visual quality additions" | `ParticleSystemTest`, `GpuParticleBakerTest` |
-| interior volume, aging, heat source, Innenraum, Alterung | `Component\InteriorVolume`, `System\InteriorVolumeSystem`, `Component\AgingVolume`, `System\AgingSystem`, `Component\HeatSource` | no section | `InteriorVolumeSystemTest` |
+| interior volume, block the sky, sky light indoors, aging, heat source, Innenraum, Himmelslicht, Alterung | `Component\InteriorVolume`, `System\InteriorVolumeSystem`, `Component\AgingVolume`, `System\AgingSystem`, `Component\HeatSource` | "Interior volumes and the sky" | `InteriorVolumeSystemTest`, `VioInteriorSkyBlockTest` |
 
 ### Machines, scenes that change, interactive props
 
@@ -4261,6 +4261,23 @@ light only. A light the budget leaves out is lit without a shadow.
   light spheres is what costs.
 - **Not done**: spot lights still have one shadow map (`renderSpotShadowPass`); a spot array needs the same
   slot/cache machinery with a perspective map per light and is the follow-up.
+
+### Interior volumes and the sky (`InteriorVolume::$blocksSky`)
+
+An `InteriorVolume` drops the direct sun (by its strength, 0.5 m soft edge inside the box) and three quarters of
+the sky reflection; the ambient stays. Surfaces inside still see the sky: the other quarter of the reflection, a
+`SetSkyAmbient` ambient, the sun's shadow map dimming their ambient, the clearcoat's sun highlight and the figure
+rim - a room with a door to the open sky gets brighter or darker when the outside does. `blocksSky: true` (opt-in,
+default false) cuts all of that, scaled by the volume's mask: the sky ambient gives way to the flat
+`SetAmbientLight` one (which therefore applies inside even while `SetSkyAmbient` is on), the sky cube / tint in
+reflections gives way to the room's ambient at full weight (so metals stay lit), the sun leaves the ambient, the
+clearcoat and the rim alone, and the clearcoat's own reflection goes (it exists only while a directional light
+does). This holds for whatever environment cube is bound, a baked `reflection_probe` included. Not covered: the baked SDF probe
+field and the ray-traced GI (both visibility-aware), and the screen-space GI gather's albedo estimate with
+`SetSkyAmbient` on. A game that switches a volume's strength between 0 and 1 still sees that step: keep the
+strength constant and let the sky change outside. The flags reach the shader as `u_interior_sky_block` (one
+component per slot); without any of them the mesh shader's output is byte-identical to before (checked on D3D12,
+RTX 2080, Full and Lite, forward and MRT). Tests: `InteriorVolumeSystemTest`, `VioInteriorSkyBlockTest`.
 
 ### Sky colours of the reflection fallback (`SetSkyColors`)
 

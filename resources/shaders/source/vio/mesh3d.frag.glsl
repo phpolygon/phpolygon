@@ -1001,6 +1001,9 @@ float geometrySmith(float NdotV, float NdotL, float a2) {
 // these boxes the sun term and most of the sky reflection are dropped, so a hall
 // with a thin roof or walls the shadow cascades miss does not leak daylight.
 // Slot k: centre xyz + yaw, half extents xyz + strength (0 = unused).
+// u_interior_sky_block, one component per slot (InteriorVolume::$blocksSky, opt-in):
+// that box also drops the sky ambient, the sky reflection and the sun's share of the ambient.
+uniform vec4 u_interior_sky_block;
 uniform vec4 u_interior_box_0;
 uniform vec4 u_interior_ext_0;
 uniform vec4 u_interior_box_1;
@@ -1023,6 +1026,15 @@ float interiorBox(vec3 p, vec4 c, vec4 e) {
 float interiorMask(vec3 p) {
     return max(max(interiorBox(p, u_interior_box_0, u_interior_ext_0), interiorBox(p, u_interior_box_1, u_interior_ext_1)),
                max(interiorBox(p, u_interior_box_2, u_interior_ext_2), interiorBox(p, u_interior_box_3, u_interior_ext_3)));
+}
+
+// How much of the sky is cut off at p: 0 (every volume that does not opt in) .. 1.
+float interiorSkyBlock(vec3 p) {
+    if (u_interior_sky_block == vec4(0.0)) return 0.0;
+    return max(max(interiorBox(p, u_interior_box_0, u_interior_ext_0) * u_interior_sky_block.x,
+                   interiorBox(p, u_interior_box_1, u_interior_ext_1) * u_interior_sky_block.y),
+               max(interiorBox(p, u_interior_box_2, u_interior_ext_2) * u_interior_sky_block.z,
+                   interiorBox(p, u_interior_box_3, u_interior_ext_3) * u_interior_sky_block.w));
 }
 
 // Rain on the ground (shader plan 4.1): how soaked a point with normal n is (x) and
@@ -1319,7 +1331,16 @@ vec3 sampleEnvironment(vec3 R, float roughness) {
     return sampleEnvironmentProbe(R, roughness);
 }
 
+vec3 sampleEnvironmentSky(vec3 R, float roughness);
 vec3 sampleEnvironmentProbe(vec3 R, float roughness) {
+    vec3 env = sampleEnvironmentSky(R, roughness);
+    // Cut off from the sky: the surface reflects the room's ambient light (as radiance).
+    float block = interiorSkyBlock(v_worldPos);
+    if (block > 0.0) env = mix(env, u_ambient_color * u_ambient_intensity * (1.0 / 3.14159265), block);
+    return env;
+}
+
+vec3 sampleEnvironmentSky(vec3 R, float roughness) {
     float skyBlend = clamp(R.y * 2.0, 0.0, 1.0);
     vec3 fallback = mix(u_horizon_color, u_sky_color, skyBlend);
     if (u_has_environment_map == 0) {
@@ -3146,6 +3167,8 @@ void main() {
     vec3 surfaceEmission = vec3(0.0);
     // PHPOLYGON:SURFACE
 
+    float skyBlock = interiorSkyBlock(v_worldPos);
+
 #ifdef PHPOLYGON_LITE
     // ---- Lite lighting (ShaderQuality::Lite) ----
     // One hemispherical ambient term, the sun as a Lambert term with a single shadow tap
@@ -3158,6 +3181,7 @@ void main() {
     float shadow = calcShadow(v_lightSpacePos, N);
     float primaryIntensity = u_dir_light_count > 0 ? u_dir_lights[0].intensity : 0.0;
     float ambientShadow = mix(1.0, mix(0.5, 1.0, shadow), clamp(primaryIntensity, 0.0, 1.0));
+    if (skyBlock > 0.0) ambientShadow = mix(ambientShadow, 1.0, skyBlock);
     float liteAo = 1.0;
 #ifndef PHPOLYGON_MRT
     if (u_ssao_enabled == 1) {
@@ -3172,6 +3196,7 @@ void main() {
     vec3 liteGround = u_ambient_color * 0.7;
     // A sky ambient (SetSkyAmbient) replaces the flat hemisphere, as in the Full program.
     vec3 liteAmbient = u_sky_amb_mode > 0.5 ? flatOrSkyAmbient(N) : mix(liteGround, liteSky, liteHemi) * u_ambient_intensity;
+    if (skyBlock > 0.0 && u_sky_amb_mode > 0.5) liteAmbient = mix(liteAmbient, mix(liteGround, liteSky, liteHemi) * u_ambient_intensity, skyBlock);
     vec3 ambientAcc = albedo * (1.0 - 0.6 * metallic) * liteAmbient * ambientShadow * liteAo;
     vec3 sunAcc = vec3(0.0);
     vec3 localAcc = vec3(0.0);
@@ -3235,6 +3260,7 @@ void main() {
 
     float primaryIntensity = u_dir_light_count > 0 ? u_dir_lights[0].intensity : 0.0;
     float ambientShadow = mix(1.0, mix(0.5, 1.0, shadow), clamp(primaryIntensity, 0.0, 1.0) * cloudSh);
+    if (skyBlock > 0.0) ambientShadow = mix(ambientShadow, 1.0, skyBlock);
     vec3 F_ambient = fresnelSchlick(NdotV, F0);
     if (u_two_sided == 1) {
         // Rough foliage without environment reflection: plain Schlick drives the
@@ -3304,7 +3330,10 @@ void main() {
     // summed at the end (same result as the former single `color`); on the MRT path
     // they leave as separate attachments so the composite can apply SSAO / SDF-AO to
     // the ambient part and the SDF sun shadow to the sun part only.
-    vec3 ambientAcc = flatOrSkyAmbient(N) * albedo * kD_ambient * ambientShadow * ao;
+    vec3 skyAmbient = flatOrSkyAmbient(N);
+    // Cut off from the sky: the sky ambient gives way to the flat ambient of the room.
+    if (skyBlock > 0.0 && u_sky_amb_mode > 0.5) skyAmbient = mix(skyAmbient, u_ambient_color * u_ambient_intensity, skyBlock);
+    vec3 ambientAcc = skyAmbient * albedo * kD_ambient * ambientShadow * ao;
 #ifdef PHPOLYGON_RAY_QUERY
     // Ray-traced GI (shader plan 10.2): two cosine-distributed rays per pixel. A hit
     // brings the hit instance's albedo lit by the ambient and the sun (one more ray
@@ -3519,10 +3548,13 @@ void main() {
         float rNV = clamp(dot(N, V), 0.0, 1.0);
         float rim = pow(1.0 - rNV, 3.0) * smoothstep(-0.2, 0.4, N.y + 0.3);
         vec3 rimCol = u_sky_color * 0.35 + u_ambient_color * 0.35;
+        if (skyBlock > 0.0) rimCol = mix(rimCol, u_ambient_color * 0.7, skyBlock);
         if (u_dir_light_count > 0) {
             vec3 rL = normalize(-u_dir_lights[0].direction);
             float back = clamp(dot(-V, rL), 0.0, 1.0);
-            rimCol += u_dir_lights[0].color * u_dir_lights[0].intensity * back * back * 0.5;
+            vec3 rimSun = u_dir_lights[0].color * u_dir_lights[0].intensity * back * back * 0.5;
+            if (skyBlock > 0.0) rimSun *= 1.0 - skyBlock;
+            rimCol += rimSun;
         }
         localAcc += rimCol * rim * u_figure_look.x * mix(vec3(1.0), albedo * 2.0, 0.3);
     }
@@ -3698,8 +3730,14 @@ void main() {
         // Sky light, not the sun's: the key light's shadow must not black the reflection out
         // (with a probe bound too).
         envShadow = ambientShadow * ao;
+#else
+        if (skyBlock > 0.0) envShadow = mix(envShadow, 1.0, skyBlock);
 #endif // PHPOLYGON_HEMI_SPECULAR
         float iblWeight = mix(0.15, 1.0, metallic) * (1.0 - roughness * 0.6) * (1.0 - 0.75 * interiorMask(v_worldPos));
+        // What sampleEnvironment already swapped for the room's own light is not dimmed as sky.
+        if (skyBlock > 0.0) {
+            iblWeight = mix(0.15, 1.0, metallic) * (1.0 - roughness * 0.6) * (1.0 - 0.75 * max(interiorMask(v_worldPos) - skyBlock, 0.0));
+        }
         localAcc += envColor * F_ibl * iblWeight * envShadow;
     }
 
@@ -3712,6 +3750,7 @@ void main() {
         float ccNdotL = max(dot(N, ccL), 0.0);
         if (ccNdotL > 0.0) {
             vec3 ccSpec = cookTorranceSpecular(N, V, ccL, ccRough, ccF0);
+            if (skyBlock > 0.0) ccSpec *= 1.0 - skyBlock;
             localAcc += ccSpec * u_dir_lights[0].color * u_dir_lights[0].intensity
                    * ccNdotL * shadow * u_clearcoat;
         }
@@ -3723,6 +3762,9 @@ void main() {
             vec3 ccR = reflect(-V, N);
             vec3 ccEnv = sampleEnvironment(ccR, ccRough);
             vec3 ccFres = fresnelSchlick(NdotV, ccF0);
+            // Cut off from the sky this lobe's reflection goes: it only exists while a directional light does, so a
+            // reflection of the room here would come and go with the sun.
+            if (skyBlock > 0.0) ccEnv *= 1.0 - skyBlock;
             localAcc += ccEnv * ccFres * u_clearcoat * (1.0 - ccRough * 0.5) * 0.4;
         }
     }

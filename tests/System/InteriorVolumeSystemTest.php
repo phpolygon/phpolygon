@@ -29,6 +29,19 @@ final class InteriorVolumeSystemTest extends TestCase
         self::assertSame([4.0, 2.0, 6.0, 0.8], $u['u_interior_ext_0']);
         self::assertSame(500.0, $u['u_interior_box_1'][0]);
         self::assertSame(0.0, $u['u_interior_ext_2'][3], 'a strength-0 volume takes no slot');
-        self::assertCount(2 * InteriorVolumeSystem::SLOTS, $u);
+        self::assertSame([0.0, 0.0, 0.0, 0.0], $u['u_interior_sky_block'], 'nobody blocks the sky by default');
+        self::assertCount(2 * InteriorVolumeSystem::SLOTS + 1, $u);
+    }
+
+    public function testTheSkyBlockFlagFollowsItsVolumeIntoTheSlot(): void
+    {
+        $world = new World();
+        $world->createEntity()->attach(new Transform3D(position: new Vec3(50.0, 0.0, 0.0)))
+            ->attach(new InteriorVolume(new Vec3(1.0, 1.0, 1.0), 1.0, blocksSky: true));
+        $world->createEntity()->attach(new Transform3D(position: new Vec3(2.0, 0.0, 0.0)))->attach(new InteriorVolume(new Vec3(1.0, 1.0, 1.0)));
+
+        $u = InteriorVolumeSystem::uniforms($world, new Vec3(0.0, 0.0, 0.0));
+
+        self::assertSame([0.0, 1.0, 0.0, 0.0], $u['u_interior_sky_block'], 'one component per slot, in slot order');
     }
 }
