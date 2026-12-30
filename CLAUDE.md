@@ -6615,7 +6615,7 @@ none of them used, behaviour is as before. Tests are listed per item; no GPU ben
   pixels, one square-ish flake). The shaped field instead draws round point stars on a cube-face grid of its own (so they stand elsewhere than the default ones); it is not the default field thinned out (at 0.999 / 1 / 0 it already has other places, brighter peaks and larger blobs than a smaller setting suggests). `starSize` scales the radius of a point (1 = 0.0015 rad, a Gaussian with a gain of 1.8), never
   thinner than about a pixel and dimmed by the area it gained (so it does not flicker, and fades in the low-resolution
   sky cube); `starDensity` scales the share of lit cells; `starVariation` bends the even brightness towards a steep curve
-  (many faint, few bright). The faint stars of the milky way follow all three. Any value off its default draws the stars with a second program (`sky_stars.frag` with `PHPOLYGON_STAR_POINTS`, compiled on first use; the default program's source is unchanged), uniform `u_star_shape`; part of
+  (many faint, few bright). The faint stars of the milky way follow all three. Any value off its default draws the stars with a second program (`sky_stars.frag` with `PHPOLYGON_STAR_POINTS`, compiled on first use; the default program compiles to the same code, its frames are byte identical), uniform `u_star_shape`; part of
   `VioEnvironmentCubemap::skyHash()`. `DayNightSystem` builds its own `SetSky` and passes none of them;
   `ProceduralSky` (CPU cubemap) has its own `starDensity` and is not affected; `atmosphere.frag` is not
   compiled by any renderer. Tests `SkyStarShapeTest`, `VioStarShapeTest`.

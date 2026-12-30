@@ -52,6 +52,12 @@ final class VioStarShapeTest extends TestCase
         }
     }
 
+    public function testTheDefaultStarsNeverUseThePointProgram(): void
+    {
+        self::assertNotContains('sky_star_points', $this->programsAfter(new VioRenderer3D($this->context(), self::W, self::H)));
+        self::assertContains('sky_star_points', $this->programsAfter(new VioRenderer3D($this->context(), self::W, self::H), 0.5));
+    }
+
     public function testSmallerStarsCoverFewerPixelsAndStayAsMany(): void
     {
         $default = $this->stars();
@@ -89,6 +95,25 @@ final class VioStarShapeTest extends TestCase
         $turned = array_sum(array_column($this->stars(size: 0.3, variation: 0.8, yaw: 0.0005), 'light'));
 
         self::assertEqualsWithDelta($still, $turned, $still * 0.1);
+    }
+
+    private function context(): \VioContext
+    {
+        self::assertNotNull($this->ctx);
+
+        return $this->ctx;
+    }
+
+    /** @return list<string> ids of the programs the renderer holds after one night frame */
+    private function programsAfter(VioRenderer3D $renderer, float $size = 1.0): array
+    {
+        $black = Color::black();
+        $list = new RenderCommandList();
+        $list->add(new SetCamera(Mat4::identity(), Mat4::perspective(deg2rad(60.0), self::W / self::H, 0.1, 100.0)));
+        $list->add(new SetSky(new Vec3(0.0, -1.0, 0.0), $black, 0.0, $black, $black, $black, starBrightness: 1.0, starSize: $size));
+        $renderer->renderToImage($list, 64, 36);
+
+        return array_keys((new \ReflectionProperty($renderer, 'shaderCache'))->getValue($renderer));
     }
 
     /**
