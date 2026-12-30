@@ -88,6 +88,7 @@ this table existed in the tree when the index was written; keep a row correct wh
 |---|---|---|---|
 | weapon, shooting, damage, health, armor, damage mitigation, Rüstung, Panzerung, melee, projectile, ammo, magazine, reload, overheat, Munition, Magazin, Nachladen, Überhitzen, perception, squad, Waffe, Schießen, Schaden, Leben, Nahkampf, Wahrnehmung, Trupp | `Component\Weapon`, `Component\WeaponReliability`, `Component\WeaponMagazine`, `Component\Health`, `Component\Armor`, `Component\MeleeAttack`, `Component\Projectile`, `Component\Perception`, `Component\ShooterController`, `Component\ShooterIntent`, `Component\SquadMember`, `Component\SquadOrder`, `System\WeaponSystem`, `System\DamageSystem`, `System\PerceptionSystem`, `System\SquadSystem` | "Shooter combat" | `ArmorTest`, `WeaponAmmoTest`, `ShooterCombatTest`, `ShooterSystemsTest`, `PerceptionSystemTest`, `SquadSystemTest` |
 | navigation, pathfinding, navmesh, A*, funnel, avoidance, steering, Navigation, Wegfindung, Ausweichen | `Navigation\NavMesh`, `Navigation\NavMeshGenerator`, `Navigation\AStarPathfinder`, `Navigation\FunnelSmoother`, `Navigation\NavPathService`, `Navigation\TiledNavMesh`, `Navigation\Steering\LocalAvoidance`, `Navigation\Steering\SteeringPipeline`, `Component\NavMeshAgent`, `Component\NavMeshSurface`, `Component\NavMeshObstacle`, `System\NavigationSystem` | "Navigation agents" | `NavMeshTest`, `NavigationSystemTest`, `NavPathServiceTest`, `LocalAvoidanceTest` |
+| attach, ride on a vehicle, rigid group, parts follow a mover, ship, truck, cargo on a mover, mitfahren, anhaengen | `Component\RigidAttachment`, `System\RigidAttachmentSystem` | "Rigid attachments" | `RigidAttachmentSystemTest` |
 | patrol, waypoints, route, timetable, transport run, Streife, Route, Fahrplan | `Component\Patrol`, `Component\RouteFollower`, `Component\TransportRun`, `Transport\RouteTimetable`, `Transport\TransportCycle`, `Component\HaulerBrain`, `System\HaulerBrainSystem`, `System\RouteFollowerSystem` | "Route followers and transports" | `RouteFollowerSystemTest`, `RouteTimetableTest`, `TransportCycleTest`, `HaulerBrainSystemTest` |
 | awareness, suspicion, sight cone, hearing, noise, last known position, forgetting, alarm, stealth, Verdacht, Sichtkegel, Gehör, Geräusch, letzte Position, Vergessen, Alarm | `Component\Awareness`, `System\AwarenessSystem`, `Tactics\NoiseBoard`, `Event\AwarenessChanged` | "Tactical AI" > Senses with a memory | `AwarenessSystemTest` |
 | waypoint patrol, guard round, patrol group, formation, meeting, relieve a post, Streife, Wegpunkte, Wache, Patrouillengruppe, Ablösung | `Component\WaypointPatrol`, `System\WaypointPatrolSystem`, `Event\PatrolPointReached`, `Event\PatrolsMet` | "Tactical AI" > Waypoint patrols | `WaypointPatrolSystemTest` |
@@ -2531,6 +2532,14 @@ DoorBuilder::portcullis(width: 3.0, height: 3.5, thickness: 0.1, openSpeed: 0.8,
 - Defaults differ from the roller gate on purpose: 0.1 m thick, 0.8 m/s, 3 x 3.5 m. Turns about Y only.
 - Not covered: the leaf going into a groove is purely visual (nothing is cut from a wall), and a portcullis without a drum has no
   housing mesh.
+
+### Rigid attachments (`RigidAttachment` + `RigidAttachmentSystem`)
+
+The parts of a moving group (a vessel, a lorry with its cargo) stay top-level entities and name an anchor entity; the system
+composes their pose from the anchor's. A parent transform would turn box colliders into the world AABB of the turned box,
+an attachment keeps them oriented. `RigidAttachment::at()` records an entity where it stands now. `hidden` sinks an entity
+(cargo not loaded, a group that is away). Written only when the anchor or the attachment changes, so another writer of the
+transform is not fought while the group stands. Register after `RouteFollowerSystem`, before Transform3DSystem and physics.
 
 ### Route followers and transports (`RouteFollower` + `TransportRun` + `RouteFollowerSystem`)
 
