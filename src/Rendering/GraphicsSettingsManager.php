@@ -57,6 +57,9 @@ class GraphicsSettingsManager
      */
     private ?string $thermalHint = null;
 
+    /** @var list<string> one-time settings migrations already spent on this file, persisted under "migrations" */
+    private array $migrations = [];
+
     /** Calibration runs that were discarded for system load before the engine stops asking at start-up. */
     public const MAX_DISCARDED_CALIBRATIONS = 3;
 
@@ -114,6 +117,50 @@ class GraphicsSettingsManager
         $this->update(fn(GraphicsSettings $s): GraphicsSettings => $s->with(shaderQuality: $tier));
         if (Log::$hooks) {
             Log::settings("first run on {$adapter['name']}: shader quality {$tier->value}");
+        }
+
+        return true;
+    }
+
+    /**
+     * One-time correction of a SAVED shader tier, for players whose file was written before their GPU had a safe
+     * first-run default: on an adapter in $class, a stored $from becomes $to. $migration names the correction; once
+     * spent it never runs again for this file, so a tier the player chooses afterwards stays. It is spent
+     *  - on the first matching adapter, whatever tier is stored there,
+     *  - on a run without a saved settings file (nothing to correct; the marker goes out with the next save, this
+     *    call creates no file and leaves the first-launch calibration alone).
+     * On another adapter or without a named one it stays open. Call it from onInit, after
+     * {@see applyFirstRunShaderQuality()} and before anything draws a lit mesh.
+     *
+     * @param array{name: string, type: string, vendorId: int}|null $adapter default: the adapter of the engine's window
+     * @return bool whether the tier was changed
+     */
+    public function migrateShaderQuality(string $migration, ShaderQuality $from, ShaderQuality $to, GpuClass $class, ?array $adapter = null): bool
+    {
+        if (in_array($migration, $this->migrations, true)) {
+            return false;
+        }
+        if (!$this->hasStoredSettings) {
+            $this->migrations[] = $migration;
+            if (file_exists($this->path)) {
+                $this->save();
+            }
+
+            return false;
+        }
+        $adapter ??= $this->activeAdapter();
+        if ($adapter === null || !$class->matches($adapter)) {
+            return false;
+        }
+        $this->migrations[] = $migration;
+        if ($this->settings->shaderQuality !== $from || $from === $to) {
+            $this->save();
+
+            return false;
+        }
+        $this->update(fn(GraphicsSettings $s): GraphicsSettings => $s->with(shaderQuality: $to));
+        if (Log::$hooks) {
+            Log::settings("migration {$migration} on {$adapter['name']}: shader quality {$from->value} -> {$to->value}");
         }
 
         return true;
@@ -439,6 +486,11 @@ class GraphicsSettingsManager
             $this->thermalHint = $hint;
         }
 
+        $migrations = $decoded['migrations'] ?? null;
+        if (is_array($migrations)) {
+            $this->migrations = array_values(array_filter($migrations, is_string(...)));
+        }
+
         $calibration = $decoded['calibration'] ?? null;
         if (is_array($calibration)) {
             $status = $calibration['status'] ?? null;
@@ -460,6 +512,9 @@ class GraphicsSettingsManager
         }
         if ($this->calibrationStatus !== null) {
             $payload['calibration'] = ['status' => $this->calibrationStatus, 'discarded' => $this->discardedCalibrations];
+        }
+        if ($this->migrations !== []) {
+            $payload['migrations'] = $this->migrations;
         }
         $dir = dirname($this->path);
         if (!is_dir($dir)) {
