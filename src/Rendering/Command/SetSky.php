@@ -107,8 +107,8 @@ final class SetSky
         public readonly float $cityGlowHeight = 0.25,
         /**
          * Shape of the stars; the defaults are the look without them. Any other value draws round point stars (placed
-         * anew, not the default field thinned out). $starSize is the diameter of a star against
-         * a default cell (about 0.29 degrees across; 0.1 .. 1), never thinner than about a pixel and dimmed instead.
+         * anew, not the default field thinned out). $starSize scales the radius of a point (0.1 .. 1; 1 =
+         * 0.0015 rad as a Gaussian with a gain of 1.8), never thinner than about a pixel and dimmed instead.
          */
         public readonly float $starSize = 1.0,
         /** Share of the default number of stars (0 = none, 1 = default, up to 4). */

@@ -5908,6 +5908,9 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         }
     }
 
+    /** @var array<string, true> Point star programs that did not compile. */
+    private array $starPointsFailed = [];
+
     /**
      * sky_stars.frag with PHPOLYGON_STAR_POINTS (SetSky::$starSize / $starDensity / $starVariation), compiled when a
      * sky first asks for it. False when it does not compile: the default stars are drawn then.
@@ -5918,11 +5921,16 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         if (isset($this->shaderCache[$id])) {
             return true;
         }
+        // Asked every frame: a program that failed once is neither compiled nor reported again.
+        if (isset($this->starPointsFailed[$id])) {
+            return false;
+        }
         try {
             $frag = self::withDefine($this->loadShader('sky_stars.frag.glsl'), 'PHPOLYGON_STAR_POINTS');
             $this->compileShader($id, $this->loadShader('atmosphere.vert.glsl'), $mrt ? self::withMrtDefine($frag) : $frag);
         } catch (\RuntimeException $e) {
             fwrite(STDERR, "[VioRenderer3D] point stars unavailable: {$e->getMessage()}\n");
+            $this->starPointsFailed[$id] = true;
 
             return false;
         }

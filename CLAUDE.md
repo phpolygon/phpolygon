@@ -6612,7 +6612,7 @@ none of them used, behaviour is as before. Tests are listed per item; no GPU ben
   `SkyCityGlowShaderTest`.
 - **`SetSky::$starSize` / `$starDensity` / `$starVariation`** (opt-in; 1 / 1 / 0 = the look without them, the old
   branch of `sky_stars.frag`): a default star is a whole cell of `floor(dir * 200)` (about 0.29 degrees, several
-  pixels, one square-ish flake). The shaped field instead draws round point stars on a cube-face grid of its own (so they stand elsewhere than the default ones); `starSize` is a star's diameter against the default cell, never
+  pixels, one square-ish flake). The shaped field instead draws round point stars on a cube-face grid of its own (so they stand elsewhere than the default ones); it is not the default field thinned out (at 0.999 / 1 / 0 it already has other places, brighter peaks and larger blobs than a smaller setting suggests). `starSize` scales the radius of a point (1 = 0.0015 rad, a Gaussian with a gain of 1.8), never
   thinner than about a pixel and dimmed by the area it gained (so it does not flicker, and fades in the low-resolution
   sky cube); `starDensity` scales the share of lit cells; `starVariation` bends the even brightness towards a steep curve
   (many faint, few bright). The faint stars of the milky way follow all three. Any value off its default draws the stars with a second program (`sky_stars.frag` with `PHPOLYGON_STAR_POINTS`, compiled on first use; the default program's source is unchanged), uniform `u_star_shape`; part of
