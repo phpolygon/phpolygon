@@ -127,8 +127,8 @@ class RouteFollower extends AbstractComponent
     public bool $followSlope = false;
 
     /**
-     * Where the wheels touch the ground: offsets from the entity's origin along its nose, metres (positive = in
-     * front). With two or more, the entity rests on the route's profile at exactly those places, whatever
+     * Where the wheels touch the ground: offsets from the origin along the nose, metres (positive = in
+     * front). With two or more, the body rests on the route's profile at exactly those places, whatever
      * {@see $followSlope} says: pitched along the line from the rearmost to the foremost contact and lifted so
      * that no contact ever sinks below the route (a middle axle on a bump carries the body). Empty = off.
      *
