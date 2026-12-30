@@ -629,16 +629,60 @@ class RouteFollowerSystem extends AbstractSystem
         } else {
             $follower->smoothedYaw = null;
         }
-        $rotation = Quaternion::fromEuler(0.0, $yaw, 0.0);
-        if ($follower->followSlope) {
+        $pitch = 0.0;
+        if (count($follower->wheelContacts) >= 2) {
+            [$height, $pitch] = $this->rest($follower, $sample->distance, $turned ? -1.0 : 1.0);
+            $point = new Vec3($point->x, $height, $point->z);
+        } elseif ($follower->followSlope) {
             $pitch = $this->slope($follower, $sample->distance) * ($turned ? -1.0 : 1.0);
-            if ($pitch !== 0.0) {
-                // Nose up is a turn about local X the other way round; pitch first, then yaw.
-                $rotation = $rotation->multiply(Quaternion::fromEuler(-$pitch, 0.0, 0.0));
-            }
+        }
+        if ($pitch === 0.0) {
+            return [$point, Quaternion::fromEuler(0.0, $yaw, 0.0)];
+        }
+        // Pitch in the frame of the heading, then the turn of the mesh's own front ($yawOffset): a vehicle whose
+        // front is not its local +Z lifts its nose as well. Nose up is a turn about X the other way round.
+        $rotation = Quaternion::fromEuler(0.0, $yaw - $follower->yawOffset, 0.0)->multiply(Quaternion::fromEuler(-$pitch, 0.0, 0.0));
+        if ($follower->yawOffset !== 0.0) {
+            $rotation = $rotation->multiply(Quaternion::fromEuler(0.0, $follower->yawOffset, 0.0));
         }
 
         return [$point, $rotation];
+    }
+
+    /**
+     * Height of the origin and pitch (radians, nose up) of a body resting on the route with its
+     * {@see RouteFollower::$wheelContacts}. $sign is -1 while the nose points back along the route.
+     *
+     * @return array{float, float}
+     */
+    private function rest(RouteFollower $follower, float $distance, float $sign): array
+    {
+        $path = $follower->path();
+        $length = $path->length();
+        $loop = $follower->end === RouteEnd::Loop && $length > 0.0;
+        $heights = [];
+        $front = $rear = 0;
+        foreach ($follower->wheelContacts as $i => $offset) {
+            $at = $distance + $sign * $offset;
+            $at = $loop ? fmod(fmod($at, $length) + $length, $length) : max(0.0, min($length, $at));
+            [$point] = $path->sample($at);
+            $heights[$i] = $point->y;
+            $front = $offset > $follower->wheelContacts[$front] ? $i : $front;
+            $rear = $offset < $follower->wheelContacts[$rear] ? $i : $rear;
+        }
+        $rearAt = $follower->wheelContacts[$rear];
+        $base = $follower->wheelContacts[$front] - $rearAt;
+        if ($base < 1e-6) {
+            return [$heights[$front], 0.0];
+        }
+        $atRear = $heights[$rear];
+        $slope = ($heights[$front] - $atRear) / $base;
+        $lift = 0.0;
+        foreach ($follower->wheelContacts as $i => $offset) {
+            $lift = max($lift, $heights[$i] - ($atRear + $slope * ($offset - $rearAt)));
+        }
+
+        return [$atRear - $slope * $rearAt + $lift, atan($slope)];
     }
 
     /** The heading moved from where it was toward $target by at most `maxYawRate * dt`, the short way round. */

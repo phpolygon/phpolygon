@@ -281,6 +281,57 @@ final class RouteFollowerExtensionsTest extends TestCase
         }
     }
 
+    public function testAVehicleWhoseFrontIsNotItsLocalZStillPitchesNoseUp(): void
+    {
+        $follower = $this->carrier([new Vec3(0.0, 0.0, 0.0), new Vec3(10.0, 0.0, 0.0), new Vec3(20.0, 2.0, 0.0)]);
+        $follower->followSlope = true;
+        // Built with its front along local +X: turned a quarter back from the route heading.
+        $follower->yawOffset = -M_PI / 2.0;
+        $this->elapse(7.5);
+
+        $rotation = $this->world->getComponent(1, Transform3D::class)->rotation;
+        $nose = $rotation->rotateVec3(new Vec3(1.0, 0.0, 0.0));
+        $side = $rotation->rotateVec3(new Vec3(0.0, 0.0, 1.0));
+        self::assertEqualsWithDelta(sin(atan2(2.0, 10.0)), $nose->y, 1e-3, 'nose up, not rolled');
+        self::assertEqualsWithDelta(0.0, $side->y, 1e-9);
+    }
+
+    public function testWheelContactsNeverSinkIntoABumpAndRestOnIt(): void
+    {
+        // A 0.3 m high, 1 m long bump with 1 m ramps on a flat route.
+        $points = [new Vec3(0.0, 0.0, 0.0), new Vec3(10.0, 0.0, 0.0), new Vec3(11.0, 0.3, 0.0), new Vec3(12.0, 0.3, 0.0), new Vec3(13.0, 0.0, 0.0), new Vec3(30.0, 0.0, 0.0)];
+        $height = static function (float $x): float {
+            return match (true) {
+                $x <= 10.0 || $x >= 13.0 => 0.0,
+                $x < 11.0 => 0.3 * ($x - 10.0),
+                $x > 12.0 => 0.3 * (13.0 - $x),
+                default => 0.3,
+            };
+        };
+        $contacts = [2.0, -1.0, -2.0];
+        foreach ([false, true] as $backwardsBuilt) {
+            $world = new World();
+            $world->addSystem(new RouteFollowerSystem());
+            $follower = $this->carrier($points, 2.0, world: $world);
+            $follower->wheelContacts = $contacts;
+            $follower->yawOffset = $backwardsBuilt ? -M_PI / 2.0 : 0.0;
+            $local = $backwardsBuilt ? new Vec3(1.0, 0.0, 0.0) : new Vec3(0.0, 0.0, 1.0);
+            $touched = 0;
+            for ($tick = 0; $tick < 900; $tick++) {
+                $world->update(self::DT);
+                $transform = $world->getComponent(1, Transform3D::class);
+                $gap = INF;
+                foreach ($contacts as $offset) {
+                    $wheel = $transform->position->add($transform->rotation->rotateVec3($local->mul($offset)));
+                    $gap = min($gap, $wheel->y - $height($wheel->x));
+                }
+                self::assertGreaterThan(-0.015, $gap, "a wheel sinks in at x {$transform->position->x}");
+                $touched += $gap < 0.015 ? 1 : 0;
+            }
+            self::assertGreaterThan(890, $touched, 'some wheel is always on the ground');
+        }
+    }
+
     public function testAQueuedRouteTakesOverAtTheWrapAndNotBefore(): void
     {
         $square = [new Vec3(0.0, 0.0, 0.0), new Vec3(10.0, 0.0, 0.0), new Vec3(10.0, 0.0, 10.0), new Vec3(0.0, 0.0, 10.0), new Vec3(0.0, 0.0, 0.0)];

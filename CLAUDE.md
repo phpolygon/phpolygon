@@ -2612,7 +2612,11 @@ $run->useTier(TransportTier::Machine);                                   // take
   faces the way the route rises (a back-and-forth route that turns round on the way back faces down the ramp;
   `$reverseOnReturn` keeps the nose up while backing down). Cargo slots, children and a `HaulLink` follow the
   rotation; the obstacle sweep still works on the route's own heights. Pitch changes at the pace the chord does,
-  no smoothing beyond that.
+  no smoothing beyond that. The pitch is about the axis across the travel direction, so it is nose up for a mesh
+  whose front is not local +Z (`$yawOffset`) too.
+- **Wheel contacts** (`$wheelContacts`, offsets along the nose; empty = off): the entity rests on the route's height at
+  those places - pitch from the rearmost to the foremost, origin lifted so that no contact sinks below the route. For
+  rigid vehicles over bumps and short ramps, where the chord of the footprint would let the wheels clip.
 - **Laps and a swapped route** (`RouteEnd::Loop`, or back-and-forth, without a `TransportRun`): `$laps` counts
   finished laps (saved), `RouteLapCompleted(entityId, laps, routeChanged)` is dispatched at each wrap. A route
   handed to `$follower->queueRoute($points, [[distance, seconds], ...])` replaces route and stops AT the next wrap
