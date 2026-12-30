@@ -7025,6 +7025,16 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
                 });
             }
         }
+        if ($this->warmPointStarPrograms) {
+            foreach ($this->mrtSupported() ? [false, true] : [false] as $starsMrt) {
+                $id = 'sky_star_points' . ($starsMrt ? '_mrt' : '');
+                if (!isset($this->shaderCache[$id]) && !isset($this->starPointsFailed[$id])) {
+                    $add($id, function () use ($starsMrt): void {
+                        $this->ensureStarPointsProgram($starsMrt);
+                    });
+                }
+            }
+        }
         if ($this->skinWarmWanted()) {
             // GPU skinning: the figure programs and the twins a frame base variant asks for.
             $add('default_skin', function (): void {
@@ -7084,6 +7094,18 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
     }
 
     private ?bool $warmSkinnedPrograms = null;
+
+    /**
+     * Build the point star programs (see {@see SetSky::$starSize}) in {@see warmMaterialPrograms()}, so the
+     * first sky with shaped stars compiles nothing. Off by default: the warm cannot know which sky a game
+     * will set. Call it before the warm.
+     */
+    public function setWarmPointStarPrograms(bool $on): void
+    {
+        $this->warmPointStarPrograms = $on;
+    }
+
+    private bool $warmPointStarPrograms = false;
 
     /**
      * The programs a frame with a running surface cut can draw base materials with, in the

@@ -58,6 +58,31 @@ final class VioStarShapeTest extends TestCase
         self::assertContains('sky_star_points', $this->programsAfter(new VioRenderer3D($this->context(), self::W, self::H), 0.5));
     }
 
+    public function testTheWarmBuildsThePointProgramsSoNoFrameDoes(): void
+    {
+        $renderer = new VioRenderer3D($this->context(), self::W, self::H);
+        $renderer->setWarmPointStarPrograms(true);
+        $steps = [];
+        foreach ($renderer->warmMaterialPrograms() as $step) {
+            $steps[] = $step->program;
+        }
+        self::assertContains('sky_star_points', $steps);
+
+        $warmed = self::programs($renderer);
+        self::assertContains('sky_star_points', $warmed);
+        self::assertSame(\in_array('sky_stars_mrt', $warmed, true), \in_array('sky_star_points_mrt', $warmed, true));
+        self::assertSame($warmed, $this->programsAfter($renderer, 0.5), 'the night frame compiles nothing');
+    }
+
+    public function testTheWarmLeavesThePointProgramsOutUnlessAsked(): void
+    {
+        $renderer = new VioRenderer3D($this->context(), self::W, self::H);
+        foreach ($renderer->warmMaterialPrograms() as $_) {
+        }
+
+        self::assertNotContains('sky_star_points', self::programs($renderer));
+    }
+
     public function testSmallerStarsCoverFewerPixelsAndStayAsMany(): void
     {
         $default = $this->stars();
@@ -113,6 +138,12 @@ final class VioStarShapeTest extends TestCase
         $list->add(new SetSky(new Vec3(0.0, -1.0, 0.0), $black, 0.0, $black, $black, $black, starBrightness: 1.0, starSize: $size));
         $renderer->renderToImage($list, 64, 36);
 
+        return self::programs($renderer);
+    }
+
+    /** @return list<string> ids of the programs the renderer holds */
+    private static function programs(VioRenderer3D $renderer): array
+    {
         return array_keys((new \ReflectionProperty($renderer, 'shaderCache'))->getValue($renderer));
     }
 

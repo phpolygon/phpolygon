@@ -6616,7 +6616,9 @@ none of them used, behaviour is as before. Tests are listed per item; no GPU ben
   thinner than about a pixel and dimmed by the area it gained (so it does not flicker, and fades in the low-resolution
   sky cube); `starDensity` scales the share of lit cells; `starVariation` bends the even brightness towards a steep curve
   (many faint, few bright). The faint stars of the milky way follow all three. Any value off its default draws the stars with a second program (`sky_stars.frag` with `PHPOLYGON_STAR_POINTS`, compiled on first use; the default program compiles to the same code, its frames are byte identical), uniform `u_star_shape`; part of
-  `VioEnvironmentCubemap::skyHash()`. `DayNightSystem` builds its own `SetSky` and passes none of them;
+  `VioEnvironmentCubemap::skyHash()`. The programs compile on first use unless the game calls
+  `VioRenderer3D::setWarmPointStarPrograms(true)` before `Engine::warmMaterialPrograms()`, which then builds them in the
+  loading screen (forward and MRT). `DayNightSystem` builds its own `SetSky` and passes none of them;
   `ProceduralSky` (CPU cubemap) has its own `starDensity` and is not affected; `atmosphere.frag` is not
   compiled by any renderer. Tests `SkyStarShapeTest`, `VioStarShapeTest`.
 - **`Engine::onPausedFrame($cb)`**: `fn(Engine, float $realDt)` once per RENDERED frame while `isPaused()`, at the start of
