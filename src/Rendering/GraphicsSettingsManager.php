@@ -60,6 +60,9 @@ class GraphicsSettingsManager
     /** @var list<string> one-time settings migrations already spent on this file, persisted under "migrations" */
     private array $migrations = [];
 
+    /** Most expensive shader tier this GPU may get, see {@see capShaderQuality()}. */
+    private ShaderQuality $maxShaderQuality = ShaderQuality::Full;
+
     /** Calibration runs that were discarded for system load before the engine stops asking at start-up. */
     public const MAX_DISCARDED_CALIBRATIONS = 3;
 
@@ -164,6 +167,53 @@ class GraphicsSettingsManager
         }
 
         return true;
+    }
+
+    /**
+     * Lock the shader tiers above $max on an adapter in $class, for a GPU that cannot take them at all. From this
+     * call on every change through the manager (menu, presets, adaptive mode, calibration, benchmark) is lowered
+     * to $max, and so are the settings in effect now; an existing settings file is rewritten, none is created.
+     * The cap is not persisted: call it from onInit in every run, after {@see applyFirstRunShaderQuality()} and
+     * before anything draws a lit mesh.
+     *
+     * @param array{name: string, type: string, vendorId: int}|null $adapter default: the adapter of the engine's window
+     * @return bool whether the cap is in effect on this adapter
+     */
+    public function capShaderQuality(ShaderQuality $max, GpuClass $class, ?array $adapter = null): bool
+    {
+        $adapter ??= $this->activeAdapter();
+        if ($adapter === null || !$class->matches($adapter)) {
+            return false;
+        }
+        $this->maxShaderQuality = $max;
+        $previous = $this->settings;
+        $next = $this->capped($previous);
+        if ($next !== $previous) {
+            $this->settings = $next;
+            $this->applyToRenderer();
+            if (file_exists($this->path)) {
+                $this->save();
+            }
+            $this->events?->dispatch(new GraphicsSettingsChanged(previous: $previous, current: $next));
+            if (Log::$hooks) {
+                Log::settings("shader quality capped at {$max->value} on {$adapter['name']}");
+            }
+        }
+
+        return true;
+    }
+
+    /** The most expensive shader tier that can be selected here; Full without a cap. Settings screens offer no more. */
+    public function maxShaderQuality(): ShaderQuality
+    {
+        return $this->maxShaderQuality;
+    }
+
+    private function capped(GraphicsSettings $settings): GraphicsSettings
+    {
+        $tier = $settings->shaderQuality->atMost($this->maxShaderQuality);
+
+        return $tier === $settings->shaderQuality ? $settings : $settings->with(shaderQuality: $tier);
     }
 
     /** @return array{name: string, type: string, vendorId: int}|null the GPU of the engine's open window */
@@ -277,7 +327,7 @@ class GraphicsSettingsManager
     public function update(callable $mutator): void
     {
         $previous = $this->settings;
-        $next = $mutator($previous);
+        $next = $this->capped($mutator($previous));
         if (self::settingsEqual($previous, $next)) {
             return;
         }
@@ -414,6 +464,7 @@ class GraphicsSettingsManager
      */
     public function previewSettings(GraphicsSettings $next): void
     {
+        $next = $this->capped($next);
         if (self::settingsEqual($this->settings, $next)) {
             return;
         }
