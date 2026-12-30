@@ -182,6 +182,7 @@ final class VioEnvironmentCubemap
                 $sky->horizonColor->r, $sky->horizonColor->g, $sky->horizonColor->b,
                 $sky->groundColor->r, $sky->groundColor->g, $sky->groundColor->b,
                 $sky->starBrightness, $sky->moonIntensity,
+                $sky->starSize, $sky->starDensity, $sky->starVariation,
                 $sky->moonColor->r, $sky->moonColor->g, $sky->moonColor->b,
                 $sky->cloudCover, $sky->cloudAltitude, $sky->cloudDensity, $sky->cloudWindSpeed, $sky->fogDensity,
                 $sky->highFog, $sky->aurora, $sky->physicalSky,

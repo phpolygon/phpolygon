@@ -5908,6 +5908,28 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
         }
     }
 
+    /**
+     * sky_stars.frag with PHPOLYGON_STAR_POINTS (SetSky::$starSize / $starDensity / $starVariation), compiled when a
+     * sky first asks for it. False when it does not compile: the default stars are drawn then.
+     */
+    private function ensureStarPointsProgram(bool $mrt): bool
+    {
+        $id = 'sky_star_points' . ($mrt ? '_mrt' : '');
+        if (isset($this->shaderCache[$id])) {
+            return true;
+        }
+        try {
+            $frag = self::withDefine($this->loadShader('sky_stars.frag.glsl'), 'PHPOLYGON_STAR_POINTS');
+            $this->compileShader($id, $this->loadShader('atmosphere.vert.glsl'), $mrt ? self::withMrtDefine($frag) : $frag);
+        } catch (\RuntimeException $e) {
+            fwrite(STDERR, "[VioRenderer3D] point stars unavailable: {$e->getMessage()}\n");
+
+            return false;
+        }
+
+        return isset($this->shaderCache[$id]);
+    }
+
     private function compileShaderFromFiles(string $id, string $vertFile, string $fragFile, bool $mrt = false, bool $motion = false): void
     {
         $vertSrc = $this->loadShader($vertFile);
@@ -11812,9 +11834,19 @@ class VioRenderer3D implements Renderer3DInterface, AnimationClockInterface
 
         // 4. Stars (additive).
         if ($mode !== 1 && ($sky->starBrightness > 0.0 || $sky->aurora > 0.0)) {
-            $this->bindSkyPipeline('sky_stars', VIO_BLEND_ADDITIVE, $hdr, $mrt);
+            // A shaped starfield is a program of its own, so the default one stays exactly as it was.
+            $shaped = [$sky->starSize, $sky->starDensity, $sky->starVariation] !== [1.0, 1.0, 0.0]
+                && $this->ensureStarPointsProgram($mrt);
+            $this->bindSkyPipeline($shaped ? 'sky_star_points' : 'sky_stars', VIO_BLEND_ADDITIVE, $hdr, $mrt);
             vio_set_uniform($this->ctx, 'u_sky_inv_vp', $invVP);
             vio_set_uniform($this->ctx, 'u_star_brightness', $sky->starBrightness);
+            if ($shaped) {
+                vio_set_uniform($this->ctx, 'u_star_shape', [
+                    max(0.1, min(1.0, $sky->starSize)),
+                    max(0.0, min(4.0, $sky->starDensity)),
+                    max(0.0, min(1.0, $sky->starVariation)),
+                ]);
+            }
             vio_set_uniform($this->ctx, 'u_aurora', $sky->aurora);
             vio_set_uniform($this->ctx, 'u_sky_time', $sky->time);
             vio_set_uniform($this->ctx, 'u_high_fog', $sky->highFog);

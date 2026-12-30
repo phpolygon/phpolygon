@@ -6610,6 +6610,15 @@ none of them used, behaviour is as before. Tests are listed per item; no GPU ben
   skips the shader branch. Part of `VioEnvironmentCubemap::skyHash()`. `SetSkyAmbient`'s three-colour mode reads only the
   gradient colours, so it does not see the glow (only the cube-based SH mode does). Tests `SkyCityGlowTest`,
   `SkyCityGlowShaderTest`.
+- **`SetSky::$starSize` / `$starDensity` / `$starVariation`** (opt-in; 1 / 1 / 0 = the look without them, the old
+  branch of `sky_stars.frag`): a default star is a whole cell of `floor(dir * 200)` (about 0.29 degrees, several
+  pixels, one square-ish flake). The shaped field instead draws round point stars on a cube-face grid of its own (so they stand elsewhere than the default ones); `starSize` is a star's diameter against the default cell, never
+  thinner than about a pixel and dimmed by the area it gained (so it does not flicker, and fades in the low-resolution
+  sky cube); `starDensity` scales the share of lit cells; `starVariation` bends the even brightness towards a steep curve
+  (many faint, few bright). The faint stars of the milky way follow all three. Any value off its default draws the stars with a second program (`sky_stars.frag` with `PHPOLYGON_STAR_POINTS`, compiled on first use; the default program's source is unchanged), uniform `u_star_shape`; part of
+  `VioEnvironmentCubemap::skyHash()`. `DayNightSystem` builds its own `SetSky` and passes none of them;
+  `ProceduralSky` (CPU cubemap) has its own `starDensity` and is not affected; `atmosphere.frag` is not
+  compiled by any renderer. Tests `SkyStarShapeTest`, `VioStarShapeTest`.
 - **`Engine::onPausedFrame($cb)`**: `fn(Engine, float $realDt)` once per RENDERED frame while `isPaused()`, at the start of
   the frame (before frame open and before the input edges are cleared, also while minimised). `onUpdate` still does not run
   while paused. Once per frame, not per tick: a fixed timestep can deliver 0 or several ticks per frame. Call `resume()`

@@ -105,6 +105,16 @@ final class SetSky
          * up before it falls to 37 %, 0.1 hugs the horizon.
          */
         public readonly float $cityGlowHeight = 0.25,
+        /**
+         * Shape of the stars; the defaults are the look without them. Any other value draws round point stars (placed
+         * anew, not the default field thinned out). $starSize is the diameter of a star against
+         * a default cell (about 0.29 degrees across; 0.1 .. 1), never thinner than about a pixel and dimmed instead.
+         */
+        public readonly float $starSize = 1.0,
+        /** Share of the default number of stars (0 = none, 1 = default, up to 4). */
+        public readonly float $starDensity = 1.0,
+        /** 0..1 - unequal brightness: 0 spreads it evenly, 1 gives many faint stars and few bright ones. */
+        public readonly float $starVariation = 0.0,
     ) {}
 
     /** Cloud drift distance the renderer applies (see $cloudOffset). */

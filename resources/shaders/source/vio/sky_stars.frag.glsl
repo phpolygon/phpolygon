@@ -90,6 +90,36 @@ float shootingStar(vec3 dir) {
     return exp(-dist / 0.0012) * h * (1.0 - t);
 }
 
+#ifdef PHPOLYGON_STAR_POINTS
+// SetSky::$starSize / $starDensity / $starVariation as x / y / z. A program of its own, used only when one of them
+// is set: round point stars instead of whole cells.
+uniform vec3 u_star_shape;
+
+// One layer of point stars: each face of a cube round the viewer is a grid of cells of equal angle, and a share of the
+// cells holds one star, kept off the cell's edges so it is never cut. x = the light of the cell's star at dir
+// (a Gaussian of radius sigma, radians), y = the star's rank 0..1 for its brightness.
+vec2 starPoint(vec3 dir, float cells, float share, float sigma) {
+    vec3 a = abs(dir);
+    vec3 axis, u, v;
+    if (a.x >= a.y && a.x >= a.z) {
+        axis = vec3(sign(dir.x), 0.0, 0.0); u = vec3(0.0, 0.0, 1.0); v = vec3(0.0, 1.0, 0.0);
+    } else if (a.y >= a.z) {
+        axis = vec3(0.0, sign(dir.y), 0.0); u = vec3(1.0, 0.0, 0.0); v = vec3(0.0, 0.0, 1.0);
+    } else {
+        axis = vec3(0.0, 0.0, sign(dir.z)); u = vec3(1.0, 0.0, 0.0); v = vec3(0.0, 1.0, 0.0);
+    }
+    vec2 g = atan(vec2(dot(dir, u), dot(dir, v)) / dot(dir, axis)) * 1.27323954;   // -1..1
+    vec2 cell = floor((g * 0.5 + 0.5) * cells);
+    vec3 key = vec3(cell, dot(axis, vec3(1.0, 2.0, 3.0)) + cells);
+    float n = hash31(key);
+    if (n <= 1.0 - share) return vec2(0.0);
+    vec2 jitter = vec2(hash31(key + 7.31), hash31(key + 13.77));
+    vec2 at = tan(((cell + 0.2 + 0.6 * jitter) / cells * 2.0 - 1.0) * 0.78539816);
+    float d = length(dir - normalize(axis + u * at.x + v * at.y)) / sigma;
+    return vec2(exp(-d * d), (n - (1.0 - share)) / share);
+}
+#endif // PHPOLYGON_STAR_POINTS
+
 // Aurora: curtains hanging in a layer high above, sampled at a few heights along
 // the view ray. A curtain follows a folded line across the layer (slow noise), is
 // thin across and long along, split into vertical rays, green at the foot and
@@ -122,6 +152,13 @@ void main() {
     float elevation = dir.y;
 
     vec3 add = vec3(0.0);
+#ifdef PHPOLYGON_STAR_POINTS
+    // The radius of a star, and at least about three quarters of a pixel (then dimmed), so it cannot flicker.
+    float starRadius = 0.0015 * u_star_shape.x;
+    float starSigma = max(starRadius, 0.75 * 0.7071 * length(fwidth(dir)));
+    // A point is sampled off its centre and covers fewer pixels than a cell: the gain keeps it as visible.
+    float starLight = 1.8 * starRadius / starSigma;
+#endif // PHPOLYGON_STAR_POINTS
     if (elevation > 0.0) {
         vec3 cell = floor(dir * 200.0);
         float n = hash31(cell);
@@ -132,16 +169,31 @@ void main() {
         // Many faint stars inside the band.
         vec3 fine = floor(dir * 420.0);
         float fn = hash31(fine + 17.0);
+#ifdef PHPOLYGON_STAR_POINTS
+        vec2 faint = starPoint(dir, 320.0, min(1.0, 0.06 * galaxyDensity * u_star_shape.y), starSigma);
+        float faintBright = 0.5 * mix(1.0, 0.3 + 1.4 * faint.y * faint.y * faint.y, u_star_shape.z);
+        add += vec3(faint.x * faintBright * starLight) * u_star_brightness * fadeSky;
+#else
         if (fn > 1.0 - 0.012 * galaxyDensity) {
             add += vec3(0.5) * u_star_brightness * fadeSky;
         }
+#endif // PHPOLYGON_STAR_POINTS
         add += vec3(1.0, 0.96, 0.9) * shootingStar(dir) * 1.6 * u_star_brightness * fadeSky;
         n *= 1.0;
+#ifdef PHPOLYGON_STAR_POINTS
+        if (u_high_fog < 0.9) {
+            vec2 star = starPoint(dir, 160.0, 0.012 * u_star_shape.y, starSigma);
+            // The rank is even over 0..1; variation turns that into many faint stars and few bright ones.
+            float bright = mix(star.y, 0.2 + 1.1 * pow(star.y, 5.0), u_star_shape.z);
+            add += vec3(star.x * bright * starLight) * u_star_brightness * smoothstep01(0.0, 0.15, elevation);
+        }
+#else
         if (n > 0.9975 && u_high_fog < 0.9) {
             float twinkle = (n - 0.9975) * 400.0;
             float fadeEdge = smoothstep01(0.0, 0.15, elevation); // atmospheric extinction
             add += vec3(twinkle) * u_star_brightness * fadeEdge;
         }
+#endif // PHPOLYGON_STAR_POINTS
     }
     add += aurora(dir);
     // Under HDR, linearise the additive contribution so the resolve ACES maps an
