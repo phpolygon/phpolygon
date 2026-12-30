@@ -920,6 +920,11 @@ without a definition the program is the v0.92.0 shader (the test pins its hash w
   and Vulkan on an Apple M5 (php-vio 2.35.0): repeat compiles 16-52 ms and 25-95 ms; a first compile on Metal took 1.1-1.6 s,
   one sample per case, so nothing to compare. Compile time is a D3D12 problem.
 
+**Shader tier cap** (`GraphicsSettingsManager::capShaderQuality($max, GpuClass, ?adapter)`, `ShaderQualityCapTest`): for a GPU
+that cannot take a tier at all. Every change through the manager (menu, presets, adaptive controller, calibration, `TourBenchmark`
+via its `maxShaderQuality` argument) is lowered to `$max`, a stored file is rewritten; a settings screen offers no tier above
+`maxShaderQuality()`. Not persisted, call it in every run from `onInit`.
+
 **Shader quality tier `Lite`** (`ShaderQuality::Lite`, `GraphicsSettings::$shaderQuality`; `VioShaderQualityLiteTest`, `benchmarks/shader-tier-lite.php`).
 A lit tier between `Full` and `Unlit`. It is the base program compiled as the variant `ProcModeShaderRegistry::LITE_VARIANT`
 (`PHPOLYGON_LITE`), not a shader override: instancing, the proc-mode ladder, the surface hook, MRT/motion twins and cut-outs keep working,

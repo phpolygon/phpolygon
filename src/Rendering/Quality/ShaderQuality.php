@@ -38,6 +38,21 @@ enum ShaderQuality: string
         };
     }
 
+    /** This tier, or $max when this one is more expensive. */
+    public function atMost(self $max): self
+    {
+        return $this->rank() > $max->rank() ? $max : $this;
+    }
+
+    private function rank(): int
+    {
+        return match ($this) {
+            self::Unlit => 0,
+            self::Lite => 1,
+            self::Full => 2,
+        };
+    }
+
     public function label(): string
     {
         return match ($this) {
