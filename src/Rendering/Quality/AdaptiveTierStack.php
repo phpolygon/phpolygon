@@ -254,7 +254,8 @@ final class AdaptiveTierStack
         return null;
     }
 
-    public static function upgrade(GraphicsSettings $current): ?GraphicsSettings
+    /** @param ShaderQuality $maxShaderQuality tiers above it are skipped (GraphicsSettingsManager::maxShaderQuality()) */
+    public static function upgrade(GraphicsSettings $current, ShaderQuality $maxShaderQuality = ShaderQuality::Full): ?GraphicsSettings
     {
         // Walk the same stack in reverse, picking the most-recently-degraded
         // setting first.
@@ -263,10 +264,10 @@ final class AdaptiveTierStack
             return $current->with(anisotropy: self::ANISOTROPY_LEVELS[$idx - 1]);
         }
 
-        if ($current->shaderQuality === ShaderQuality::Unlit) {
+        if ($current->shaderQuality === ShaderQuality::Unlit && $maxShaderQuality !== ShaderQuality::Unlit) {
             return $current->with(shaderQuality: ShaderQuality::Lite);
         }
-        if ($current->shaderQuality === ShaderQuality::Lite) {
+        if ($current->shaderQuality === ShaderQuality::Lite && $maxShaderQuality === ShaderQuality::Full) {
             return $current->with(shaderQuality: ShaderQuality::Full);
         }
 

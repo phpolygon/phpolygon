@@ -146,7 +146,7 @@ final class AdaptiveQualityController
 
     private function attemptUpgrade(GraphicsSettings $current, string $reason): void
     {
-        $next = AdaptiveTierStack::upgrade($current);
+        $next = AdaptiveTierStack::upgrade($current, $this->engine->graphics->maxShaderQuality());
         if ($next === null) {
             return;
         }

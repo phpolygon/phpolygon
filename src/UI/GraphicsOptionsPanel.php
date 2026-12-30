@@ -292,7 +292,11 @@ final class GraphicsOptionsPanel
         }
 
         // Shader quality
-        $shaders = [ShaderQuality::Full, ShaderQuality::Lite, ShaderQuality::Unlit];
+        $max = $manager->maxShaderQuality();
+        $shaders = array_values(array_filter(
+            [ShaderQuality::Full, ShaderQuality::Lite, ShaderQuality::Unlit],
+            static fn(ShaderQuality $q): bool => $q->atMost($max) === $q,
+        ));
         $shaderLabels = array_map(static fn(ShaderQuality $q): string => $q->label(), $shaders);
         $idx = array_search($s->shaderQuality, $shaders, true);
         if (!is_int($idx)) {
@@ -300,8 +304,9 @@ final class GraphicsOptionsPanel
         }
         $this->ui->label('Shader Quality');
         $newIdx = $this->ui->dropdown('graphics.shaderQuality', $shaderLabels, $idx, 0.0, 0);
-        if ($enabled && $newIdx !== $idx) {
-            $manager->update(static fn(GraphicsSettings $g): GraphicsSettings => $g->with(shaderQuality: $shaders[$newIdx]));
+        $picked = $shaders[$newIdx] ?? null;
+        if ($enabled && $newIdx !== $idx && $picked !== null) {
+            $manager->update(static fn(GraphicsSettings $g): GraphicsSettings => $g->with(shaderQuality: $picked));
         }
 
         // Mesh LOD

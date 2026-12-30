@@ -59,6 +59,7 @@ final class TourBenchmark
         private readonly float $headroom = 0.2,
         private readonly int $verifyStations = 3,
         private readonly int $maxUpgrades = 4,
+        private readonly ShaderQuality $maxShaderQuality = ShaderQuality::Full,
     ) {
         if ($stations === []) {
             throw new \InvalidArgumentException('A benchmark tour needs at least one station');
@@ -227,7 +228,7 @@ final class TourBenchmark
     {
         $worst = $this->stationMs === [] ? INF : max($this->stationMs);
         $next = $this->upgrades < $this->maxUpgrades && $worst <= $this->budgetMs() * (1.0 - $this->headroom)
-            ? AdaptiveTierStack::upgrade($this->settings)
+            ? AdaptiveTierStack::upgrade($this->settings, $this->maxShaderQuality)
             : null;
         if ($next === null) {
             $this->phase = self::DONE;
