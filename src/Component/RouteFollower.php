@@ -127,6 +127,17 @@ class RouteFollower extends AbstractComponent
     public bool $followSlope = false;
 
     /**
+     * Where the wheels touch the ground: offsets from the origin along the nose, metres (positive = in
+     * front). With two or more, the body rests on the route's profile at exactly those places, whatever
+     * {@see $followSlope} says: pitched along the line from the rearmost to the foremost contact and lifted so
+     * that no contact ever sinks below the route (a middle axle on a bump carries the body). Empty = off.
+     *
+     * @var list<float>
+     */
+    #[Property]
+    public array $wheelContacts = [];
+
+    /**
      * Fastest turn about the vertical axis in radians per second; 0 (default) = the heading snaps to the
      * route's direction at every vertex, as it always did. Above 0 the heading eases toward the route's
      * direction at most this fast (constant rate, shortest way round), so a cart takes a corner
