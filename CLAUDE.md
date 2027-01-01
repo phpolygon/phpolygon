@@ -127,6 +127,7 @@ this table existed in the tree when the index was written; keep a row correct wh
 |---|---|---|---|
 | roller shutter, gate, portcullis, door, Rolltor, Tor, Fallgitter, Tür | `Component\RollerShutter`, `System\RollerShutterSystem`, `Geometry\RollerShutterMesh`, `Prefab\Door\DoorBuilder`, `Prefab\Door\RollerShutterBuilder`, `Prefab\Door\PortcullisBuilder` | "Roller shutter gates"; "Portcullis" | `RollerShutterSystemTest`, `RollerShutterBuilderTest`, `DoorBuilderTest` |
 | signals, machine motion, switch, spin, Signale, Maschine | `Component\Signals`, `Component\SignalTrack`, `Component\SignalSwitch`, `Component\SignalSpin`, `System\SignalMotionSystem`, `Motion\SignalSource` | "Signal motion" | `SignalMotionSystemTest`, `SignalWiringTest` |
+| standing vehicle, world moves past, passing scenery, endless tunnel, train ride, lift ride, segment ring, treadmill, vorbeiziehende Strecke, Fahrt, Bahnfahrt, Tunnel | `Motion\PassingTrack`, `Motion\PassingView`, `Motion\PassingFrame`, `Motion\SegmentRing`, `Motion\RingSlot` | "Passing track" | `PassingTrackTest`, `SegmentRingTest` |
 | staged scene, progress-driven world change, repair stages, Baufortschritt, Stufen | `Component\StagedPart`, `Component\StagedMover`, `Component\StagedDemonstration`, `System\StagedSceneSystem`, `Staging\StagedDriver` | "Staged scenes" | `StagedSceneSystemTest`, `StagedSceneDataTest` |
 | progress board, sign with a bar, Fortschrittstafel | `Component\ProgressBoard`, `System\ProgressBoardSystem`, `Prefab\ProgressBoardPrefab` | "Progress board" | `ProgressBoardSystemTest` |
 | crane, slot stack, stacking, cargo, Kran, Stapel, Fracht | `Component\Crane`, `System\CraneSystem`, `Component\SlotStack`, `System\SlotStackSystem`, `Transport\CargoOrder` | "Overhead cranes"; "Stacks of equal things" | `CraneSystemTest` |
@@ -165,6 +166,7 @@ this table existed in the tree when the index was written; keep a row correct wh
 | 2D rendering, sprites, fonts, text, Schrift, Sprite | `Rendering\VioRenderer2D`, `Rendering\Renderer2DInterface`, `Rendering\SpriteSheet`, `Rendering\Text\FontChain`, `Rendering\Text\TextRasterizer`, `Rendering\Text\FontVerticalMetrics`, `Rendering\Effect2D\Effect2DRegistry` | "VioRenderer2D" | `Effect2DRegistryTest`, `FontVerticalMetricsTest` |
 | cameras, orbit, fly-through, cinematic, isometric, follow, Kamera, Kamerafahrt | `Camera\OrbitCamera`, `Camera\CameraFlight`, `Camera\CameraFlightChain`, `Camera\GroundCamera`, `Component\Camera3DComponent`, `Component\FollowCamera`, `Component\IsometricCamera` | "Camera flights"; "Orbit camera" | `OrbitCameraTest`, `CameraFlightTest`, `CameraFlightChainTest` |
 | timeline, beats, spoken line schedule, Zeitleiste | `Timeline\Beat`, `Timeline\BeatSchedule` | "Beat schedule" | `BeatScheduleTest` |
+| subtitles, captions, closed captions, spoken line on screen, Untertitel | `Timeline\SubtitleCue`, `Timeline\SubtitleTrack`, `UI\SubtitleBox` | "Subtitles" | `SubtitleTrackTest`, `SubtitleBoxTest` |
 
 ### UI, input, text
 
@@ -3103,6 +3105,48 @@ start, len, local, p), `start/length/end($id)`, `groupStart($group)`, `beatOfKey
 (key => start of the line), `total()`. The game supplies the real clip lengths per language. Tests:
 `tests/Timeline/BeatScheduleTest.php`.
 
+### Subtitles (`Timeline\SubtitleTrack` + `UI\SubtitleBox`)
+
+`SubtitleTrack` says which line belongs to a moment, `SubtitleBox` draws it; both take time from the game (no
+clock of their own) and neither knows a language.
+
+```php
+$track = SubtitleTrack::fromSchedule($schedule, $clipSecondsOfThisLanguage);   // or new SubtitleTrack([new SubtitleCue($key, $start, $seconds)])
+$cue = $track->at($seconds);                                                   // null between lines
+if ($cue !== null) {
+    $box->draw($renderer, $locale->get($cue->key), 0, 0, $width, $height, $cue->progress($seconds), $ui->textScale());
+}
+```
+
+- `fromSchedule()`: a line starts at its voice cue and lasts as long as the clip passed here, which may be shorter
+  than what the schedule was built from (one shared timeline for several languages). Without a known length, as
+  with no voice files, it stays until its beat ends.
+- `SubtitleBox`: bottom centre of the area, wrapped (`WrappedText`), on a background, in the renderer's units. More
+  lines than `maxLines` (2) become pages, each shown for its share of the characters (`progress`). Only the font
+  follows `TextScale` ; width, margin and padding stay. Changes no renderer state and uses the font that is set.
+- The engine has no "subtitles on" setting: a game decides whether to draw.
+
+### Passing track (`Motion\PassingTrack` + `Motion\SegmentRing`)
+
+A ride in which the vehicle stands still and the world passes it: the player walks and looks around as on any
+floor, which nothing in the engine could offer on a floor that moves.
+
+```php
+$track = new PassingTrack(new Polyline($points), frame: PassingFrame::Heading, wheelbase: 4.0) ; $ring  = new SegmentRing(count: 12, segmentLength: 8.0, behind: 24.0, from: 0.0, to: $track->length()) ; $view = $track->at($travelled) ; // per frame
+foreach ($ring->slots($travelled) as $slot) {         // pooled pieces, modelled from their origin along +Z
+    [$position, $rotation] = $track->piece($slot->distance, 8.0) ; // write $view->point($position) and $view->turn($rotation) to the piece of $slot->slot ; hide if !$slot->visible
+}
+```
+
+- The path is what the vehicle travels, authored where things stand at `restAt` (default: its end). At that
+  distance the view is the identity, so the scenery ends up exactly where it was built.
+- `PassingFrame`: `Heading` (default) turns the world with the path and keeps the vehicle level, also on a slope ; `Fixed` only slides ; `Full` also takes the slope out. `wheelbase` 0 turns at once at each corner of the path.
+- Beyond either end the path runs on straight ; the ring hides pieces outside `from`..`to`.
+- Buildings that stand once (a station) are not ring pieces: pass their authored position and rotation through the
+  same view, or put them under one parent and move that.
+- A slot keeps its stretch until it jumps a full ring (`RingSlot::$index` changes). The jump is a teleport: keep
+  it out of sight (`count`, `behind`), a renderer with motion vectors sees one frame of fast motion.
+- Colliders are not part of this: the vehicle's own stay put, the passing scenery has none.
 ### Orbit camera — free view around a target (`PHPolygon\Camera`)
 
 The same shape as the flights: pure, headless-testable classes, the game owns the camera and pushes
