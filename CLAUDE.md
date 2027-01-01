@@ -112,6 +112,7 @@ this table existed in the tree when the index was written; keep a row correct wh
 | Keywords | Code | Section | Tests |
 |---|---|---|---|
 | terrain, heightmap, coast, scatter, Gelände, Höhenkarte, Küste, Streuung | `Terrain\HeightmapData`, `Terrain\TerrainMeshBuilder`, `Terrain\TerrainScatterGenerator`, `Terrain\ScatterRules`, `Terrain\CoastField`, `Terrain\CoastTexture`, `Component\Terrain`, `Component\TerrainScatter` | "VioRenderer3D scene passes" > Water building blocks | `HeightmapDataTest`, `TerrainMeshBuilderTest`, `CoastFieldTest`, `TerrainScatterGeneratorTest` |
+| world map, GeoJSON, coastline, country outlines, longitude latitude, map projection, Lambert, equirectangular, Weltkarte, Landkarte, Küstenlinie, Kartenprojektion, Länge Breite | `Geo\GeoJson`, `Geo\GeoFeature`, `Geo\GeoBounds`, `Geo\Projection`, `Geo\EquirectangularProjection`, `Geo\LambertConformalConicProjection`, `Geo\PolygonRaster` | "Geographic data and map projections" | `GeoJsonTest`, `ProjectionTest`, `PolygonRasterTest` |
 | heightfield ground, zones, holes, flat blocks, Höhenfeld | `Geometry\HeightfieldGround`, `Geometry\HeightfieldGrid`, `Geometry\HeightfieldZones`, `Geometry\HeightfieldHole`, `Component\HeightmapCollider3D` | "Procedural geometry" | `HeightfieldGroundTest`, `HeightfieldZoneBorderTest` |
 | vegetation, plants, trees, bushes, grass, palm, forest, Vegetation, Pflanzen, Bäume, Gras, Wald | `Vegetation\PlantSpec`, `Vegetation\PlantVariant`, `Vegetation\PlantGenerator`, `Vegetation\PlantLibrary`, `Vegetation\PlantPlacement`, `Vegetation\GrassCellBuilder`, `Component\GrassField`, `System\GrassSystem`, `Prefab\PalmTree` | "Vegetation"; "Grass blades" | `PlantGeneratorTest`, `PlantPlacementTest`, `GrassSystemTest`, `PalmTreeTest` |
 | foliage instances, wind sway, Laub, Wind | `Component\FoliageInstances`, `System\FoliageInstanceSystem`, `Component\PalmSway`, `Component\Wind`, `System\WindSystem` | "Wind from rain and snow" | `FoliageInstanceSystemTest` |
@@ -225,6 +226,15 @@ this table existed in the tree when the index was written; keep a row correct wh
 | events, event dispatcher, scene lifecycle events, Ereignisse | `Event\EventDispatcher`, `Event\SceneLoaded`, `Event\EntitySpawned`, `Event\EntityDestroyed`, `Event\RouteStopReached`, `Event\TransportDelivered` | no section | `EventsTest` |
 
 ---
+
+## Geographic data and map projections
+
+`PHPolygon\Geo` turns real map data into geometry a game can draw. `GeoJson::features()` reads a document into
+`GeoFeature`s (positions `[longitude, latitude]` in degrees), `GeoBounds::clip()` cuts rings to the region of
+interest before projecting, a `Projection` (`EquirectangularProjection`, `LambertConformalConicProjection`) maps
+degrees to metres (x east, y north), and `PolygonRaster::coverage()` fills projected rings into a node grid with the
+even-odd rule, so a land/sea contour can be cut at 0.5. All of it is pure and runs inside a worker. The engine
+ships no map data; a game brings its own files and their licence notice.
 
 ## Boundary to php-vio – the engine is the source of truth
 
