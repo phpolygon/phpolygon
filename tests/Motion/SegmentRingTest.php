@@ -5,6 +5,9 @@ declare(strict_types=1);
 namespace PHPolygon\Tests\Motion;
 
 use InvalidArgumentException;
+use PHPolygon\Math\Polyline;
+use PHPolygon\Math\Vec3;
+use PHPolygon\Motion\PassingTrack;
 use PHPolygon\Motion\RingSlot;
 use PHPolygon\Motion\SegmentRing;
 use PHPUnit\Framework\TestCase;
@@ -67,6 +70,55 @@ final class SegmentRingTest extends TestCase
         self::assertSame([0, 1, 2], $visible(0.0));
         self::assertSame([1, 2], $visible(25.0));
         self::assertSame([], $visible(80.0));
+    }
+
+    public function testAFittedRingCoversAnyStretchFromEndToEnd(): void
+    {
+        $ring = SegmentRing::fitted(count: 12, longestSegment: 8.0, behind: 16.0, from: 3.0, to: 53.6);
+
+        self::assertEqualsWithDelta(50.6 / 7.0, $ring->segmentLength(), 1e-9);
+        $shown = array_values(array_filter($ring->slots(53.6), static fn (RingSlot $s): bool => $s->visible));
+        $ends = array_map(static fn (RingSlot $s): float => $s->distance + $ring->segmentLength(), $shown);
+        self::assertEqualsWithDelta(53.6, max($ends), 1e-9, 'no gap before the destination');
+        $atStart = array_filter($ring->slots(3.0), static fn (RingSlot $s): bool => $s->visible);
+        self::assertEqualsWithDelta(3.0, min(array_map(static fn (RingSlot $s): float => $s->distance, $atStart)), 1e-9);
+    }
+
+    public function testRingAndTrackTogetherBuildAJoinedTunnel(): void
+    {
+        $track = new PassingTrack(new Polyline([0.0, 0.0, 0.0, 0.0, 6.0, 30.0, 0.0, 6.0, 50.0]), wheelbase: 4.0);
+        $ring = SegmentRing::fitted(count: 12, longestSegment: 8.0, behind: 24.0, from: 0.0, to: $track->length());
+        $length = $ring->segmentLength();
+
+        foreach ([0.0, 17.3, 30.5, $track->length()] as $travelled) {
+            $view = $track->at($travelled);
+            $shown = [];
+            foreach ($ring->slots($travelled) as $slot) {
+                if ($slot->visible) {
+                    [$position, $rotation] = $track->piece($slot->distance, $length);
+                    $shown[$slot->index] = [$view->point($position), $view->turn($rotation), $position];
+                }
+            }
+            ksort($shown);
+            $previous = null;
+            foreach ($shown as [$position, $rotation]) {
+                if ($previous !== null) {
+                    $end = $previous[1]->rotateVec3(new Vec3(0.0, 0.0, $length));
+                    $gap = new Vec3(
+                        $previous[0]->x + $end->x - $position->x,
+                        $previous[0]->y + $end->y - $position->y,
+                        $previous[0]->z + $end->z - $position->z,
+                    );
+                    self::assertLessThan(0.05, $gap->length(), "pieces meet at {$travelled}");
+                }
+                $previous = [$position, $rotation];
+            }
+            if ($travelled === $track->length()) {
+                foreach ($shown as [$position, , $authored]) {
+                    self::assertEqualsWithDelta([$authored->x, $authored->y, $authored->z], [$position->x, $position->y, $position->z], 1e-9);
+                }
+            }
+        }
     }
 
     public function testRejectsAnUnusableRing(): void

@@ -11,6 +11,10 @@ use InvalidArgumentException;
  * travels. Pure arithmetic on the distance, without history, so a jump in distance is as good as a step.
  * Place each piece with {@see PassingTrack::piece()} and show it through {@see PassingTrack::at()}.
  *
+ * The pieces are counted from `from` (else from the start of the path). One that reaches past `from` or
+ * `to` is hidden, so a stretch that is no multiple of the piece length ends in a gap: {@see fitted()}
+ * chooses a length that has none.
+ *
  * Choose `count` and `behind` so that a piece jumps only out of sight: the jump is a teleport, and a
  * renderer with motion vectors sees it as one frame of very fast motion.
  */
@@ -33,14 +37,34 @@ final class SegmentRing
         }
     }
 
+    /**
+     * A ring whose pieces cover `$from`..`$to` from end to end: the longest length up to `$longestSegment`
+     * that divides the stretch evenly. Model the pieces with {@see segmentLength()}.
+     */
+    public static function fitted(int $count, float $longestSegment, float $behind, float $from, float $to): self
+    {
+        if ($longestSegment <= 0.0 || $to <= $from) {
+            throw new InvalidArgumentException('SegmentRing needs a length > 0 and a stretch from..to.');
+        }
+        $pieces = (int) ceil(($to - $from) / $longestSegment - 1e-9);
+
+        return new self($count, ($to - $from) / max(1, $pieces), $behind, $from, $to);
+    }
+
+    public function segmentLength(): float
+    {
+        return $this->segmentLength;
+    }
+
     /** @return list<RingSlot> one per pooled piece, in slot order */
     public function slots(float $travelled): array
     {
-        $first = (int) floor(($travelled - $this->behind) / $this->segmentLength);
+        $origin = $this->from ?? 0.0;
+        $first = (int) floor(($travelled - $this->behind - $origin) / $this->segmentLength);
         $slots = [];
         for ($slot = 0; $slot < $this->count; $slot++) {
             $index = $first + ((($slot - $first) % $this->count) + $this->count) % $this->count;
-            $distance = $index * $this->segmentLength;
+            $distance = $origin + $index * $this->segmentLength;
             $visible = ($this->from === null || $distance >= $this->from - 1e-9)
                 && ($this->to === null || $distance + $this->segmentLength <= $this->to + 1e-9);
             $slots[] = new RingSlot($slot, $index, $distance, $visible);

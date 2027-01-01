@@ -3123,30 +3123,40 @@ if ($cue !== null) {
   with no voice files, it stays until its beat ends.
 - `SubtitleBox`: bottom centre of the area, wrapped (`WrappedText`), on a background, in the renderer's units. More
   lines than `maxLines` (2) become pages, each shown for its share of the characters (`progress`). Only the font
-  follows `TextScale` ; width, margin and padding stay. Changes no renderer state and uses the font that is set.
+  follows `TextScale`; width, margin and padding stay. Changes no renderer state and uses the font that is set.
 - The engine has no "subtitles on" setting: a game decides whether to draw.
 
 ### Passing track (`Motion\PassingTrack` + `Motion\SegmentRing`)
 
 A ride in which the vehicle stands still and the world passes it: the player walks and looks around as on any
-floor, which nothing in the engine could offer on a floor that moves.
+floor, and no floor that moves or carries a character is needed.
 
 ```php
-$track = new PassingTrack(new Polyline($points), frame: PassingFrame::Heading, wheelbase: 4.0) ; $ring  = new SegmentRing(count: 12, segmentLength: 8.0, behind: 24.0, from: 0.0, to: $track->length()) ; $view = $track->at($travelled) ; // per frame
+$track = new PassingTrack(new Polyline($points), frame: PassingFrame::Heading, wheelbase: 4.0);
+$ring  = SegmentRing::fitted(count: 12, longestSegment: 8.0, behind: 24.0, from: 0.0, to: $track->length());
+
+$view = $track->at($travelled);                       // per frame
 foreach ($ring->slots($travelled) as $slot) {         // pooled pieces, modelled from their origin along +Z
-    [$position, $rotation] = $track->piece($slot->distance, 8.0) ; // write $view->point($position) and $view->turn($rotation) to the piece of $slot->slot ; hide if !$slot->visible
+    [$position, $rotation] = $track->piece($slot->distance, $ring->segmentLength());
+    // write $view->point($position) and $view->turn($rotation) to the piece of $slot->slot; hide if !$slot->visible
 }
 ```
 
 - The path is what the vehicle travels, authored where things stand at `restAt` (default: its end). At that
   distance the view is the identity, so the scenery ends up exactly where it was built.
-- `PassingFrame`: `Heading` (default) turns the world with the path and keeps the vehicle level, also on a slope ; `Fixed` only slides ; `Full` also takes the slope out. `wheelbase` 0 turns at once at each corner of the path.
-- Beyond either end the path runs on straight ; the ring hides pieces outside `from`..`to`.
+- `PassingFrame`: `Heading` (default) turns the world with the path and keeps the vehicle level, also on a slope;
+  `Fixed` only slides; `Full` also takes the slope out. `wheelbase` 0 turns at once at each corner of the path.
+- Beyond either end the path runs on straight; the ring hides pieces outside `from`..`to`. Pieces are counted from
+  `from`, and one that reaches past `to` is hidden: use `SegmentRing::fitted()`, or a length that divides the
+  stretch.
+- Not `SignalTrack` with `TrackEnd::Loop`: that moves items along a path in time, as world state. Here everything is
+  a function of one distance, moves against the vehicle and comes to rest exactly where it was authored.
 - Buildings that stand once (a station) are not ring pieces: pass their authored position and rotation through the
   same view, or put them under one parent and move that.
 - A slot keeps its stretch until it jumps a full ring (`RingSlot::$index` changes). The jump is a teleport: keep
   it out of sight (`count`, `behind`), a renderer with motion vectors sees one frame of fast motion.
 - Colliders are not part of this: the vehicle's own stay put, the passing scenery has none.
+
 ### Orbit camera — free view around a target (`PHPolygon\Camera`)
 
 The same shape as the flights: pure, headless-testable classes, the game owns the camera and pushes
