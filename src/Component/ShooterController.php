@@ -55,7 +55,27 @@ class ShooterController extends AbstractComponent
     #[Property]
     public float $eyeHeight;
 
+    /** Speed while sprinting, times {@see $moveSpeed}; 1 = no sprint. Intent driven, first-person mode. */
+    #[Property]
+    public float $sprintFactor;
+
+    /** Upward speed of a jump in metres per second, on a {@see CharacterController3D}; 0 = no jump. */
+    #[Property]
+    public float $jumpSpeed;
+
     // --- runtime state ---
+
+    /** Whether the last tick ran. */
+    #[Hidden]
+    public bool $sprinting = false;
+
+    /** Jumps so far: a view watches it to react to each one. */
+    #[Hidden]
+    public int $jumps = 0;
+
+    /** The jump key was already down in the last tick. */
+    #[Hidden]
+    public bool $jumpHeld = false;
 
     #[Hidden]
     public float $yaw = 0.0;
@@ -70,6 +90,8 @@ class ShooterController extends AbstractComponent
         ?Vec3 $boundsMax = null,
         float $sensitivity = 0.002,
         float $eyeHeight = 1.6,
+        float $sprintFactor = 1.0,
+        float $jumpSpeed = 0.0,
     ) {
         $this->mode = $mode;
         $this->moveSpeed = $moveSpeed;
@@ -77,5 +99,7 @@ class ShooterController extends AbstractComponent
         $this->boundsMax = $boundsMax ?? new Vec3(14.0, 13.0, 0.0);
         $this->sensitivity = $sensitivity;
         $this->eyeHeight = $eyeHeight;
+        $this->sprintFactor = $sprintFactor;
+        $this->jumpSpeed = $jumpSpeed;
     }
 }

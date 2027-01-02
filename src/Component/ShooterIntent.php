@@ -48,6 +48,14 @@ class ShooterIntent extends AbstractComponent
     #[Property]
     public bool $reload;
 
+    /** Whether the jump key is held; one press is one jump ({@see ShooterController::$jumpSpeed}). */
+    #[Property]
+    public bool $jump;
+
+    /** Whether the owner wants to run ({@see ShooterController::$sprintFactor}). */
+    #[Property]
+    public bool $sprint;
+
     public function __construct(
         float $moveRight = 0.0,
         float $moveForward = 0.0,
@@ -56,6 +64,8 @@ class ShooterIntent extends AbstractComponent
         bool $fire = false,
         bool $clearMalfunction = false,
         bool $reload = false,
+        bool $jump = false,
+        bool $sprint = false,
     ) {
         $this->moveRight = $moveRight;
         $this->moveForward = $moveForward;
@@ -64,5 +74,7 @@ class ShooterIntent extends AbstractComponent
         $this->fire = $fire;
         $this->clearMalfunction = $clearMalfunction;
         $this->reload = $reload;
+        $this->jump = $jump;
+        $this->sprint = $sprint;
     }
 }
