@@ -5,16 +5,19 @@ declare(strict_types=1);
 namespace PHPolygon\System;
 
 use PHPolygon\Component\Camera3DComponent;
+use PHPolygon\Component\CharacterController3D;
 use PHPolygon\Component\ShooterController;
 use PHPolygon\Component\ShooterGameState;
 use PHPolygon\Component\ShooterIntent;
 use PHPolygon\Component\ShooterMovement;
+use PHPolygon\Component\ShooterStamina;
 use PHPolygon\Component\ShooterStatus;
 use PHPolygon\Component\Transform3D;
 use PHPolygon\Component\Weapon;
 use PHPolygon\Component\WeaponMagazine;
 use PHPolygon\Component\WeaponReliability;
 use PHPolygon\ECS\AbstractSystem;
+use PHPolygon\ECS\Entity;
 use PHPolygon\ECS\World;
 use PHPolygon\Math\Quaternion;
 use PHPolygon\Math\Vec3;
@@ -61,6 +64,7 @@ class ShooterControllerSystem extends AbstractSystem
             $weapon = $entity->tryGet(Weapon::class);
 
             if ($frozen) {
+                $sc->sprinting = false;
                 if ($weapon !== null) {
                     $weapon->firing = false;
                 }
@@ -75,7 +79,8 @@ class ShooterControllerSystem extends AbstractSystem
             if ($intent !== null) {
                 $sc->yaw = $intent->yaw;
                 $sc->pitch = $intent->pitch;
-                $aim = $this->walk($sc, $tf, $entity->tryGet(Camera3DComponent::class), $intent->moveRight, $intent->moveForward);
+                $factor = $this->exert($entity, $sc, $intent);
+                $aim = $this->walk($sc, $tf, $entity->tryGet(Camera3DComponent::class), $intent->moveRight, $intent->moveForward, $factor);
                 $reliability = $entity->tryGet(WeaponReliability::class);
                 if ($reliability !== null && $intent->clearMalfunction) {
                     $reliability->clearRequested = true;
@@ -141,8 +146,46 @@ class ShooterControllerSystem extends AbstractSystem
         return $this->walk($sc, $tf, $cam, $mx2, $mz);
     }
 
+    /**
+     * Sprint, jump and stamina of one intent tick.
+     *
+     * @return float what the walking speed is multiplied with
+     */
+    private function exert(Entity $entity, ShooterController $sc, ShooterIntent $intent): float
+    {
+        $body = $entity->tryGet(CharacterController3D::class);
+        $stamina = $entity->tryGet(ShooterStamina::class);
+        $busy = $intent->fire || $intent->reload || $intent->clearMalfunction
+            || $entity->tryGet(WeaponMagazine::class)?->isReloading() === true;
+        $sc->sprinting = $sc->sprintFactor > 1.0 && $intent->sprint && $intent->moveForward > 0.0 && !$busy
+            && ($stamina === null || !$stamina->exhausted)
+            // A run starts on the ground; in the air it only carries on.
+            && ($sc->sprinting || $body === null || $body->isGrounded);
+
+        $jumped = false;
+        if ($intent->jump && !$sc->jumpHeld && $sc->jumpSpeed > 0.0 && $body !== null && $body->isGrounded
+            && ($stamina === null || $stamina->value >= $stamina->jumpCost)) {
+            $body->velocity = new Vec3($body->velocity->x, $sc->jumpSpeed, $body->velocity->z);
+            $body->isGrounded = false;
+            $sc->jumps++;
+            $jumped = true;
+        }
+        $sc->jumpHeld = $intent->jump;
+
+        if ($stamina !== null) {
+            $effort = ($sc->sprinting ? $stamina->drainPerTick : 0.0) + ($jumped ? $stamina->jumpCost : 0.0);
+            if ($effort > 0.0) {
+                $stamina->spend($effort);
+            } else {
+                $stamina->rest();
+            }
+        }
+
+        return $sc->sprinting ? $sc->sprintFactor : 1.0;
+    }
+
     /** Apply the controller's view angles and walk on the ground plane; returns the aim. */
-    private function walk(ShooterController $sc, Transform3D $tf, ?Camera3DComponent $cam, float $right, float $ahead): Vec3
+    private function walk(ShooterController $sc, Transform3D $tf, ?Camera3DComponent $cam, float $right, float $ahead, float $factor = 1.0): Vec3
     {
         $limit = M_PI / 2 * 0.95;
         $sc->pitch = max(-$limit, min($limit, $sc->pitch));
@@ -162,7 +205,7 @@ class ShooterControllerSystem extends AbstractSystem
         $len = sqrt($vx * $vx + $vz * $vz);
         if ($len > 1e-6) {
             // Never faster than moveSpeed; a half-pushed stick still walks slower.
-            $scale = $sc->moveSpeed / max(1.0, $len);
+            $scale = $sc->moveSpeed * $factor / max(1.0, $len);
             $vx *= $scale;
             $vz *= $scale;
             $p = $tf->position;
