@@ -46,7 +46,7 @@ for name in CI GITHUB_ACTIONS; do
 done
 
 echo "== parallel run ($processes processes, without groups gpu, timing, $exclude)"
-php -d memory_limit=-1 vendor/bin/paratest --processes="$processes" --passthru-php="-d memory_limit=-1" \
+php -d memory_limit=-1 vendor/bin/pest --parallel --processes="$processes" --passthru-php="-d memory_limit=-1" \
     --no-progress --exclude-group gpu --exclude-group timing "${exclude_args[@]}" "${filter_args[@]}"
 parallel=$?
 
@@ -106,7 +106,7 @@ if [ "${NO_GPU:-0}" != "1" ]; then
         fi
         began=$SECONDS
         echo "== gpu run on $which ($workers processes, group gpu without timing)"
-        php -d memory_limit=-1 vendor/bin/paratest --processes="$workers" --passthru-php="-d memory_limit=-1" \
+        php -d memory_limit=-1 vendor/bin/pest --parallel --processes="$workers" --passthru-php="-d memory_limit=-1" \
             --no-progress --group gpu --exclude-group timing "${exclude_args[@]}" "${filter_args[@]}"
         exit_code=$?
         if [ -n "$lock" ]; then
@@ -121,7 +121,7 @@ if [ "${NO_GPU:-0}" != "1" ]; then
 fi
 
 echo "== serial run (group timing)"
-php -d memory_limit=-1 vendor/bin/phpunit --group timing "${exclude_args[@]}" "${filter_args[@]}"
+php -d memory_limit=-1 vendor/bin/pest --group timing "${exclude_args[@]}" "${filter_args[@]}"
 serial=$?
 
 if [ -n "$gpu_note" ]; then

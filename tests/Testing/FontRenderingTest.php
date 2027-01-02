@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace PHPolygon\Tests\Testing;
 
+use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 use PHPolygon\Rendering\Color;
 use PHPolygon\Testing\GdRenderer2D;
@@ -15,8 +16,8 @@ use PHPolygon\Testing\VisualTestCase;
  * Because FreeType rendering can differ between OS versions,
  * these tests use platform-suffixed snapshots.
  *
- * @group font-vrt
  */
+#[Group('font-vrt')]
 class FontRenderingTest extends TestCase
 {
     use VisualTestCase;

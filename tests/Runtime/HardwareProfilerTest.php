@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace PHPolygon\Tests\Runtime;
 
+use PHPUnit\Framework\Attributes\RequiresOperatingSystemFamily;
 use PHPUnit\Framework\TestCase;
 use PHPolygon\Runtime\HardwareProfiler;
 use PHPolygon\Runtime\SysctlProvider;
@@ -20,9 +21,7 @@ final class HardwareProfilerTest extends TestCase
         $this->assertSame(ThermalProfile::Unknown, $profile->thermalProfile);
     }
 
-    /**
-     * @requires OSFAMILY Darwin
-     */
+    #[RequiresOperatingSystemFamily('Darwin')]
     public function testDetectsI9_9980HKAs2018_15inch(): void
     {
         $profiler = new HardwareProfiler(new StubSysctlProvider([
@@ -34,9 +33,7 @@ final class HardwareProfilerTest extends TestCase
         $this->assertSame(50.0, $profile->targetFpsCeiling());
     }
 
-    /**
-     * @requires OSFAMILY Darwin
-     */
+    #[RequiresOperatingSystemFamily('Darwin')]
     public function testDetectsI9_8950HKAs2018_15inch(): void
     {
         $profiler = new HardwareProfiler(new StubSysctlProvider([
@@ -47,9 +44,7 @@ final class HardwareProfilerTest extends TestCase
         $this->assertSame(50.0, $profile->targetFpsCeiling());
     }
 
-    /**
-     * @requires OSFAMILY Darwin
-     */
+    #[RequiresOperatingSystemFamily('Darwin')]
     public function testDetectsI9_9880HAs2019_15inch(): void
     {
         $profiler = new HardwareProfiler(new StubSysctlProvider([
@@ -60,9 +55,7 @@ final class HardwareProfilerTest extends TestCase
         $this->assertSame(50.0, $profile->targetFpsCeiling());
     }
 
-    /**
-     * @requires OSFAMILY Darwin
-     */
+    #[RequiresOperatingSystemFamily('Darwin')]
     public function testDetectsGenericI9(): void
     {
         $profiler = new HardwareProfiler(new StubSysctlProvider([
@@ -73,9 +66,7 @@ final class HardwareProfilerTest extends TestCase
         $this->assertSame(60.0, $profile->targetFpsCeiling());
     }
 
-    /**
-     * @requires OSFAMILY Darwin
-     */
+    #[RequiresOperatingSystemFamily('Darwin')]
     public function testDetectsAppleSiliconAsNoCeiling(): void
     {
         $profiler = new HardwareProfiler(new StubSysctlProvider([
@@ -87,9 +78,7 @@ final class HardwareProfilerTest extends TestCase
         $this->assertNull($profile->targetFpsCeiling());
     }
 
-    /**
-     * @requires OSFAMILY Darwin
-     */
+    #[RequiresOperatingSystemFamily('Darwin')]
     public function testDetectsRegularIntelAsNoCeiling(): void
     {
         $profiler = new HardwareProfiler(new StubSysctlProvider([
@@ -100,9 +89,7 @@ final class HardwareProfilerTest extends TestCase
         $this->assertNull($profile->targetFpsCeiling());
     }
 
-    /**
-     * @requires OSFAMILY Darwin
-     */
+    #[RequiresOperatingSystemFamily('Darwin')]
     public function testEmptyBrandStringFallsBackToUnknown(): void
     {
         $profiler = new HardwareProfiler(new StubSysctlProvider([]));
