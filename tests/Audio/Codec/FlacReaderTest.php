@@ -132,16 +132,16 @@ final class FlacReaderTest extends TestCase
         self::assertSame(WavReader::read(self::FIXTURES . '/mono16_44k.wav'), $mono);
     }
 
-    /** @return iterable<string, array{int, int, string}> */
+    /** @return iterable<string, array{int, int}> */
     public static function sampleSizes(): iterable
     {
         // bits, frame header sample size code (0 = from STREAMINFO)
-        yield '8 bit' => [8, 1, 'c*'];
-        yield '12 bit' => [12, 2, 'v*'];
-        yield '16 bit from STREAMINFO' => [16, 0, 'v*'];
-        yield '20 bit' => [20, 5, ''];
-        yield '24 bit' => [24, 6, ''];
-        yield '32 bit' => [32, 7, 'V*'];
+        yield '8 bit' => [8, 1];
+        yield '12 bit' => [12, 2];
+        yield '16 bit from STREAMINFO' => [16, 0];
+        yield '20 bit' => [20, 5];
+        yield '24 bit' => [24, 6];
+        yield '32 bit' => [32, 7];
     }
 
     #[DataProvider('sampleSizes')]
