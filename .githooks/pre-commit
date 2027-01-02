@@ -8,7 +8,7 @@
 # Runs in order:
 #   1. Shader validation (cheap; only if staged shader or renderer files changed)
 #   2. PHPStan
-#   3. PHPUnit (unit + integration; VRT excluded)
+#   3. Pest (unit + integration; VRT excluded)
 
 set -euo pipefail
 
@@ -36,8 +36,8 @@ if [ -x vendor/bin/phpstan ]; then
     echo ""
 fi
 
-if [ -x vendor/bin/phpunit ]; then
-    echo "PHPUnit..."
-    vendor/bin/phpunit --no-coverage --exclude-group font-vrt
-    echo "PHPUnit passed"
+if [ -x vendor/bin/pest ]; then
+    echo "Pest..."
+    vendor/bin/pest --no-coverage --exclude-group font-vrt
+    echo "Pest passed"
 fi

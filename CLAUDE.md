@@ -7686,16 +7686,16 @@ class MyGameTest extends TestCase {
 
 3D scene tests inspect the `RenderCommandList` from `NullRenderer3D` rather
 than pixel-comparing (no GPU in CI). Update snapshots with
-`PHPOLYGON_UPDATE_SNAPSHOTS=1 vendor/bin/phpunit`.
+`PHPOLYGON_UPDATE_SNAPSHOTS=1 vendor/bin/pest`.
 
 ### Running the tests
 
 `scripts/test.ps1` (Windows; run it with `pwsh -ExecutionPolicy Bypass -File` where scripts are
 restricted) / `scripts/test.sh` (POSIX) run the whole suite in three parts and return one exit code:
-1. everything except the groups `gpu` and `timing` in parallel with ParaTest (`-Processes`, default 6),
+1. everything except the groups `gpu` and `timing` in parallel with Pest 5 (`pest --parallel`, `-Processes`, default 6),
 2. the `gpu` group (without `timing`) in parallel on the hardware GPU (`-GpuProcesses`, default 6), the
    GPU lock `D:\PhpstormProjects\.gpu.lock` (`PHPOLYGON_GPU_LOCK`) taken once around the whole part,
-3. the `timing` group alone in one PHPUnit process.
+3. the `timing` group alone in one process.
 
 ```
 scripts/test.ps1                              # full run
@@ -7743,7 +7743,7 @@ PROCESSES=4 GPU_PROCESSES=2 FILTER=Geometry scripts/test.sh   # POSIX
   because other jobs were using the machine at the same time: take the GPU lock for timing runs.
   Full `scripts/test.ps1`: 8:45-9:06 (against ~48 min serial on the software adapter).
 - `#[Group('gpu')]` – every test class that opens a vio context or a window. Each ParaTest worker opens its
-  own headless contexts. New render tests get the group; plain `vendor/bin/phpunit` still runs everything.
+  own headless contexts. New render tests get the group; plain `vendor/bin/pest` still runs everything.
 - `#[Group('timing')]` – tests with wall-clock limits or child-process liveness; they fail under full
   CPU load (16 processes broke them). A class in both groups runs in the serial part. Tag a new test of that
   kind the same way.
@@ -7751,7 +7751,9 @@ PROCESSES=4 GPU_PROCESSES=2 FILTER=Geometry scripts/test.sh   # POSIX
 - Parallel safety: no fixed file, port or temp path shared between tests (use `sys_get_temp_dir()` plus a
   random suffix, as `LogTest` does) and no helper class that lives in another test's file (autoload it
   from its own file under `tests/`). A test that cannot follow that goes into a serial group.
-- CI still calls `vendor/bin/phpunit` directly: the workflows were not switched to ParaTest.
+- CI runs `vendor/bin/pest`; the main job runs in parallel, then the `timing` group alone.
+- Pest 5 runs on PHPUnit 13: test metadata only as attributes (`#[Group]`, `#[DataProvider]`, `#[Requires…]`),
+  no docblock annotations, and no data set with more values than the test takes.
 
 ### Anti-patterns
 

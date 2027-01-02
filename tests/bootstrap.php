@@ -4,6 +4,12 @@ declare(strict_types=1);
 
 require __DIR__ . '/../vendor/autoload.php';
 
+// The child process of a test in a separate process loads the autoloader from this constant. The phpunit
+// script defines it, Pest's does not.
+if (!defined('PHPUNIT_COMPOSER_INSTALL')) {
+    define('PHPUNIT_COMPOSER_INSTALL', dirname(__DIR__) . '/vendor/autoload.php');
+}
+
 // PHPOLYGON_TEST_VIO_ADAPTER (an adapter name or index) reaches every vio_create() call, also the ones
 // the tests make themselves: see tests/vio_adapter_shim.php.
 if (function_exists('vio_create') && (string) getenv('PHPOLYGON_TEST_VIO_ADAPTER') !== '') {

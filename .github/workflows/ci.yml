@@ -36,8 +36,11 @@ jobs:
       - name: Install Composer dependencies
         run: composer install --no-interaction --ignore-platform-reqs
 
-      - name: Run PHPUnit (exclude font VRT)
-        run: vendor/bin/phpunit --exclude-group font-vrt
+      - name: Run Pest in parallel (exclude font VRT and timing)
+        run: vendor/bin/pest --parallel --exclude-group font-vrt --exclude-group timing
+
+      - name: Run the timing tests alone
+        run: vendor/bin/pest --group timing --exclude-group font-vrt
 
   vio-shaders:
     name: Shader image tests on vio (OpenGL + Vulkan/lavapipe)
@@ -91,12 +94,12 @@ jobs:
       - name: Shader image tests on OpenGL (Mesa llvmpipe)
         env:
           LIBGL_ALWAYS_SOFTWARE: '1'
-        run: xvfb-run --auto-servernum vendor/bin/phpunit --fail-on-skipped tests/Rendering/Shader
+        run: xvfb-run --auto-servernum vendor/bin/pest --fail-on-skipped tests/Rendering/Shader
 
       - name: Shader image tests on Vulkan (lavapipe)
         env:
           PHPOLYGON_SHADER_HARNESS_BACKEND: vulkan
-        run: xvfb-run --auto-servernum vendor/bin/phpunit --fail-on-skipped tests/Rendering/Shader
+        run: xvfb-run --auto-servernum vendor/bin/pest --fail-on-skipped tests/Rendering/Shader
 
   shaders:
     name: Shader validation
@@ -174,7 +177,7 @@ jobs:
         run: composer install --no-interaction --ignore-platform-reqs
 
       - name: Run all VRT tests (including fonts)
-        run: vendor/bin/phpunit tests/Testing/
+        run: vendor/bin/pest tests/Testing/
 
       - name: Check for uncommitted snapshot changes
         run: |
@@ -191,7 +194,7 @@ jobs:
             echo "To regenerate locally:"
             echo "  docker build -f .docker/vrt.Dockerfile -t phpolygon-vrt ."
             echo "  docker run --rm -v \$(pwd):/app -w /app phpolygon-vrt \\"
-            echo "    sh -c 'composer install --ignore-platform-reqs && PHPOLYGON_UPDATE_SNAPSHOTS=1 vendor/bin/phpunit tests/Testing/'"
+            echo "    sh -c 'composer install --ignore-platform-reqs && PHPOLYGON_UPDATE_SNAPSHOTS=1 vendor/bin/pest tests/Testing/'"
             exit 1
           fi
 
@@ -252,4 +255,4 @@ jobs:
           GALLIUM_DRIVER: llvmpipe
         run: |
           xvfb-run -a vulkaninfo --summary 2>/dev/null | grep -iE "driverName|deviceName" | head -2 || true
-          xvfb-run -a vendor/bin/phpunit --exclude-group font-vrt --exclude-group native-gpu
+          xvfb-run -a vendor/bin/pest --exclude-group font-vrt --exclude-group native-gpu

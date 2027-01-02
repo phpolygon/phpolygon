@@ -25,7 +25,7 @@ namespace PHPolygon\Testing;
  * Subsequent runs: compares against reference, fails on diff.
  *
  * Update references:
- *   PHPOLYGON_UPDATE_SNAPSHOTS=1 vendor/bin/phpunit
+ *   PHPOLYGON_UPDATE_SNAPSHOTS=1 vendor/bin/pest
  */
 /**
  * @phpstan-require-extends \PHPUnit\Framework\TestCase
@@ -199,7 +199,7 @@ trait VisualTestCase
         if ($result->diffPath !== null) {
             $msg .= "  Diff:     {$result->diffPath}\n";
         }
-        $msg .= "\nTo update snapshots: PHPOLYGON_UPDATE_SNAPSHOTS=1 vendor/bin/phpunit";
+        $msg .= "\nTo update snapshots: PHPOLYGON_UPDATE_SNAPSHOTS=1 vendor/bin/pest";
 
         $this->fail($msg);
     }

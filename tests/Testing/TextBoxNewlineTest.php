@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace PHPolygon\Tests\Testing;
 
+use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 use PHPolygon\Rendering\Color;
 use PHPolygon\Testing\GdRenderer2D;
@@ -18,8 +19,8 @@ use PHPolygon\Testing\GdRenderer2D;
  * in headless CI, but the bug surface is the same: both backends split on
  * spaces and previously ignored \n.
  *
- * @group font-vrt
  */
+#[Group('font-vrt')]
 class TextBoxNewlineTest extends TestCase
 {
     private const FONT_DIR = __DIR__ . '/../../resources/fonts';

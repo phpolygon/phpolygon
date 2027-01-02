@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace PHPolygon\Tests\Testing;
 
+use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 use PHPolygon\Rendering\Color;
 use PHPolygon\Runtime\Input;
@@ -23,8 +24,8 @@ use PHPolygon\UI\UIStyle;
  * Uses fonts, so — like FontRenderingTest — these run in the Alpine VRT
  * container (deterministic FreeType) and are excluded from host jobs.
  *
- * @group font-vrt
  */
+#[Group('font-vrt')]
 class UiWidgetRenderingTest extends TestCase
 {
     use VisualTestCase;

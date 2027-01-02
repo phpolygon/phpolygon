@@ -86,7 +86,7 @@ if ($ExcludeGroup -ne '') {
 }
 
 function Invoke-ParaTest([int]$Workers, [string[]]$GroupArgs) {
-    & php -d memory_limit=-1 vendor/bin/paratest --processes=$Workers --passthru-php="-d memory_limit=-1" --no-progress @GroupArgs @excludeArgs @filterArgs | Out-Host
+    & php -d memory_limit=-1 vendor/bin/pest --parallel --processes=$Workers --passthru-php="-d memory_limit=-1" --no-progress @GroupArgs @excludeArgs @filterArgs | Out-Host
     return [int]$LASTEXITCODE
 }
 
@@ -170,7 +170,7 @@ if (-not $NoGpu) {
 
 # 3. timing tests alone
 Write-Host '== serial run (group timing)'
-& php -d memory_limit=-1 vendor/bin/phpunit --group timing @excludeArgs @filterArgs
+& php -d memory_limit=-1 vendor/bin/pest --group timing @excludeArgs @filterArgs
 $serial = $LASTEXITCODE
 
 if ($gpuNote -ne '') { Write-Host $gpuNote }

@@ -24,4 +24,4 @@ xvfb-run -a vulkaninfo --summary 2>/dev/null | grep -iE "driverName|deviceName" 
 # and per-backend pixel read-back baselines are taken on the target GPU. The
 # rest of the suite runs green with vio loaded as the primary backend.
 echo "=== phpunit (vio backend, excl. font-vrt + native-gpu) ==="
-xvfb-run -a vendor/bin/phpunit --exclude-group font-vrt --exclude-group native-gpu "$@"
+xvfb-run -a vendor/bin/pest --exclude-group font-vrt --exclude-group native-gpu "$@"
